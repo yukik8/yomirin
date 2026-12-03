@@ -9,9 +9,14 @@
 // 閾値は #6 の「測る信号」に置いた仮の値。この実験室で測って決め、#7 がそのまま拡張へ移す。
 
 export const EYES = {
-  closed: 0.5, //               補正したまぶたの閉じ(0=いつもの開き・1=閉じ)がこれを超えたら閉じ
-  closedLookingDown: 0.7, //    下の行を読んでいる(eyeLookDown > lookingDown)ときは、これを超えないと閉じにしない
-  lookingDown: 0.5,
+  // 閉じ: まぶたの開き(座標で測った上下の幅)が、ふだんのこれ未満。画面に向いているコマだけで見る
+  // (手元やスマホを見下ろしてまぶたが下がったのを、閉じと数えない)。
+  // blendshape の eyeBlink は、ほぼ閉じていても 0.6〜0.7 で止まり、閉じると eyeLookDown も一緒に上がる。
+  // そのため「eyeBlink > 0.5、下を見ているときは 0.7」では、まばたきの多くと、眠いふりの半分閉じを
+  // 取りこぼした(#6 の2回の記録で、開きが半分未満の塊 101 のうち、閉じと数えたのは 5)。
+  // 下の行を読むときの開きは、ふだんの 0.75〜0.85 で、0.5 までは下がらない
+  closedLid: 0.5,
+  closed: 0.5, //               ふだんの開きが取れるまで(最初の10コマ)は、補正した eyeBlink がこれを超えたら閉じ
   baselineMs: 120_000, //       最初の2分で「開いているときの中央値」を取る
   blinkMs: 400, //              これ未満の閉じはまばたき(数えるだけ)。以上は長い閉じ
   yawn: { jaw: 0.5, ms: 1500 },
@@ -34,7 +39,7 @@ export const EYES = {
     gateEnd: 0.7, //            めくる直前の推定が 0.7 を超えていた割合が
     gatePass: 2 / 3, //         2/3 以上なら使う
     endMs: 1500, //             「めくる直前」= めくる前の 1.5 秒
-    lidShut: 0.5, //            まぶたの開きがふだんのこれ未満のコマ(まばたき中)は、虹彩の位置が狂うので使わない
+    // まぶたの開きがふだんの closedLid 未満のコマ(まばたき中)は、虹彩の位置が狂うので使わない
   },
   // 時間と目を合わせる(カルマンフィルタ。位置と速さの2つを追う)。単位はページ(0〜1)と秒
   follow: {
@@ -242,9 +247,9 @@ export function createTracker(C = EYES) {
       if (s.lids.length >= 10) s.lidOpen = median(s.lids);
     }
     const lidRatio = lid != null && s.lidOpen ? lid / s.lidOpen : null;
-    const lidShut = lidRatio != null && lidRatio < C.progress.lidShut;
-    const lookingDown = face && f.lookDown > C.lookingDown;
-    const closed = face && closedNorm > (lookingDown ? C.closedLookingDown : C.closed);
+    const lidShut = lidRatio != null && lidRatio < C.closedLid;
+    const onRaw = onScreenOf(f, C);
+    const closed = face && onRaw && (lidRatio != null ? lidShut : closedNorm > C.closed);
 
     // 閉じの区切り: 0.4秒未満はまばたき、以上は長い閉じ(閉じている途中で数える)
     if (closed) {
@@ -289,12 +294,11 @@ export function createTracker(C = EYES) {
       } else if (f.pitch <= top - C.nod.deg) s.dip = { t, ref: top };
     }
 
-    // perclos(顔があるコマだけで数える)
-    if (face) s.win.push({ t, dt, closed });
+    // perclos(画面に向いているコマだけで数える。手元やスマホを見ている間は数えない)
+    if (face && onRaw) s.win.push({ t, dt, closed });
     const perclos = perclosAt(t);
 
     // 画面にあるか(外れて0.5秒で away、戻って0.3秒で back)
-    const onRaw = onScreenOf(f, C);
     if (onRaw) {
       s.rawOff = null;
       if (s.rawOn == null) s.rawOn = t;
@@ -363,7 +367,7 @@ export function createTracker(C = EYES) {
     s.sec.on = !s.away;
 
     return {
-      now: { face, closedNorm, closed, lookingDown, onRaw, onScreen: !s.away, perclos, drowsy: s.drowsy, conf, open: s.open, longs, blinks: s.blinks, lidRatio, lidShut },
+      now: { face, closedNorm, closed, onRaw, onScreen: !s.away, perclos, drowsy: s.drowsy, conf, open: s.open, longs, blinks: s.blinks, lidRatio, lidShut },
       events,
       rows,
     };

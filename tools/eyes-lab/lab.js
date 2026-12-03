@@ -535,8 +535,8 @@ function showNow() {
   const rows = [
     ['顔', f?.face ? 'ある' : 'ない'],
     ['画面に', n ? `${n.onScreen ? '向いている' : '外れている'}(このコマ ${n.onRaw ? '○' : '×'})` : '—'],
-    ['まぶたの閉じ', n?.closedNorm == null ? '—' : `${num(n.closedNorm)}(生 ${num(f.blink)}・いつもの開き ${num(n.open)})${n.closed ? ' 閉' : ''}`],
-    ['下を見る', `${num(f?.lookDown)}${n?.lookingDown ? '(下の行の罠に注意)' : ''}`],
+    ['まぶたの開き', n?.lidRatio == null ? '—' : `ふだんの ${num(n.lidRatio)}(${EYES.closedLid} 未満で閉じ)${n.closed ? ' 閉' : ''}・eyeBlink ${num(f.blink)}`],
+    ['下を見る', num(f?.lookDown)],
     ['頭', f?.face ? `yaw ${num(f.yaw, 0)}°・pitch ${num(f.pitch, 0)}°・roll ${num(f.roll, 0)}°` : '—'],
     ['左右の視線', num(f?.gazeX)],
     ['perclos(60秒)', n ? `${pct(n.perclos)}・長い閉じ ${n.longs} 回・まばたき ${n.blinks}` : '—'],

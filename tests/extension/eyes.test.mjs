@@ -36,8 +36,9 @@ test('頭の向き: 列優先でも行優先でも、正面は 0、下を向く�
   assert.equal(headPose(null), null);
 });
 
-// 478 点の顔を作る。目は横 40px、虹彩は目の中の (ix, iy) に置く(iy は目の幅に対する下向き)
-function face({ ix = 0.5, iy = 0, swapIris = false, w = 640, h = 480 } = {}) {
+// 478 点の顔を作る。目は横 40px、虹彩は目の中の (ix, iy) に置く(iy は目の幅に対する下向き)。
+// lid はまぶたの開き(1 で上下 16px = 目の幅の 0.4)
+function face({ ix = 0.5, iy = 0, lid = 1, swapIris = false, w = 640, h = 480 } = {}) {
   const lm = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
   const put = (i, x, y) => (lm[i] = { x: x / w, y: y / h, z: 0 });
   // 画像の左にある目(本人の右目)と右にある目(本人の左目)
@@ -47,8 +48,8 @@ function face({ ix = 0.5, iy = 0, swapIris = false, w = 640, h = 480 } = {}) {
   put(eyes.left.inner, 340, 200);
   put(eyes.left.outer, 380, 200);
   for (const e of Object.values(eyes)) {
-    put(e.lids[0], e.x0 + 20, 192);
-    put(e.lids[1], e.x0 + 20, 208);
+    put(e.lids[0], e.x0 + 20, 200 - 8 * lid);
+    put(e.lids[1], e.x0 + 20, 200 + 8 * lid);
   }
   const iris = [
     [260 + ix * 40, 200 + iy * 40],
@@ -74,8 +75,8 @@ test('虹彩: 目の幅で割った位置になり、両目とも画像の左が
   assert.equal(irisOf([]), null);
 });
 
-const result = ({ blink = 0.05, lookDown = 0, jaw = 0, yaw = 0, pitch = -5, ix = 0.5, iy = 0 } = {}) => ({
-  faceLandmarks: [face({ ix, iy })],
+const result = ({ blink = 0.05, lookDown = 0, jaw = 0, yaw = 0, pitch = -5, ix = 0.5, iy = 0, lid = 1 } = {}) => ({
+  faceLandmarks: [face({ ix, iy, lid })],
   faceBlendshapes: [
     {
       categories: [
@@ -124,21 +125,32 @@ function run(steps, C = EYES) {
   return { events, rows, last, types: events.map((e) => e.type) };
 }
 const OPEN = { blink: 0.05 };
-const SHUT = { blink: 0.95 };
+// 閉じたコマ: まぶたの開きはふだんの 0.1。blendshape は実際の記録と同じく上がりきらず、下を見る値も一緒に上がる
+const SHUT = { blink: 0.65, lookDown: 0.6, lid: 0.1 };
 
-test('閉じ: 0.4秒未満はまばたき、以上は長い閉じ。いつもの開きを基準に伸ばす', () => {
+test('閉じ: まぶたの開きがふだんの半分未満。0.4秒未満はまばたき、以上は長い閉じ', () => {
   const r = run([[30_000, OPEN], [300, SHUT], [5000, OPEN], [800, SHUT], [5000, OPEN]]);
   assert.equal(r.types.filter((x) => x === 'blink').length, 1);
   assert.equal(r.types.filter((x) => x === 'long_close').length, 1);
-  close(r.last.now.open, 0.05);
+  close(r.last.now.lidRatio, 1);
+  // 6fps でまばたきの1コマだけ半分ほど閉じたのも、まばたきに数える(blendshape は 0.45 どまり)
+  const one = run([[30_000, OPEN], [1000 / 6, { blink: 0.45, lookDown: 0.4, lid: 0.35 }], [3000, OPEN]]);
+  assert.equal(one.types.filter((x) => x === 'blink').length, 1);
 });
 
-test('閉じ: 下の行を読んでいてまぶたが下がっても(0.6)、閉じと数えない。下を見ていなければ閉じ', () => {
-  const down = run([[30_000, OPEN], [3000, { blink: 0.6, lookDown: 0.7 }]]);
+test('閉じ: 下の行を読んでまぶたが下がっても(開き 0.78・blendshape 0.6・下を見る 0.7)、閉じと数えない', () => {
+  const down = run([[30_000, OPEN], [3000, { blink: 0.6, lookDown: 0.7, lid: 0.78 }]]);
   assert.equal(down.last.now.closed, false);
   assert.equal(down.types.includes('long_close'), false);
-  const flat = run([[30_000, OPEN], [3000, { blink: 0.6, lookDown: 0 }]]);
-  assert.equal(flat.last.now.closed, true);
+  const half = run([[30_000, OPEN], [3000, { blink: 0.5, lookDown: 0.5, lid: 0.4 }]]);
+  assert.equal(half.last.now.closed, true, '目を半分閉じたら(開き 0.4)、下を見る値が上がっていても閉じ');
+});
+
+test('閉じ: 手元やスマホを見下ろして(画面から外れて)まぶたが下がっても、閉じにも perclos にも数えない', () => {
+  const r = run([[30_000, OPEN], [20_000, { blink: 0.6, lookDown: 0.8, lid: 0.3, pitch: -40 }]]);
+  assert.equal(r.last.now.closed, false);
+  assert.equal(r.last.now.perclos, 0);
+  assert.equal(r.types.includes('long_close'), false);
 });
 
 test('画面にあるか: 外れて0.5秒で away、戻って0.3秒で back。0.3秒だけ外れても away にしない', () => {
