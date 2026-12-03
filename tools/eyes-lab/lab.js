@@ -427,7 +427,7 @@ function loop(when) {
   const ms = performance.now() - a;
   const t = when - S.t0;
   const f = frameOf(res, { width: video.videoWidth, height: video.videoHeight, luma: lumaOf(video), pitchSign: opt.flip ? -1 : 1 });
-  const x = { base: vectorOf(f, FEATURES.base), plus: vectorOf(f, FEATURES.plus) };
+  const x = Object.fromEntries(SETS.map((set) => [set, vectorOf(f, FEATURES[set])]));
   const out = S.tracker.push(t, f, { progress: S.gates[opt.set]?.open ? S.est[opt.set] : null });
   // まばたき中のコマは虹彩の位置が狂うので、読み進みには使わない
   const seeing = out.now.onScreen && f.face && !out.now.lidShut;
