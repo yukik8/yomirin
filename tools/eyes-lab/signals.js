@@ -40,6 +40,12 @@ export const EYES = {
     gatePass: 2 / 3, //         2/3 以上なら使う
     endMs: 1500, //             「めくる直前」= めくる前の 1.5 秒
     // まぶたの開きがふだんの closedLid 未満のコマ(まばたき中)は、虹彩の位置が狂うので使わない
+    // 教師にしないコマ: 目の数字のどれかが、ふだん(教師にするページ全部のコマの中央値)から、
+    // 散らばり(MAD × 1.4826。最低 outlierFloor)の outlierK 倍より離れている(右の欄・上・手元を見た、など)。
+    // 12/03 のなぞり4ページで、時間の教師で当てはめたとき、目だけの上1/3・下1/3 が 60% → 79%。
+    // ふだんは、その日の記録から取る(11/27 の範囲だと、12/03 のコマは 589 のうち 7 しか残らなかった)
+    outlierK: 3,
+    outlierFloor: 0.01,
   },
   // 時間と目を合わせる(カルマンフィルタ。位置と速さの2つを追う)。単位はページ(0〜1)と秒
   follow: {
@@ -51,6 +57,13 @@ export const EYES = {
     // 1コマぶんの証拠として数える(6fps なら1コマの誤差を15倍に見る)。時間の教師では決められないので、
     // 速さを揺らしてなぞったページ(正解が時間に比例しない)で合わせ直す
     measCorrMs: 2500,
+    // 目の推定が、いまの位置から確からしさ(√(位置のばらつき + 当てはめの残差))の gate 倍より離れていたら、
+    // そのコマの目は使わない(よそを見ている)。続けて gateMs ぶん捨てたら、見失ったとみなして受け入れる
+    gate: 2,
+    gateMs: 3000,
+    // 帯の薄い幅 = 位置のばらつき(sd)× bandScale。12/03 のなぞりで、±1σ に正解が入ったのは 42%(68% のはず)。
+    // ×2 で 72%
+    bandScale: 2,
   },
 };
 
@@ -396,10 +409,13 @@ export function createTracker(C = EYES) {
 // 最初の記録では、頭の向きと読み進みの相関がページごとに符号まで入れ替わり(雑音)、目の数字はそろっていた
 const IRIS_XY = ['irisRX', 'irisRY', 'irisLX', 'irisLY'];
 const GAZE = ['lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'openR', 'openL'];
+// gaze は視線のモデル BlazeGaze(gaze.js)が出す画面の点 x・y だけ。eyes_gaze は eyes + その2つ
 export const FEATURES = {
   eyes: [...IRIS_XY, ...GAZE],
   base: [...IRIS_XY, 'yaw', 'pitch'],
   plus: [...IRIS_XY, 'yaw', 'pitch', ...GAZE],
+  gaze: ['pogX', 'pogY'],
+  eyes_gaze: [...IRIS_XY, ...GAZE, 'pogX', 'pogY'],
 };
 
 export function vectorOf(f, names) {
@@ -438,7 +454,7 @@ export function addStats(a, b, sign = 1) {
   };
 }
 
-function solve(A, b) {
+export function solve(A, b) {
   const n = b.length;
   const M = A.map((r, i) => [...r, b[i]]);
   for (let c = 0; c < n; c += 1) {
@@ -512,20 +528,39 @@ export function speedOf(pages, P = EYES.progress) {
 // 時間の教師: ページの中を同じ速さで読んだとみなす
 export const teacherOf = (page, t) => clamp((t - page.start) / (page.end - page.start)) * (page.fill ?? 1);
 
-export function pageStats(page, set) {
-  const rows = page.frames.filter((f) => f.on && f.x?.[set]).map((f) => ({ x: f.x[set], y: teacherOf(page, f.t) }));
+// ふだんの範囲: 教師にするページ全部のコマで、数字ごとの中央値と散らばり(MAD × 1.4826。最低 outlierFloor)
+export function rangeOf(pages, set = 'eyes', P = EYES.progress) {
+  const xs = pages.flatMap((p) => p.frames.filter((f) => f.on && f.x?.[set]).map((f) => f.x[set]));
+  if (!xs.length) return null;
+  return xs[0].map((_, j) => {
+    const v = xs.map((x) => x[j]);
+    const m = median(v);
+    return { m, s: Math.max(P.outlierFloor, 1.4826 * median(v.map((a) => Math.abs(a - m)))) };
+  });
+}
+
+// ふだんの範囲の外(どれかの数字が、中央値から散らばりの outlierK 倍より離れている)
+export const outside = (range, x, P = EYES.progress) => !!range && x.some((v, j) => Math.abs(v - range[j].m) > P.outlierK * range[j].s);
+
+export function pageStats(page, set, range = null, P = EYES.progress) {
+  const rows = page.frames.filter((f) => f.on && f.x?.[set] && !outside(range, f.x[set], P)).map((f) => ({ x: f.x[set], y: teacherOf(page, f.t) }));
   return rows.length ? statsOf(rows) : null;
 }
 
+// 当てはめ。ふだんの範囲の外のコマは教師にしない。返す式に、捨てたコマの割合(dropped)を付ける
 export function fitProgress(pages, set = 'eyes', P = EYES.progress) {
   const use = pages.filter((p) => usable(p, P));
   if (use.length < P.minPages) return null;
+  const range = rangeOf(use, set, P);
   let st = null;
   for (const p of use) {
-    const s = pageStats(p, set);
+    const s = pageStats(p, set, range, P);
     if (s) st = addStats(st, s);
   }
-  return fitRidge(st, P.ridge);
+  const m = fitRidge(st, P.ridge);
+  if (!m) return null;
+  const all = use.reduce((a, p) => a + p.frames.filter((f) => f.on && f.x?.[set]).length, 0);
+  return { ...m, dropped: all ? 1 - m.n / all : 0 };
 }
 
 // ページの各コマの推定(直近1秒の中央値・0〜1 に切る)と、比べる正解(なぞったページは truth、ほかは時間の教師)
@@ -553,7 +588,9 @@ export function createFollower(F = EYES.follow) {
   let Pxv = 0;
   let Pvv = 0;
   let last = null;
-  const out = () => ({ x, sd: Math.sqrt(Math.max(0, Pxx)), v });
+  let gatedMs = 0; //   続けて捨てた目の長さ
+  let gated = false; // このコマの目を捨てたか
+  const out = () => ({ x, sd: Math.sqrt(Math.max(0, Pxx)), v, gated });
   return {
     open(t, { speed, fill: f = 1 }) {
       x = 0;
@@ -563,18 +600,28 @@ export function createFollower(F = EYES.follow) {
       Pxv = 0;
       Pvv = (F.speedSpread * speed) ** 2;
       last = t;
+      gatedMs = 0;
+      gated = false;
       return out();
     },
     step(t, z = null, r2 = 0.04, away = false) {
       if (last == null) return null;
       const dt = Math.max(0, Math.min(2, (t - last) / 1000));
       last = t;
+      gated = false;
       if (!away) {
         x += v * dt;
         Pxx += 2 * dt * Pxv + dt * dt * Pvv + F.posNoise ** 2 * dt;
         Pxv += dt * Pvv;
         Pvv += (F.speedNoise * v0) ** 2 * dt;
-        if (z != null) {
+        // よそを見ている目(いまの位置から確からしさの gate 倍より遠い)は使わない。続けて gateMs 捨てたら
+        // 見失ったとみなし、近い目が来るまで全部受け入れる
+        const far = z != null && F.gate > 0 && Math.abs(clamp(z, -0.2, 1.2) - x) > F.gate * Math.sqrt(Pxx + r2);
+        if (z != null && !far) gatedMs = 0;
+        if (far && gatedMs < F.gateMs) {
+          gatedMs += dt * 1000;
+          gated = true;
+        } else if (z != null) {
           const S = Pxx + r2 * Math.max(1, F.measCorrMs / Math.max(1, dt * 1000));
           const kx = Pxx / S;
           const kv = Pxv / S;
@@ -614,9 +661,20 @@ export function followPage(model, speed, page, set = 'eyes', P = EYES.progress, 
     const tm = time.step(f.t, null, model.r2, !!f.away);
     const y = page.guided ? f.truth : page.end != null ? teacherOf(page, f.t) : null;
     const e = usable ? eyes[k++]?.est : null;
-    out.push({ t: f.t, y, eyes: e, time: tm.x, both: b.x, sd: b.sd });
+    out.push({ t: f.t, y, eyes: e, time: tm.x, both: b.x, sd: b.sd, gated: b.gated, lines: page.lines ?? null });
   }
   return out;
+}
+
+// 行で見たずれ: |推定 − 正解| × ページの行数(見開きは2ページぶん)。中央・8割はこの中・3行の帯(±1行)に入った割合
+export function lineErrors(pairs) {
+  const e = pairs
+    .filter((p) => p.y != null && p.est != null && p.lines)
+    .map((p) => Math.abs(p.est - p.y) * p.lines)
+    .sort((a, b) => a - b);
+  if (!e.length) return { n: 0, med: null, p80: null, in3: null };
+  const q = (r) => e[Math.floor(r * (e.length - 1))];
+  return { n: e.length, med: q(0.5), p80: q(0.8), in3: e.filter((v) => v <= 1).length / e.length };
 }
 
 // ページの上1/3と下1/3の見分け(#6 の判定基準): 正解が 1/3 未満か 2/3 超のコマで、推定が 0.5 のどちら側か
@@ -644,23 +702,38 @@ export function gateOf(model, pages, set = 'eyes', P = EYES.progress) {
 
 // 検証: ふつうに読んだページは、そのページを抜いて当てはめた式で当てる(時間の教師と比べる)。
 // なぞったページは、ふつうに読んだページ全部で当てはめた式で当て、なぞった位置(本当の位置)と比べる。
-export function evaluate(pages, set = 'eyes', P = EYES.progress) {
+// どちらも、ふだんの範囲の外のコマは教師にしない(当てるほうのコマは全部使う)
+export function evaluate(pages, set = 'eyes', P = EYES.progress, F = EYES.follow) {
   const use = pages.filter((p) => usable(p, P));
-  const stats = use.map((p) => pageStats(p, set));
+  const range = rangeOf(use, set, P);
+  const stats = use.map((p) => pageStats(p, set, range, P));
   let total = null;
   for (const s of stats) if (s) total = addStats(total, s);
   const lopo = [];
   if (use.length >= P.minPages) {
     use.forEach((p, i) => {
       const m = stats[i] ? fitRidge(addStats(total, stats[i], -1), P.ridge) : null;
-      if (m) lopo.push(...predictPage(m, p, set, P));
+      if (m) lopo.push(...predictPage(m, p, set, P).map((r) => ({ ...r, lines: p.lines ?? null })));
     });
   }
   const model = use.length >= P.minPages ? fitRidge(total, P.ridge) : null;
   const speed = speedOf(pages, P);
   const done = pages.filter((q) => q.guided && q.end != null);
-  const rows = model ? done.flatMap((p) => followPage(model, speed, p, set, P)) : [];
-  const as = (k) => thirds(rows.map((r) => ({ y: r.y, est: r[k] })));
+  const rows = model ? done.flatMap((p) => followPage(model, speed, p, set, P, F)) : [];
+  const as = (k) => {
+    const pairs = rows.map((r) => ({ y: r.y, est: r[k], lines: r.lines }));
+    return { ...thirds(pairs), lines: lineErrors(pairs) };
+  };
+  // 帯の薄い幅(sd × bandScale)に、本当の位置が入った割合。68% に近いほど正直
+  const sd = rows.filter((r) => r.y != null && r.sd > 0);
+  const cover = sd.length ? sd.filter((r) => Math.abs(r.both - r.y) <= F.bandScale * r.sd).length / sd.length : null;
+  const eyes = rows.filter((r) => r.eyes != null);
+  const gated = eyes.length ? eyes.filter((r) => r.gated).length / eyes.length : null;
   // なぞったページ(正解はなぞった位置): 目だけ・時間だけ・合わせた
-  return { pages: use.length, lopo: thirds(lopo), guided: { ...as('eyes'), pages: done.length, time: as('time'), both: as('both') } };
+  return {
+    pages: use.length,
+    dropped: model && total ? 1 - total.n / use.reduce((a, p) => a + p.frames.filter((f) => f.on && f.x?.[set]).length, 0) : null,
+    lopo: { ...thirds(lopo), lines: lineErrors(lopo) },
+    guided: { ...as('eyes'), pages: done.length, time: as('time'), both: as('both'), cover, gated },
+  };
 }

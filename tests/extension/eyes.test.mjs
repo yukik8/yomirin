@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 import {
   EYES, headPose, irisOf, frameOf, onScreenOf, createTracker, statsOf, addStats, fitRidge, predict, smooth,
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
+  rangeOf, outside, lineErrors,
 } from '../../tools/eyes-lab/signals.js';
 import { linesOf, paginate, pageOfPlace } from '../../tools/eyes-lab/layout.js';
+import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`);
 const rad = (d) => (d * Math.PI) / 180;
@@ -318,6 +320,88 @@ test('当てはめの残差: 統計量から出した残差の2乗平均が、�
   const m = fitProgress(pages);
   const res = pages.flatMap((p) => p.frames.map((f) => (teacherOf(p, f.t) - predict(m, f.x.eyes)) ** 2));
   assert.ok(Math.abs(m.r2 - res.reduce((a, b) => a + b) / res.length) < 1e-9);
+});
+
+test('教師にしないコマ: 目の数字が、ふだんの範囲(中央値から散らばりの3倍)の外のコマは当てはめに使わない', () => {
+  // 1割のコマで右下の欄を見る(虹彩が右へ大きく寄り、下を見る。時間の教師とは関係なく、ページのどこでも)
+  const names = FEATURES.eyes;
+  const panel = { irisRX: 0.9, irisLX: 0.9, irisRY: 0.15, irisLY: 0.15, lookDownR: 0.4, lookDownL: 0.4 };
+  const glance = (p, k) => ({
+    ...p,
+    frames: p.frames.map((f, i) => (i % 10 === k ? { ...f, x: { ...f.x, eyes: f.x.eyes.map((v, j) => panel[names[j]] ?? v) } } : f)),
+  });
+  const clean = [0, 1, 2, 3, 4, 5].map((i) => pageOf(i * 40_000, 30_000, { seed: i + 1 }));
+  const dirty = clean.map((p, i) => glance(p, i % 10));
+  const range = rangeOf(dirty);
+  assert.equal(outside(range, dirty[0].frames[0].x.eyes), true, '右を見たコマは外');
+  assert.equal(outside(range, dirty[0].frames[1].x.eyes), false, 'ふつうに読んでいるコマは中');
+  const m = fitProgress(dirty);
+  assert.ok(m.dropped > 0.08 && m.dropped < 0.12, `捨てた ${m.dropped}`);
+  // 捨てずに当てはめると、右を見たコマに引っぱられる。捨てれば、汚れていないページの式とほぼ同じ
+  const keep = fitProgress(dirty, 'eyes', { ...EYES.progress, outlierK: Infinity });
+  const base = fitProgress(clean);
+  const err = (mm) => clean[0].frames.reduce((a, f) => a + Math.abs(predict(mm, f.x.eyes) - predict(base, f.x.eyes)), 0) / clean[0].frames.length;
+  assert.ok(err(m) < err(keep) / 3, `捨てた ${err(m)} / 捨てない ${err(keep)}`);
+  assert.ok(err(keep) > 0.01, `捨てないと、ふつうのコマの推定が ${err(keep)} ずれる`);
+  assert.equal(base.dropped, 0, 'よそ見が無ければ何も捨てない');
+});
+
+test('追う: いまの位置から遠すぎる目(よそ見)は使わない。続けて3秒捨てたら、見失ったとみなして受け入れる', () => {
+  const f = createFollower();
+  f.open(0, { speed: 0.05, fill: 1 });
+  for (let t = 0; t <= 4000; t += 166) f.step(t, 0.05 * (t / 1000), 0.01);
+  const at = f.value.x;
+  const r = f.step(4166, 0.95, 0.01);
+  assert.equal(r.gated, true);
+  assert.ok(Math.abs(r.x - (at + 0.05 * 0.166)) < 0.01, `${at} → ${r.x}`);
+  let t = 4166;
+  while (f.value.gated && t < 9000) {
+    t += 166;
+    f.step(t, 0.95, 0.01);
+  }
+  assert.ok(t - 4166 >= 2900 && t - 4166 <= 3400, `${t - 4166}ms で受け入れた`);
+  for (const end = t + 3000; t < end; ) {
+    t += 166;
+    assert.equal(f.step(t, 0.95, 0.01).gated, false, '見失ったあとは、近い目が来るまで受け入れ続ける');
+  }
+  const timeOnly = at + 0.05 * ((t - 4000) / 1000);
+  assert.ok(f.value.x > timeOnly + 0.05, `時間だけなら ${timeOnly} → ${f.value.x}`);
+  const off = createFollower({ ...EYES.follow, gate: 0 });
+  off.open(0, { speed: 0.05, fill: 1 });
+  assert.equal(off.step(166, 0.95, 0.01).gated, false, 'gate 0 なら捨てない');
+});
+
+test('行で見たずれ: |推定 − 正解| × 行数。中央・8割・3行の帯(±1行)に入った割合', () => {
+  const r = lineErrors([
+    { y: 0.5, est: 0.5, lines: 10 },
+    { y: 0.5, est: 0.55, lines: 10 },
+    { y: 0.5, est: 0.7, lines: 10 },
+    { y: 0.5, est: 0.9, lines: 10 },
+    { y: 0.5, est: 0.6, lines: null },
+  ]);
+  assert.equal(r.n, 4);
+  close(r.med, 0.5);
+  close(r.p80, 2);
+  close(r.in3, 0.5);
+  assert.equal(lineErrors([]).in3, null);
+});
+
+test('視線のモデルの前処理: 4点の射影変換・行列の列優先/行優先・頭の向き・顔の幅', () => {
+  const src = [[10, 20], [12, 200], [300, 210], [290, 15]];
+  const dst = [[0, 0], [0, 512], [512, 512], [512, 0]];
+  const H = homography(src, dst);
+  src.forEach((p, i) => applyH(H, p).forEach((v, j) => close(v, dst[i][j], 1e-6)));
+  for (const rowMajor of [false, true]) {
+    const { R, t } = rtOf(matrix({ yaw: 20, pitch: -10 }, rowMajor));
+    close(t[2], -42);
+    close(R[0][0] ** 2 + R[1][0] ** 2 + R[2][0] ** 2, 1);
+  }
+  // 正面を向いていれば、頭の向きは (0, 0, −1)
+  headVector([[1, 0, 0], [0, 1, 0], [0, 0, 1]]).forEach((v, i) => close(v, [0, 0, -1][i]));
+  // 虹彩の幅(10px)と顔の幅(140px)の比 → 1.2cm × 14 = 16.8cm
+  const px = Array.from({ length: 478 }, () => [0, 0]);
+  Object.assign(px, { 476: [100, 50], 474: [110, 50], 471: [200, 50], 469: [210, 50], 356: [80, 60], 127: [220, 60] });
+  close(faceWidthCm(px), 16.8);
 });
 
 test('上1/3と下1/3: 真ん中の1/3は数えない。推定が 0.5 のどちら側か', () => {

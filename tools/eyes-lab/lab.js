@@ -3,6 +3,7 @@
 
 import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower } from './signals.js';
 import { paginate, pageOfPlace } from './layout.js';
+import { createGaze } from './gaze.js';
 
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -18,7 +19,8 @@ const LABELS = [
 ];
 const NAME = Object.fromEntries(LABELS.map(([, k, n]) => [k, n]));
 const READING = new Set(['', 'top', 'bottom', 'left', 'right']);
-const SETS = ['eyes', 'base', 'plus'];
+const SETS = ['eyes', 'base', 'plus', 'gaze', 'eyes_gaze'];
+const perSet = (v) => Object.fromEntries(SETS.map((k) => [k, typeof v === 'function' ? v() : v]));
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -38,6 +40,7 @@ const opt = {
   guided: false,
   speed: 0, // なぞる速さ(字/秒)。0 は、ふつうに読んだページから測った速さ
   set: 'eyes',
+  gaze: true, //  視線のモデル BlazeGaze を回す(組 gaze・eyes_gaze)
   flip: false,
   note: '',
   ...JSON.parse(localStorage.getItem('eyes-lab') || '{}'),
@@ -66,15 +69,18 @@ const S = {
   label: '',
   changeT: 0, //   ラベルを変えた・めくった時刻(直後の1秒は判定に入れない)
   eps: [], //      ラベルの区間 { label, start, end }
-  models: { eyes: null, base: null, plus: null },
-  gates: { eyes: null, base: null, plus: null },
-  evals: { eyes: null, base: null, plus: null },
-  recent: { eyes: [], base: [], plus: [] },
-  est: { eyes: null, base: null, plus: null }, // 目だけの推定(直近1秒の中央値)
+  models: perSet(null),
+  gates: perSet(null),
+  evals: perSet(null),
+  recent: perSet(() => []),
+  est: perSet(null), //       目だけの推定(直近1秒の中央値)
   both: createFollower(), //  時間と目を合わせた推定(帯に出すのはこれ)
   time: createFollower(), //  時間だけ(比べるため)
   pace: null, //              ふだんの速さ(ページ/秒)
   infer: [],
+  gaze: createGaze(), //      視線のモデル(gaze.js)
+  gazeMs: [],
+  gazeNote: 'カメラを始めると読む',
   procT: [],
   saved: true,
   guide: null,
@@ -181,7 +187,7 @@ const charsOf = () => (units[unit] ?? []).flat().reduce((a, l) => a + l.text.len
 
 function openLog(skip) {
   if (!S.running) return;
-  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), frames: [] };
+  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, frames: [] };
   S.visited.add(unit);
   S.pages.push(S.log);
   S.changeT = S.log.start;
@@ -302,7 +308,8 @@ function estimate(set, t, x) {
   return median(buf.map((b) => b.v));
 }
 
-// 帯: 時間と目を合わせた位置の行を濃く、確からしさ(±1σ)の範囲の行を薄く。1行の精度は無いので幅で見せる
+// 帯: 時間と目を合わせた位置を真ん中に3行を濃く(「このあたりを読んでいる」)、確からしさ
+// (sd × bandScale。片側5行まで)の範囲の行を薄く。自信があるときは3行だけになる
 let bandEls = [];
 function lineAt(pos) {
   const k = Math.max(0, Math.min(L.slots * L.perPage - 1, Math.floor(pos * L.slots * L.perPage)));
@@ -315,19 +322,17 @@ function showBand() {
   const b = S.both.value;
   if (!opt.show || !S.running || !S.models[opt.set] || !S.pace || !S.log) return;
   const per = 1 / (L.slots * L.perPage);
-  const span = Math.min(3 * per, b.sd);
-  const closed = !S.gates[opt.set]?.open;
+  const dark = [...new Set([lineAt(b.x - per), lineAt(b.x), lineAt(b.x + per)])].filter(Boolean);
+  const span = Math.min(5 * per, b.sd * EYES.follow.bandScale);
+  const light = [];
   for (let pos = Math.max(0, b.x - span); pos <= Math.min(1, b.x + span) + 1e-9; pos += per) {
     const el = lineAt(pos);
-    if (el && !bandEls.includes(el)) bandEls.push(el);
+    if (el && !dark.includes(el) && !light.includes(el)) light.push(el);
   }
-  const center = lineAt(b.x);
-  for (const el of bandEls) el.classList.add(el === center ? 'est' : 'near');
-  if (center && !bandEls.includes(center)) {
-    center.classList.add('est');
-    bandEls.push(center);
-  }
-  if (closed) for (const el of bandEls) el.classList.add('closed');
+  for (const el of dark) el.classList.add('est');
+  for (const el of light) el.classList.add('near');
+  bandEls = [...dark, ...light];
+  if (!S.gates[opt.set]?.open) for (const el of bandEls) el.classList.add('closed');
 }
 
 // ---- カメラと1コマ ----------------------------------------------------------
@@ -369,6 +374,8 @@ async function start() {
       status('顔のモデルを読み込んでいます…(はじめは 20MB ほど)');
       S.landmarker = await createLandmarker();
     }
+    await loadGaze();
+    S.gaze.reset();
     S.running = true;
     S.lastT = null;
     openLog(true);
@@ -382,6 +389,23 @@ async function start() {
     S.stream?.getTracks().forEach((t) => t.stop());
   } finally {
     btn.disabled = false;
+  }
+}
+
+// 視線のモデル(TF.js 1.4MB ほど + 重み 0.6MB)。読めなくても、ほかの組は動かす
+async function loadGaze() {
+  if (!opt.gaze) {
+    S.gazeNote = '使わない(設定で入れる)';
+    return;
+  }
+  if (S.gaze.ready) return;
+  try {
+    status('視線のモデル(BlazeGaze)を読み込んでいます…');
+    await S.gaze.load();
+    S.gazeNote = `読み込んだ(${S.gaze.backend})`;
+  } catch (e) {
+    console.warn('視線のモデルが読めない', e);
+    S.gazeNote = `読めなかった: ${e.message}`;
   }
 }
 
@@ -427,6 +451,14 @@ function loop(when) {
   const ms = performance.now() - a;
   const t = when - S.t0;
   const f = frameOf(res, { width: video.videoWidth, height: video.videoHeight, luma: lumaOf(video), pitchSign: opt.flip ? -1 : 1 });
+  // 視線のモデル: 画面の上の点(較正しない。リッジ回帰の数字の一つにする)
+  const g = opt.gaze && S.gaze.ready && f.face ? S.gaze.run(video, res) : null;
+  if (g) {
+    f.pogX = g.pogX;
+    f.pogY = g.pogY;
+    S.gazeMs.push(g.ms);
+    if (S.gazeMs.length > 120) S.gazeMs.shift();
+  }
   const x = Object.fromEntries(SETS.map((set) => [set, vectorOf(f, FEATURES[set])]));
   const out = S.tracker.push(t, f, { progress: S.gates[opt.set]?.open ? S.est[opt.set] : null });
   // まばたき中のコマは虹彩の位置が狂うので、読み進みには使わない
@@ -463,11 +495,15 @@ function loop(when) {
     est_eyes: S.est.eyes,
     est_base: S.est.base,
     est_plus: S.est.plus,
+    est_gaze: S.est.gaze,
+    est_eyes_gaze: S.est.eyes_gaze,
     est_time: time?.x ?? null,
     est_both: both?.x ?? null,
     both_sd: both?.sd ?? null,
+    gated: both?.gated ?? null,
     truth,
     infer_ms: ms,
+    gaze_ms: g?.ms ?? null,
   });
   for (const r of out.rows) S.seconds.push({ ...r, unit, mode, label: S.label, note: opt.note });
   for (const e of out.events) event({ t: e.t, type: e.type, detail: e.why ?? e.ms ?? '' });
@@ -481,7 +517,7 @@ function loop(when) {
   S.res = res;
 }
 
-const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma'];
+const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma', 'pogX', 'pogY'];
 const pick = (f) => Object.fromEntries(FIELDS.map((k) => [k, f[k] ?? null]));
 
 function event(e) {
@@ -539,6 +575,7 @@ function showNow() {
     ['下を見る', num(f?.lookDown)],
     ['頭', f?.face ? `yaw ${num(f.yaw, 0)}°・pitch ${num(f.pitch, 0)}°・roll ${num(f.roll, 0)}°` : '—'],
     ['左右の視線', num(f?.gazeX)],
+    ['視線の点(BlazeGaze)', f?.pogX != null ? `x ${num(f.pogX)}・y ${num(f.pogY)}・${num(median(S.gazeMs), 0)}ms(${S.gazeNote})` : S.gazeNote],
     ['perclos(60秒)', n ? `${pct(n.perclos)}・長い閉じ ${n.longs} 回・まばたき ${n.blinks}` : '—'],
     ['あご', num(f?.jaw)],
     ['うとうと', n?.drowsy ? 'on' : 'off'],
@@ -557,7 +594,8 @@ function progressText() {
   if (!S.models[opt.set]) return `まだ(使えるページ ${usable} / ${EYES.progress.minPages})`;
   const b = S.both.value;
   const guide = S.guide ? `<br>なぞり ${num(truthAt(now()))}(×${S.guide.factor})` : '';
-  return `合わせた ${num(b.x)} ±${num(b.sd)}(目だけ ${num(S.est[opt.set])}・時間だけ ${num(S.time.value.x)})・門 ${g?.open ? '開' : '閉'}(${g?.pass}/${g?.of})${guide}`;
+  const lines = L.slots * L.perPage;
+  return `合わせた ${num(b.x)} ±${num(b.sd * EYES.follow.bandScale * lines, 1)}行(目だけ ${num(S.est[opt.set])}・時間だけ ${num(S.time.value.x)})${b.gated ? '・目を捨てた' : ''}・門 ${g?.open ? '開' : '閉'}(${g?.pass}/${g?.of})${guide}`;
 }
 
 const mark = (ok) => (ok == null ? '' : ok ? ' <b class="ok">○</b>' : ' <b class="ng">×</b>');
@@ -594,26 +632,29 @@ function showJudge() {
       return e.end == null ? `待っている(${Math.round((t - e.start) / 1000)}秒)` : `出ず${mark(false)}`;
     });
   const pass = (r) => mark(r?.acc == null ? null : r.acc >= 0.8);
+  // 行で見たずれ(中央・8割はこの中)と、3行の帯(±1行)に入った割合
+  const ln = (l) => (l?.n ? `中央 ${num(l.med, 1)}行・8割 ${num(l.p80, 1)}行・3行に ${pct(l.in3)}` : '');
   const ev = (set) => {
     const e = S.evals[set];
     if (!e) return '—';
     const l = e.lopo;
     const g = e.guided;
-    return `ページを抜いて当てる ${pct(l.acc)}${pass(l)}(ずれ ${num(l.mae)})/ なぞり ${pct(g.acc)}${pass(g)}(ずれ ${num(g.mae)})`;
+    const lopo = `抜いて当てる ${pct(l.acc)}${pass(l)}(${ln(l.lines) || `ずれ ${num(l.mae)}`})`;
+    return g.pages ? `${lopo}<br>なぞり ${pct(g.acc)}${pass(g)}(${ln(g.lines)})` : lopo;
   };
   const g = S.evals[opt.set]?.guided;
   const vs = g?.pages
-    ? `目だけ ${pct(g.acc)}・ずれ ${num(g.mae)} / 時間だけ ${pct(g.time.acc)}・ずれ ${num(g.time.mae)} / <b>合わせた ${pct(g.both.acc)}・ずれ ${num(g.both.mae)}</b>`
+    ? `目だけ ${pct(g.acc)}・${ln(g.lines)}<br>時間だけ ${pct(g.time.acc)}・${ln(g.time.lines)}<br><b>合わせた ${pct(g.both.acc)}・${ln(g.both.lines)}</b><br>薄い帯に正解が入る ${pct(g.cover)}(68% なら正直)・よそ見と捨てた目 ${pct(g.gated)}`
     : 'G でなぞると出る(速さを揺らし、途中で止まる)';
+  const dropped = S.evals[opt.set]?.dropped;
   const rows = [
     ['画面にあるか', `${pct(acc)}${mark(acc == null ? null : acc >= 0.95)}(外: ${offOk}/${offN}・読書: ${onOk}/${onN} コマ)`],
     ['わざと離れた', `${caught} / ${offEps.length} 回を検出`],
     ['うとうと誤検知', `${falseOn.length} 回${mark(F.length ? falseOn.length === 0 : null)}(うち下の行 ${falseDown})`],
     ['眠いふり → on', sleepy.length ? sleepy.join('、') : '—'],
-    ['上1/3と下1/3(eyes)', ev('eyes')],
-    ['同(base)', ev('base')],
-    ['同(plus)', ev('plus')],
+    ...SETS.map((set) => [`上1/3・下1/3(${set})`, ev(set)]),
     [`なぞりで比べる(${opt.set})`, vs],
+    ['教師にしなかったコマ', dropped == null ? '—' : `${pct(dropped)}(目の数字が、ふだんの範囲の外)`],
     ['使えるページ', `${S.evals.eyes?.pages ?? 0}(なぞり ${S.pages.filter((p) => p.guided && p.end != null).length})・速さ ${num(speed(), 1)} 字/秒・1ページ ${S.pace ? num(1 / S.pace, 1) : '—'} 秒`],
     ['CPU', 'アクティビティモニタで見る(1コアの25%未満)'],
   ];
@@ -646,8 +687,8 @@ function exportAll() {
   const d = new Date();
   const p2 = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
-  const meta = { book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, note: opt.note };
-  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, frames: p.frames.length }));
+  const meta = { book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
+  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, frames: p.frames.length }));
   const files = [
     ['frames', S.frames.map((r) => ({ ...r, ...meta }))],
     ['seconds', S.seconds],
@@ -688,6 +729,9 @@ function bindSettings() {
   bind('speed', 'speed', Number, () => {});
   bind('set', 'set', String, () => showJudge());
   bind('flip', 'flip', Boolean, () => {});
+  bind('gaze', 'gaze', Boolean, () => {
+    if (S.running) loadGaze().then(() => status(`動いています(${S.delegate})`));
+  });
   const note = $('note');
   note.value = opt.note;
   note.addEventListener('input', () => {

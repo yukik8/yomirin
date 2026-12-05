@@ -309,11 +309,14 @@
             <option value="eyes">eyes: 目だけ(虹彩の位置・視線・まぶたの開き 14)</option>
             <option value="base">base: 虹彩の位置と頭の向き(#8 の6つ)</option>
             <option value="plus">plus: eyes + 頭の向き(16)</option>
+            <option value="gaze">gaze: 視線のモデル BlazeGaze の点 x・y(2)</option>
+            <option value="eyes_gaze">eyes_gaze: eyes + BlazeGaze の点(16)</option>
           </select>
+          <label for="gaze">視線のモデル(BlazeGaze)</label><input id="gaze" type="checkbox" title="TF.js と重みを jsDelivr から読む(2MB ほど)。組 gaze・eyes_gaze に使う" />
           <label for="flip">pitch の向きを逆に</label><input id="flip" type="checkbox" />
           <label for="note">条件</label><input id="note" type="text" placeholder="眼鏡あり・昼の部屋・外付け など" />
         </div>
-        <p class="note">めくる: スペース・→(縦書きは ←)・ページをクリック。戻る: ←(縦書きは →)。E で帯を消す。<br />帯: めくるとページの頭から、ふだんの速さで進み、目の数字で速さと位置を直す(画面から外れている間は止まる)。濃い行が真ん中、薄い行が確からしさの幅。<br />なぞる: いまの行だけが濃くなり、下線が進む。速さはページごとに ×0.6〜1.5 で揺れ、途中で一度 2.5 秒止まる。それを目で追うと、本当の位置と「目だけ・時間だけ・合わせた」を比べられる。</p>
+        <p class="note">めくる: スペース・→(縦書きは ←)・ページをクリック。戻る: ←(縦書きは →)。E で帯を消す。<br />帯: めくるとページの頭から、ふだんの速さで進み、目の数字で速さと位置を直す(画面から外れている間は止まる)。濃い3行が「このあたり」、薄い行が確からしさの幅(自信があるときは3行だけ)。よそを見ている目(いまの位置から遠すぎる推定)は使わない。<br />なぞる: いまの行だけが濃くなり、下線が進む。速さはページごとに ×0.6〜1.5 で揺れ、途中で一度 2.5 秒止まる。それを目で追うと、本当の位置と「目だけ・時間だけ・合わせた」を比べられる。</p>
       </aside>
     </main>
     <script type="module" src="./lab.js"></script>
