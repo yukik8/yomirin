@@ -5,6 +5,7 @@
 //   1秒ごとに #6 の信号(rs_eyes)の行を出す
 // - ページの読み進み(#8): めくりの時刻を教師にしたリッジ回帰・門・ページを一つ抜いた検証
 // - createFollower: 時間(ふだんの速さで進む)と目(リッジの推定)を合わせて、ページのどこにいるかを追う
+// - createReturns・createLineTracker: 行末の戻り(虹彩の横の跳び)と行ごとの字数で、何行目かを追う(行で追う)
 //
 // 閾値は #6 の「測る信号」に置いた仮の値。この実験室で測って決め、#7 がそのまま拡張へ移す。
 
@@ -64,6 +65,38 @@ export const EYES = {
     // 帯の薄い幅 = 位置のばらつき(sd)× bandScale。12/03 のなぞりで、±1σ に正解が入ったのは 42%(68% のはず)。
     // ×2 で 72%
     bandScale: 2,
+  },
+  // 行で追う(2026-12-05)。何行目の、その行に入って何秒目かを確率で持つ。行を読み終える時間は字数 ÷ 読む速さ
+  // (ページごとの倍率は muls から選ぶ)で見積もり、行末の戻りが来たら次の行へ進んだ証拠にする。
+  // 12/05 のなぞり20ページ(正解あり)で、正解が ±1行に入ったのは 85%・66%(時間と目を合わせた推定は 45%・37%)。
+  // ふつうに読んだ8ページでは、めくる直前に「終わりまで あと 1.9 行」(中央。最後の行の途中なら 0.5)。
+  // 目の縦の推定は足しても良くならなかった。戻りを見落とすと、その先は1行ほど遅れたまま進むことがある。
+  // 使う人は較正もなぞりもしない: 速さも戻りの拾い方も、ふつうに読んでめくるたびに合わせる
+  lines: {
+    // 戻り: 虹彩の横(画面の向きにそろえる。-(irisRX + irisLX)/2 は右を見ると増える)が、win コマのうちに drop 以上
+    // 左へ跳んだ(横書きで行の終わりから次の行の頭へ)。前の戻りから gapMs は数えない。
+    // 跳ぶ前は直近 midMs の真ん中(中央値)より右、跳んだ先は左(行の途中の小さな読み返しを数えない)。
+    // ふつうの読みの跳びは、なぞるときより小さい(drop 0.02 では 20 行のページで 8〜18 回しか拾えず、0.01 で 17〜21 回)
+    drop: 0.01,
+    win: 3,
+    gapMs: 800,
+    midMs: 10_000,
+    // 拾い方の合わせ直し: めくるたびに「拾った戻り ÷ (字のある行 − 1)」が tuneLo 未満なら drop を ×tuneStep の逆、
+    // tuneHi 超なら ×tuneStep(既定の tuneMin〜tuneMax 倍の間)。顔が遠いと虹彩の動きは半分になる(11/27)
+    tuneLo: 0.85,
+    tuneHi: 1.15,
+    tuneStep: 1.1,
+    tuneMin: 0.5,
+    tuneMax: 2,
+    dt: 0.2, //                 刻み(秒)
+    muls: [0.6, 0.75, 0.9, 1.1, 1.35, 1.65], // このページの読む速さの倍率(ふだんに対して)の候補
+    mulSd: 0.3, //              倍率の事前の散らばり(対数)
+    lineSd: 0.35, //            1行の時間の散らばり(対数)
+    pHit: 0.85, //              行が変わったとき戻りが見える確率(前の行が fullFrac 以上埋まっているとき。短い行ほど下げる)
+    fullFrac: 0.5,
+    pFalse: 0.03, //            行の途中で、戻りに見えるものが出る確率(1刻み)
+    maxTicks: 80, //            1行にいる時間は 80 刻み(16 秒)まで数える
+    speed: 8, //                読む速さ(字/秒)が分からないうち
   },
 };
 
@@ -641,6 +674,164 @@ export function createFollower(F = EYES.follow) {
     },
     get value() {
       return out();
+    },
+  };
+}
+
+// ---- 行で追う ---------------------------------------------------------------
+//
+// 戻り: x は虹彩の横を画面の向きにそろえたもの(-(irisRX + irisLX)/2。右を見ると増える)。横書きだけ(縦書きは
+// 下から上への跳びになるはずで、まだ確かめていない)。1コマ遅れて決まる(跳んだ先が次のコマも低いままかを見る)。
+// push は戻りと決まったコマの時刻を返す
+export function createReturns(L = EYES.lines) {
+  const xs = [];
+  const recent = []; // 直近 midMs のコマ(真ん中を測る)
+  let last = -Infinity;
+  let scale = 1;
+  return {
+    set scale(v) {
+      scale = v;
+    },
+    get scale() {
+      return scale;
+    },
+    push(t, x) {
+      if (!Number.isFinite(x)) return null;
+      xs.push({ t, x });
+      if (xs.length > L.win + 2) xs.shift();
+      const k = xs.length - 2; // いま決める候補(1つ前のコマ)
+      if (k < L.win) return null;
+      // 真ん中は、候補より前の midMs のコマで測る
+      recent.push(xs[k - 1]);
+      while (recent.length && recent[0].t < xs[k].t - L.midMs) recent.shift();
+      const mid = median(recent.map((p) => p.x));
+      const drop = L.drop * scale;
+      let hi = -Infinity;
+      for (let j = k - L.win; j < k; j += 1) hi = Math.max(hi, xs[j].x);
+      const lo = Math.max(xs[k].x, Math.min(xs[k + 1].x, xs[k].x + drop / 2));
+      if (hi - lo >= drop && xs[k].t - last >= L.gapMs && hi >= mid && lo <= mid) {
+        last = xs[k].t;
+        return last;
+      }
+      return null;
+    },
+    reset() {
+      xs.length = 0;
+      recent.length = 0;
+      last = -Infinity;
+    },
+  };
+}
+
+// 拾い方の合わせ直し(めくるたび): 拾った戻りが字のある行の数とそろうように、跳びのしきい値の倍率を動かす
+export function tuneReturns(scale, found, lines, L = EYES.lines) {
+  if (lines < 4) return scale;
+  const r = found / (lines - 1);
+  const s = r < L.tuneLo ? scale / L.tuneStep : r > L.tuneHi ? scale * L.tuneStep : scale;
+  return clamp(s, L.tuneMin, L.tuneMax);
+}
+
+const erf = (x) => {
+  const s = Math.sign(x);
+  const a = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * a);
+  return s * (1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a));
+};
+const lognCdf = (x, mu, sd) => (x <= 0 ? 0 : 0.5 * (1 + erf((Math.log(x) - mu) / (sd * Math.SQRT2))));
+
+// widths: 行ごとの字の幅(空行は 0。見開きは2ページぶんを並べる)。perLine: 1行の字数。speed: ふだんの速さ(字/秒)。
+// push(t, ret, away) を1コマごとに呼ぶ(ret: このコマで戻りが決まったか。away: 画面から外れている間は時間を止める)。
+// value: { x: ページの割合 0〜1, line: 何行目(小数), sd: ばらつき(行) }
+export function createLineTracker(widths, { perLine, speed = EYES.lines.speed, t0 = 0 }, L = EYES.lines) {
+  const idx = widths.map((w, k) => (w > 0 ? k : -1)).filter((k) => k >= 0);
+  const n = idx.length;
+  const N = widths.length;
+  const M = L.muls.length;
+  const T = L.maxTicks;
+  const size = M * n * T;
+  let a = new Float64Array(size);
+  let b = new Float64Array(size);
+  const at = (m, i, t) => (m * n + i) * T + t;
+  const prior = L.muls.map((m) => Math.exp(-(Math.log(m) ** 2) / (2 * L.mulSd ** 2)));
+  const sum = prior.reduce((p, q) => p + q, 0);
+  if (n) prior.forEach((p, m) => (a[at(m, 0, 0)] = p / sum));
+  // 行 i・倍率 m で、τ 刻み目に次の行へ進む確率と、その行の見込みの長さ(刻み)
+  const mu = [];
+  const haz = [];
+  L.muls.forEach((m) =>
+    idx.forEach((k) => {
+      const u = Math.max(1, widths[k] / (Math.max(0.5, speed) * m) / L.dt);
+      const lm = Math.log(u) - L.lineSd ** 2 / 2;
+      const h = new Float64Array(T);
+      for (let t = 0; t < T; t += 1) {
+        const S = 1 - lognCdf(t, lm, L.lineSd);
+        h[t] = S > 1e-9 ? (lognCdf(t + 1, lm, L.lineSd) - lognCdf(t, lm, L.lineSd)) / S : 1;
+      }
+      mu.push(u);
+      haz.push(h);
+    }),
+  );
+  const pHit = idx.map((k, i) => (i ? L.pHit * clamp(widths[idx[i - 1]] / (perLine * L.fullFrac), 0.15, 1) : 0));
+  const posOf = (m, i, t) => idx[i] + Math.min(0.95, t / mu[m * n + i]);
+  let tick = t0;
+  let pending = false;
+  const step = (e) => {
+    b.fill(0);
+    for (let m = 0; m < M; m += 1)
+      for (let i = 0; i < n; i += 1) {
+        const h = haz[m * n + i];
+        for (let t = 0; t < T; t += 1) {
+          const p = a[at(m, i, t)];
+          if (p < 1e-12) continue;
+          const adv = i < n - 1 ? h[t] : 0;
+          b[at(m, i, Math.min(T - 1, t + 1))] += p * (1 - adv);
+          if (adv > 0) b[at(m, i + 1, 0)] += p * adv;
+        }
+      }
+    let tot = 0;
+    for (let m = 0; m < M; m += 1)
+      for (let i = 0; i < n; i += 1)
+        for (let t = 0; t < T; t += 1) {
+          const j = at(m, i, t);
+          if (!b[j]) continue;
+          const pe = t === 0 && i > 0 ? pHit[i] : L.pFalse;
+          b[j] *= e ? pe : 1 - pe;
+          tot += b[j];
+        }
+    if (tot > 0) for (let j = 0; j < size; j += 1) b[j] /= tot;
+    [a, b] = [b, a];
+  };
+  const value = () => {
+    if (!n) return { x: 0, line: 0, sd: 0 };
+    let s1 = 0;
+    let s2 = 0;
+    for (let m = 0; m < M; m += 1)
+      for (let i = 0; i < n; i += 1)
+        for (let t = 0; t < T; t += 1) {
+          const p = a[at(m, i, t)];
+          if (!p) continue;
+          const x = posOf(m, i, t);
+          s1 += p * x;
+          s2 += p * x * x;
+        }
+    return { x: s1 / N, line: s1, sd: Math.sqrt(Math.max(0, s2 - s1 * s1)) };
+  };
+  return {
+    push(t, ret = false, away = false) {
+      pending = pending || !!ret;
+      if (away) {
+        tick = Math.max(tick, t);
+        return value();
+      }
+      while (tick + L.dt * 1000 <= t) {
+        if (n) step(pending);
+        pending = false;
+        tick += L.dt * 1000;
+      }
+      return value();
+    },
+    get value() {
+      return value();
     },
   };
 }

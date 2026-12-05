@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   EYES, headPose, irisOf, frameOf, onScreenOf, createTracker, statsOf, addStats, fitRidge, predict, smooth,
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
-  rangeOf, outside, lineErrors,
+  rangeOf, outside, lineErrors, createReturns, tuneReturns, createLineTracker,
 } from '../../tools/eyes-lab/signals.js';
-import { linesOf, paginate, pageOfPlace } from '../../tools/eyes-lab/layout.js';
+import { linesOf, paginate, pageOfPlace, widthOf, bookOfText } from '../../tools/eyes-lab/layout.js';
 import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
 
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`);
@@ -427,6 +427,32 @@ test('組み方: 行は字の数で切り、句読点と閉じ括弧はぶら下
   assert.equal(ended[1].at, 12);
 });
 
+test('組み方: 半角は全角の半分の幅。英単語の途中で切らない。字を落とさない', () => {
+  assert.equal(widthOf('あいう'), 3);
+  assert.equal(widthOf('abcd'), 2);
+  assert.equal(widthOf('😀'), 1, '絵文字は1字(サロゲートを割らない)');
+  const en = 'The quick brown fox jumps over the lazy dog and keeps running far away.';
+  const lines = linesOf([en], 10, { indent: false });
+  assert.equal(lines.map((l) => l.text).join(''), en);
+  assert.ok(lines.every((l) => widthOf(l.text) <= 11), lines.map((l) => l.text).join('|'));
+  assert.ok(lines.slice(0, -1).every((l) => / $/.test(l.text) || /[,.]$/.test(l.text)), `単語の切れ目で切る: ${lines.map((l) => l.text).join('|')}`);
+  const mixed = linesOf(['日本語とEnglishがまざった文章、句読点。'], 8);
+  assert.equal(mixed.map((l) => l.text).join(''), '　日本語とEnglishがまざった文章、句読点。');
+  assert.ok(mixed.every((l) => !/^[、。]/.test(l.text)));
+  assert.equal(linesOf(['ab😀cd'], 2, { indent: false }).map((l) => l.text).join(''), 'ab😀cd');
+});
+
+test('組み方: 貼った文章は、空でない行が段落。見出しの # と行頭の空白を取る', () => {
+  const b = bookOfText('# 題\r\n\r\n　一つ目の段落。\n\n\t二つ目\n', '');
+  assert.deepEqual(b.chapters[0].paras, ['題', '一つ目の段落。', '二つ目']);
+  assert.equal(b.id, 'mine');
+  assert.equal(b.title, '題');
+  assert.equal(bookOfText('本文', 'メモ').title, 'メモ');
+  assert.deepEqual(bookOfText('  \n').chapters[0].paras, []);
+  const pages = paginate(bookOfText('あ'.repeat(100)), 10, 4);
+  assert.equal(pages.length, 3);
+});
+
 test('組み方: 章はページの頭から。組み直しても同じ所を含むページへ戻る', () => {
   const { books } = JSON.parse(readFileSync(new URL('../../tools/eyes-lab/books.json', import.meta.url), 'utf8'));
   const ginga = books.find((b) => b.id === 'ginga');
@@ -442,4 +468,86 @@ test('組み方: 章はページの頭から。組み直しても同じ所を含
   const k = pageOfPlace(again, target);
   const has = (p) => p.some((l) => l.chapter === target.chapter && l.para === target.para && l.at <= target.at && target.at < l.at + l.text.length);
   assert.ok(has(again[k]) || has(again[k + 1]) || (k > 0 && has(again[k - 1])), `${k}`);
+});
+
+// ---- 行で追う ----------------------------------------------------------------
+
+// 横書きを読む目(虹彩の横を画面の向きにそろえたもの): 行の中は右へ進み、行の終わりで左へ跳ぶ。
+// lines: 行ごとの秒数。小さな読み返し(行の途中で少し左へ)と、ぶれを足す
+function readingEyes(lines, { fps = 6, amp = 0.04, jitter = 0.002, regress = true, seed = 7 } = {}) {
+  let r = seed;
+  const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647) - 0.5;
+  const out = [];
+  let t0 = 0;
+  lines.forEach((sec) => {
+    const n = Math.max(2, Math.round(sec * fps));
+    for (let k = 0; k < n; k += 1) {
+      let x = -amp / 2 + (amp * k) / (n - 1) + rnd() * 2 * jitter;
+      if (regress && k === Math.floor(n / 2)) x -= amp * 0.15; // 行の途中の小さな読み返し
+      out.push({ t: t0 + (k * 1000) / fps, x });
+    }
+    t0 += sec * 1000;
+  });
+  return out;
+}
+
+test('行で追う: 行の終わりの左への跳びを数え、行の途中の小さな読み返しとぶれは数えない', () => {
+  const lines = Array.from({ length: 20 }, (_, i) => (i % 7 === 6 ? 1.2 : 3.2));
+  const det = createReturns({ ...EYES.lines, drop: 0.02 });
+  const hits = readingEyes(lines).map((f) => det.push(f.t, f.x)).filter((t) => t != null);
+  assert.equal(hits.length, 19, `${hits.length}`);
+  // 戻りの時刻は、行の変わり目の近く(1コマ以内)
+  let edge = 0;
+  const edges = lines.slice(0, -1).map((s) => (edge += s * 1000));
+  for (const h of hits) assert.ok(edges.some((e) => Math.abs(h - e) <= 200), `${h}`);
+  // 動かない目(ぶれだけ)からは数えない
+  const still = createReturns({ ...EYES.lines, drop: 0.02 });
+  const none = readingEyes([60], { amp: 0, regress: false }).map((f) => still.push(f.t, f.x)).filter((t) => t != null);
+  assert.equal(none.length, 0);
+});
+
+test('行で追う: 拾った戻りが行の数より少なければしきい値を下げ、多ければ上げる(既定の 0.5〜2 倍)', () => {
+  assert.ok(tuneReturns(1, 8, 20) < 1);
+  assert.ok(tuneReturns(1, 30, 20) > 1);
+  assert.equal(tuneReturns(1, 19, 20), 1);
+  assert.equal(tuneReturns(0.5, 0, 20), EYES.lines.tuneMin);
+  assert.equal(tuneReturns(2, 40, 20), EYES.lines.tuneMax);
+  assert.equal(tuneReturns(1, 0, 2), 1, '行が少ないページでは動かさない');
+});
+
+test('行で追う: 戻りと行の字数で何行目かを追う。戻りを見落としても、余計な戻りがあっても、ずれ続けない', () => {
+  const perLine = 26;
+  const widths = Array.from({ length: 20 }, (_, i) => (i === 7 ? 6 : i === 8 ? 0 : 26)); // 段落の終わりの短い行と空行
+  const rows = widths.map((w, i) => ({ w, i })).filter((r) => r.w > 0);
+  // readSpeed(字/秒)で読む人を、speed(字/秒)を「ふだん」と思って追う。miss: 戻りが見えない行の番号、extra: 余計な戻りの時刻
+  const run = (speed, readSpeed, { miss = [], extra = [] } = {}) => {
+    const tr = createLineTracker(widths, { perLine, speed });
+    let t = 0;
+    const spans = rows.map((r) => ({ ...r, from: t, to: (t += (r.w / readSpeed) * 1000) }));
+    const errs = [];
+    for (let ms = 167; ms < t; ms += 167) {
+      const k = spans.findIndex((s) => ms >= s.from && ms < s.to);
+      const real = spans[k].i + (ms - spans[k].from) / (spans[k].to - spans[k].from);
+      const ret = (k > 0 && spans[k].from > ms - 167 && !miss.includes(k)) || extra.some((e) => e > ms - 167 && e <= ms);
+      errs.push(Math.abs(tr.push(ms, ret, false).line - real));
+    }
+    return { in1: errs.filter((e) => e <= 1).length / errs.length, max: Math.max(...errs), end: tr.value.line };
+  };
+  const plain = run(8, 8);
+  assert.ok(plain.in1 > 0.9, `${plain.in1}`);
+  assert.ok(plain.end > 18.5, `${plain.end}`);
+  const slow = run(8, 8 / 1.4);
+  assert.ok(slow.in1 > 0.8, `ふつうより 1.4 倍ゆっくり: ${slow.in1}`);
+  // 余計な戻りは吸い込む。見落とすと、その先は1行ほど遅れたまま進むことがある(取り戻す手がかりが無い)が、2行は離れない
+  const extra = run(8, 8, { extra: [15_000] });
+  assert.ok(extra.in1 > 0.9, `余計な戻り1つ: ${extra.in1}`);
+  const missed = run(8, 8, { miss: [3, 11], extra: [15_000] });
+  assert.ok(missed.max < 2, `見落とし2つ・余計1つ: いちばん離れて ${missed.max}`);
+  assert.ok(missed.end > 18, `${missed.end}`);
+  // 時間だけ(戻りが一つも来ない)でも進む。画面から外れている間は止まる
+  const tr = createLineTracker(widths, { perLine, speed: 8 });
+  const a = tr.push(10_000, false, false).line;
+  const b = tr.push(30_000, false, true).line;
+  assert.ok(a > 1, `${a}`);
+  close(a, b, 1e-9);
 });

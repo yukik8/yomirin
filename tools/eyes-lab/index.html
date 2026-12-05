@@ -244,6 +244,34 @@
         padding: 3px 6px;
         min-width: 0;
       }
+      .settings .mine {
+        grid-column: 1 / -1;
+      }
+      .mine textarea {
+        box-sizing: border-box;
+        width: 100%;
+        font: inherit;
+        color: var(--ink);
+        background: var(--paper);
+        border: 1px solid var(--faint);
+        border-radius: 8px;
+        padding: 6px 8px;
+        resize: vertical;
+      }
+      .mine .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 4px;
+      }
+      .mine .file {
+        border: 1px solid var(--faint);
+        border-radius: 10px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .mine .file input {
+        display: none;
+      }
       .note {
         color: var(--muted);
         margin: 6px 0 0;
@@ -276,7 +304,12 @@
 
         <h2>設定</h2>
         <div class="settings">
-          <label for="book">本</label><select id="book"></select>
+          <label for="bookSel">本</label><select id="bookSel"></select>
+          <div id="mine" class="mine" hidden>
+            <textarea id="mineText" rows="5" placeholder="読みたい文章をここに貼る(改行ごとに段落になる)"></textarea>
+            <div class="row"><button id="mineApply">これを読む</button><label class="file">ファイルを開く<input id="mineFile" type="file" accept=".txt,.md,text/plain" /></label></div>
+            <p class="note">貼った文章はこのブラウザにだけ残ります。書き出す CSV には入りません(字数だけ)。本ごとに読んでいた所を覚えていて、開き直すとそこから始まります。</p>
+          </div>
           <label for="vertical">組み方</label>
           <select id="vertical">
             <option value="false">横書き(→ でめくる)</option>
@@ -302,6 +335,11 @@
             <option value="640">640×480</option>
           </select>
           <label for="show">推定を帯で見せる</label><input id="show" type="checkbox" />
+          <label for="band">帯の出し方</label>
+          <select id="band">
+            <option value="lines">行で追う(行末の戻り+行の字数。横書きだけ)</option>
+            <option value="both">時間と目(式で当てる目と時間を合わせる)</option>
+          </select>
           <label for="guided">なぞる(G)</label><input id="guided" type="checkbox" />
           <label for="speed">なぞる速さ</label><input id="speed" type="number" min="0" max="30" step="0.5" title="字/秒。0 はふつうに読んだページから測った速さ" />
           <label for="set">推定に使う数字</label>
@@ -316,7 +354,7 @@
           <label for="flip">pitch の向きを逆に</label><input id="flip" type="checkbox" />
           <label for="note">条件</label><input id="note" type="text" placeholder="眼鏡あり・昼の部屋・外付け など" />
         </div>
-        <p class="note">めくる: スペース・→(縦書きは ←)・ページをクリック。戻る: ←(縦書きは →)。E で帯を消す。<br />帯: めくるとページの頭から、ふだんの速さで進み、目の数字で速さと位置を直す(画面から外れている間は止まる)。濃い3行が「このあたり」、薄い行が確からしさの幅(自信があるときは3行だけ)。よそを見ている目(いまの位置から遠すぎる推定)は使わない。<br />なぞる: いまの行だけが濃くなり、下線が進む。速さはページごとに ×0.6〜1.5 で揺れ、途中で一度 2.5 秒止まる。それを目で追うと、本当の位置と「目だけ・時間だけ・合わせた」を比べられる。</p>
+        <p class="note">めくる: スペース・→(縦書きは ←)・ページをクリック。戻る: ←(縦書きは →)。E で帯を消す。<br />帯(行で追う): めくるとページの頭から、行の字数とふだんの速さで「そろそろ次の行」を見積もり、行の終わりで目が左へ跳んだら次の行へ進める(画面から外れている間は止まる)。濃い3行が「このあたり」、薄い行が確からしさの幅(自信があるときは3行だけ)。較正もなぞりも要らない(速さと跳びのしきい値は、ふつうに読んでめくるたびに合わせる)。<br />なぞる: いまの行だけが濃くなり、下線が進む。速さはページごとに ×0.6〜1.5 で揺れ、途中で一度 2.5 秒止まる。それを目で追うと、本当の位置と「目だけ・時間だけ・合わせた」を比べられる。</p>
       </aside>
     </main>
     <script type="module" src="./lab.js"></script>
