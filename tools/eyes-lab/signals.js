@@ -81,8 +81,17 @@ export const EYES = {
     win: 3,
     gapMs: 800,
     midMs: 10_000,
-    // 拾い方の合わせ直し: めくるたびに「拾った戻り ÷ (字のある行 − 1)」が tuneLo 未満なら drop を ×tuneStep の逆、
-    // tuneHi 超なら ×tuneStep(既定の tuneMin〜tuneMax 倍の間)。顔が遠いと虹彩の動きは半分になる(11/27)
+    // 拾い方の合わせ直し: めくるたびに、直近 tuneN ページの「拾った戻り ÷ (字のある行 − 1)」の中央値が tuneLo 未満なら
+    // drop を ×tuneStep の逆、tuneHi 超なら ×tuneStep(既定の tuneMin〜tuneMax 倍の間)。顔が遠いと虹彩の動きは半分になる(11/27)。
+    // 材料にするのは、ふだんの速さ(tuneSpeedLo〜tuneSpeedHi 倍)で読み、比が tuneRatioMin 以上のページだけ。眺めているだけ・
+    // うとうと・流し読みのページで下げると、雑音を戻りと数え始め、「戻り ÷ 行」で読んでいるかを見る門(#8・#60)が効かなくなる。
+    // そのかわり、顔がとても遠くて比が tuneRatioMin を割る人は合わせられない(門が閉じて時間だけに戻る)。
+    // 動かしたら、それまでの比は捨てる(前のしきい値で数えたものなので)。動かすには tuneMinPages ページ要る
+    tuneN: 3,
+    tuneMinPages: 2,
+    tuneRatioMin: 0.5,
+    tuneSpeedLo: 0.5,
+    tuneSpeedHi: 2,
     tuneLo: 0.85,
     tuneHi: 1.15,
     tuneStep: 1.1,
@@ -724,11 +733,26 @@ export function createReturns(L = EYES.lines) {
 }
 
 // 拾い方の合わせ直し(めくるたび): 拾った戻りが字のある行の数とそろうように、跳びのしきい値の倍率を動かす
-export function tuneReturns(scale, found, lines, L = EYES.lines) {
-  if (lines < 4) return scale;
+// 合わせ直しの材料にするページの比(使わないページは null)。usual はこのページを除いた、ふだんの速さ(字/秒。分からなければ null)
+export function tuneSample({ found, lines, chars, secs, usual = null }, L = EYES.lines) {
+  if (lines < 4) return null;
   const r = found / (lines - 1);
-  const s = r < L.tuneLo ? scale / L.tuneStep : r > L.tuneHi ? scale * L.tuneStep : scale;
-  return clamp(s, L.tuneMin, L.tuneMax);
+  if (r < L.tuneRatioMin) return null;
+  if (usual > 0 && secs > 0) {
+    const v = chars / secs / usual;
+    if (v < L.tuneSpeedLo || v > L.tuneSpeedHi) return null;
+  }
+  return r;
+}
+
+// ratios: 前に動かしてからの材料の比(古い順)。返すのは新しい倍率と、残す比(動かしたら空にする)
+export function tuneReturns(scale, ratios, L = EYES.lines) {
+  const rs = ratios.slice(-L.tuneN);
+  if (rs.length < L.tuneMinPages) return { scale, ratios: rs };
+  const r = median(rs);
+  if (r >= L.tuneLo && r <= L.tuneHi) return { scale, ratios: rs };
+  const s = clamp(r < L.tuneLo ? scale / L.tuneStep : scale * L.tuneStep, L.tuneMin, L.tuneMax);
+  return { scale: s, ratios: s === scale ? rs : [] };
 }
 
 const erf = (x) => {

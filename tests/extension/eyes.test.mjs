@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   EYES, headPose, irisOf, frameOf, onScreenOf, createTracker, statsOf, addStats, fitRidge, predict, smooth,
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
-  rangeOf, outside, lineErrors, createReturns, tuneReturns, createLineTracker,
+  rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker,
 } from '../../tools/eyes-lab/signals.js';
 import { linesOf, paginate, pageOfPlace, widthOf, bookOfText } from '../../tools/eyes-lab/layout.js';
 import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
@@ -506,13 +506,35 @@ test('行で追う: 行の終わりの左への跳びを数え、行の途中の
   assert.equal(none.length, 0);
 });
 
-test('行で追う: 拾った戻りが行の数より少なければしきい値を下げ、多ければ上げる(既定の 0.5〜2 倍)', () => {
-  assert.ok(tuneReturns(1, 8, 20) < 1);
-  assert.ok(tuneReturns(1, 30, 20) > 1);
-  assert.equal(tuneReturns(1, 19, 20), 1);
-  assert.equal(tuneReturns(0.5, 0, 20), EYES.lines.tuneMin);
-  assert.equal(tuneReturns(2, 40, 20), EYES.lines.tuneMax);
-  assert.equal(tuneReturns(1, 0, 2), 1, '行が少ないページでは動かさない');
+test('行で追う: 直近のページで拾った戻りが行の数より少なければしきい値を下げ、多ければ上げる(既定の 0.5〜2 倍)', () => {
+  const r = (n) => n / 19; // 字のある行 20 本のページで n 回拾った
+  assert.ok(tuneReturns(1, [r(12), r(13)]).scale < 1);
+  assert.ok(tuneReturns(1, [r(30), r(28)]).scale > 1);
+  assert.equal(tuneReturns(1, [r(19), r(20)]).scale, 1);
+  assert.equal(tuneReturns(1, [r(12)]).scale, 1, '1ページだけでは動かさない');
+  assert.equal(tuneReturns(1, [r(12), r(19), r(20)]).scale, 1, '中央値で見る(1ページの外れでは動かさない)');
+  assert.deepEqual(tuneReturns(1, [r(12), r(13)]).ratios, [], '動かしたら、前のしきい値で数えた比は捨てる');
+  assert.equal(tuneReturns(1, [r(19), r(20)]).ratios.length, 2);
+  assert.equal(tuneReturns(EYES.lines.tuneMin, [r(10), r(10)]).scale, EYES.lines.tuneMin);
+  assert.equal(tuneReturns(EYES.lines.tuneMax, [r(40), r(40)]).scale, EYES.lines.tuneMax);
+});
+
+test('行で追う: 合わせ直しの材料は、ふだんの速さで読み、戻りが行の半分以上あったページだけ', () => {
+  const page = { found: 18, lines: 20, chars: 520, secs: 65 }; // 8 字/秒
+  close(tuneSample({ ...page, usual: 8 }), 18 / 19);
+  close(tuneSample({ ...page, usual: null }), 18 / 19, 1e-9);
+  assert.equal(tuneSample({ ...page, lines: 3 }), null, '行が少ない');
+  assert.equal(tuneSample({ ...page, found: 6, usual: 8 }), null, '眺めているだけ・うとうと(戻りが行の半分未満)');
+  assert.equal(tuneSample({ ...page, secs: 200, usual: 8 }), null, 'ふだんよりずっと遅い');
+  assert.equal(tuneSample({ ...page, secs: 20, usual: 8 }), null, 'ふだんよりずっと速い(流し読み)');
+  // ふつうのページのあとに、眺めているだけのページが続いても、しきい値は下がらない
+  let scale = 1;
+  let ratios = [];
+  for (const found of [19, 18, 3, 2, 4, 1]) {
+    const x = tuneSample({ ...page, found, usual: 8 });
+    if (x != null) ({ scale, ratios } = tuneReturns(scale, [...ratios, x]));
+  }
+  assert.equal(scale, 1);
 });
 
 test('行で追う: 戻りと行の字数で何行目かを追う。戻りを見落としても、余計な戻りがあっても、ずれ続けない', () => {

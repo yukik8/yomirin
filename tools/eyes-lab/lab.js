@@ -1,7 +1,7 @@
 // 目の実験室(#6)の画面。カメラ → Face Landmarker → signals.js → 表示・ラベル・判定・書き出し。
 // 映像はこのページの中で数字にするだけで、保存も送信もしない(書き出すのは数字の CSV だけ)。
 
-import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneReturns, createLineTracker } from './signals.js';
+import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneSample, tuneReturns, createLineTracker } from './signals.js';
 import { paginate, pageOfPlace, bookOfText, widthOf } from './layout.js';
 import { createGaze } from './gaze.js';
 
@@ -80,6 +80,7 @@ const S = {
   time: createFollower(), //  時間だけ(比べるため)
   pace: null, //              ふだんの速さ(ページ/秒)
   ret: createReturns(), //    行末の戻り(しきい値の倍率は、ふつうに読んでめくるたびに合わせ直す)
+  tuneRatios: [], //          合わせ直しの材料(前に動かしてからの、戻り ÷ 行)
   lt: null, //                行で追う(ページごと)
   ltV: null, //               そのいまの値 { x, line, sd }
   infer: [],
@@ -242,10 +243,16 @@ function openLog(skip) {
 function closeLog(back = false) {
   stopGuide();
   if (!S.log) return;
+  const usual = readCharsPerSec(); // このページを入れる前の、ふだんの速さ
   S.log.end = now();
   if (back) S.log.skip = true;
-  // ふつうに読み切ったページで、拾った戻りが字のある行の数とそろうように、しきい値を合わせ直す
-  if (S.lt && usable(S.log)) S.ret.scale = tuneReturns(S.ret.scale, S.log.returns, S.log.textLines);
+  // ふつうに読み切ったページで、拾った戻りが字のある行の数とそろうように、しきい値を合わせ直す。
+  // 材料にするのは、ふだんの速さで読み、戻りが行の半分以上あったページだけ(眺めているだけ・うとうとのページで下げない)
+  if (S.lt && usable(S.log)) {
+    const r = tuneSample({ found: S.log.returns, lines: S.log.textLines, chars: S.log.chars, secs: (S.log.end - S.log.start) / 1000, usual });
+    S.log.tuned = r != null;
+    if (r != null) ({ scale: S.ret.scale, ratios: S.tuneRatios } = tuneReturns(S.ret.scale, [...S.tuneRatios, r]));
+  }
   S.log = null;
   refit();
 }
@@ -266,12 +273,17 @@ function speed() {
   return opt.speed > 0 ? opt.speed : readSpeed();
 }
 
-// ふつうに読んだページの速さ(字/秒)。まだ 20 秒ぶん無ければ仮の値
-function readSpeed() {
+// ふつうに読んだページの速さ(字/秒)。まだ 20 秒ぶん無ければ null
+function readCharsPerSec() {
   const use = S.pages.filter((p) => !p.guided && !p.skip && p.end != null && p.end - p.start > 3000);
   const ms = use.reduce((a, p) => a + (p.end - p.start), 0);
   const chars = use.reduce((a, p) => a + p.chars, 0);
-  return ms > 20_000 ? clamp((chars / ms) * 1000, 3, 30) : EYES.lines.speed;
+  return ms > 20_000 ? clamp((chars / ms) * 1000, 3, 30) : null;
+}
+
+// 行で追うに渡す速さ。分からないうちは仮の値
+function readSpeed() {
+  return readCharsPerSec() ?? EYES.lines.speed;
 }
 
 // なぞる速さはページごとに揺らし、途中で一度止める。一定の速さだと「時間だけ」でも当たってしまい、
