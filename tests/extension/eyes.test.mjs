@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   EYES, headPose, irisOf, frameOf, onScreenOf, createTracker, statsOf, addStats, fitRidge, predict, smooth,
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
-  rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker,
+  rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf, pruneSessions,
 } from '../../tools/eyes-lab/signals.js';
+import { parseCsv, sessionOfCsv, stemOf, timeOfStem } from '../../tools/eyes-lab/learned.js';
 import { linesOf, paginate, pageOfPlace, widthOf, bookOfText } from '../../tools/eyes-lab/layout.js';
 import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
 
@@ -275,6 +276,66 @@ test('読み進み: 目が読み進みに沿って動けば、ページを抜い
   assert.equal(gateOf(m, pages).open, true);
   const est = predictPage(m, pages[0]);
   assert.ok(est.at(-1).est > 0.8 && est[3].est < 0.2, `${est[3].est} → ${est.at(-1).est}`);
+});
+
+test('前の回から持ち越す: 前の回の統計量があれば、この回のページが0枚でも式が出て、なぞったページを当てる', () => {
+  const before = [0, 1, 2, 3, 4].map((i) => pageOf(i * 40_000, 30_000 + i * 1000, { seed: i + 20 }));
+  before.push(pageOf(250_000, 25_000, { seed: 31, guided: true, path: (u) => Math.min(1, u * 1.3) }));
+  const s = sessionStats(before, 'base');
+  assert.equal(s.pages, 6, 'ふつうの5枚(時間の教師)と、なぞった1枚(なぞった位置)');
+  const sessions = [{ id: 'a', at: 1, sets: { base: s } }];
+  const past = pastOf(sessions, 'base');
+  assert.equal(past.pages, 6);
+  assert.equal(fitProgress([], 'base'), null, '前の回が無ければ、4枚たまるまで出ない');
+  const m = fitProgress([], 'base', EYES.progress, past);
+  assert.ok(m);
+  assert.equal(m.past, 6);
+  const est = predictPage(m, pageOf(400_000, 28_000, { seed: 77, guided: true }), 'base');
+  assert.ok(est.at(-1).est > 0.8 && est[3].est < 0.2, `${est[3].est} → ${est.at(-1).est}`);
+  assert.equal(pastOf(sessions, 'base', EYES.progress, 'a'), null, 'いま読んでいる回は、前の回に数えない');
+  const one = fitProgress([pageOf(500_000, 30_000, { seed: 5 })], 'base', EYES.progress, past);
+  assert.ok(one.n > past.st.n, 'この回のページも足す');
+});
+
+test('前の回から持ち越す: 新しい回から keepPages ページぶんまで。覚えておく回も切るが、いまの回は残す', () => {
+  const st = statsOf([{ x: [1, 2], y: 0.5 }]);
+  const sessions = [1, 2, 3].map((at) => ({ id: `s${at}`, at, sets: { base: { st, pages: 30 } } }));
+  const P = { ...EYES.progress, keepPages: 60 };
+  assert.equal(pastOf(sessions, 'base', P).sessions, 2);
+  assert.equal(pastOf(sessions, 'base', P).pages, 60);
+  assert.deepEqual(pruneSessions(sessions, P).map((s) => s.id), ['s3', 's2']);
+  assert.deepEqual(pruneSessions(sessions, P, 's1').map((s) => s.id), ['s3', 's2', 's1']);
+});
+
+test('前の記録を読む: 書き出した CSV(frames と pages)から、その回の統計量を作り直す', () => {
+  const cell = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const keys = ['t', 'face', 'onScreen', 'lidShut', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'yaw', 'pitch', 'truth', 'session', 'note'];
+  const rows = [];
+  const pages = [];
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.02;
+  for (let i = 0; i < 5; i += 1) {
+    const start = i * 40_000;
+    const ms = 30_000;
+    const guided = i === 4;
+    pages.push({ unit: i, start, end: start + ms, guided, skip: false, awayMs: 0, fill: 1 });
+    for (let t = start; t < start + ms; t += 250) {
+      const p = (t - start) / ms;
+      rows.push({ t, face: true, onScreen: true, lidShut: false, irisRX: 0.5 + rnd(), irisRY: -0.05 + 0.2 * p + rnd(), irisLX: 0.5 + rnd(), irisLY: -0.05 + 0.2 * p + rnd(), yaw: rnd() * 50, pitch: -8 - 6 * p + rnd() * 50, truth: guided ? p.toFixed(4) : null, session: '20261206-1530-07', note: '眼鏡あり, "昼"' });
+    }
+  }
+  const toCsv = (rs, ks) => `${ks.join(',')}\n${rs.map((r) => ks.map((k) => cell(r[k])).join(',')).join('\n')}\n`;
+  const framesCsv = toCsv(rows, keys);
+  assert.equal(parseCsv(framesCsv)[0].note, '眼鏡あり, "昼"', '" で囲んだ欄の , と "" を戻す');
+  const s = sessionOfCsv('20261206-1545', framesCsv, toCsv(pages, Object.keys(pages[0])));
+  assert.equal(s.id, '20261206-1530-07', 'CSV の session 欄があれば、それを印にする(同じ回を二度読んでも置き換わる)');
+  assert.equal(s.sets.base.pages, 5);
+  assert.equal(s.sets.eyes, undefined, '数字の無い組は作らない');
+  const m = fitProgress([], 'base', EYES.progress, pastOf([s], 'base'));
+  close(predict(m, [0.5, -0.05 + 0.2 * 0.9, 0.5, -0.05 + 0.2 * 0.9, 0, -8 - 6 * 0.9]), 0.9, 0.1);
+  assert.equal(stemOf('eyes-20261205-1746-frames.csv'), '20261205-1746');
+  assert.equal(stemOf('notes.csv'), null);
+  assert.equal(new Date(timeOfStem('20261205-1746')).getHours(), 17);
 });
 
 test('読み進み: 目が読み進みと関係なく動くなら、門は閉じる', () => {
