@@ -1,7 +1,8 @@
 // 目の実験室(#6)の画面。カメラ → Face Landmarker → signals.js → 表示・ラベル・判定・書き出し。
 // 映像はこのページの中で数字にするだけで、保存も送信もしない(書き出すのは数字の CSV だけ)。
 
-import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneSample, tuneReturns, createLineTracker } from './signals.js';
+import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf } from './signals.js';
+import { sessionsOfCsv, stemOf, kindOf, KIND_NAME, idOf, sessionOf, pruneByKind } from './learned.js';
 import { paginate, pageOfPlace, bookOfText, widthOf } from './layout.js';
 import { createGaze } from './gaze.js';
 
@@ -51,6 +52,23 @@ const opt = {
 if (opt.v !== 3) Object.assign(opt, { v: 3, set: 'eyes_gaze', band: 'lines' });
 const save = () => localStorage.setItem('eyes-lab', JSON.stringify(opt));
 
+// 書き出す名前と、この回の印に使う時刻(20261206-1530)
+const p2 = (n) => String(n).padStart(2, '0');
+const stampOf = (d) => `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+
+// 前の回から持ち越す式: 回ごとの十分統計量(目の数字の和と積の和。コマも映像も持たない)をこのブラウザに覚える。
+// 同じ場所・同じカメラなら、この回の1ページ目から「目だけ」の式が使える(signals.js の pastOf)
+const LEARNED = 'eyes-lab-learned';
+const learnedSaved = () => JSON.parse(localStorage.getItem(LEARNED) || 'null')?.sessions ?? [];
+function learnedSave(sessions) {
+  try {
+    localStorage.setItem(LEARNED, JSON.stringify({ v: 1, sessions }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ---- 状態 -----------------------------------------------------------------
 
 const S = {
@@ -89,6 +107,8 @@ const S = {
   gazeNote: 'カメラを始めると読む',
   procT: [],
   saved: true,
+  session: { id: `${stampOf(new Date())}-${p2(new Date().getSeconds())}`, at: Date.now() }, // この回の印
+  past: perSet(null), //      前の回から持ち越した統計量(pastOf の返り)
   guide: null,
   now: null,
   f: null,
@@ -224,7 +244,8 @@ function widthsOf() {
 function openLog(skip) {
   if (!S.running) return;
   const widths = widthsOf();
-  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, textLines: widths.filter((w) => w > 0).length, returns: 0, frames: [] };
+  S.textIdx = widths.flatMap((w, i) => (w > 0 ? [i] : [])); // 字のある行の位置(戻りを数える帯)
+  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, textLines: widths.filter((w) => w > 0).length, returns: 0, geo: geometryOf(), frames: [] };
   // 行で追う: 横書きだけ(縦書きの戻りは下から上への跳びになるはずで、まだ確かめていない)
   S.ret.reset();
   S.lt = opt.vertical ? null : createLineTracker(widths, { perLine: L.perLine, speed: readSpeed(), t0: S.log.start });
@@ -232,12 +253,65 @@ function openLog(skip) {
   S.visited.add(unit);
   S.pages.push(S.log);
   S.changeT = S.log.start;
-  S.pace = speedOf(S.pages);
+  S.pace = speedOf(S.pages.filter(sameKind));
   if (S.pace) {
     S.both.open(S.log.start, { speed: S.pace, fill: S.log.fill });
     S.time.open(S.log.start, { speed: S.pace, fill: S.log.fill });
   }
   if (opt.guided) startGuide();
+}
+
+// ページが画面のどこにあるか(目の向き → 行を幾何で出すときの材料・#6)。CSS px。画面の上での高さは
+// winY + (outerH − innerH) + lineTop(画面が1枚で、ブラウザの帯が上にあるとき)。画面を2枚つなぐと winY は全部の
+// 画面を並べた座標になるので、その画面の上の端を引く(scrTop はその画面で使える所の上の端。macOS ではメニューバーの下)。
+// 1 CSS px の実寸は分からないので、人・機械ごとの倍率に含めて合わせる。縦書きは行が縦の列になる(lineLeft・lineW が列)
+const GEO = ['fs', 'lh', 'perLine', 'perPage', 'spread', 'vertical', 'pageTop', 'pageLeft', 'pageW', 'pageH', 'lineTop', 'lineLeft', 'lineW', 'line2Left', 'innerW', 'innerH', 'outerW', 'outerH', 'winX', 'winY', 'scrW', 'scrH', 'scrTop', 'scrLeft', 'multi', 'dpr', 'zoom', 'camW', 'camH', 'flip'];
+function geometryOf() {
+  const rect = (el) => el?.getBoundingClientRect() ?? null;
+  const n = (v) => (v == null ? null : Math.round(v));
+  const first = rect(lineEls[0]?.[0]);
+  const page = rect(document.querySelector('#book .page'));
+  const video = $('video');
+  return {
+    fs: L.fs,
+    lh: L.lh,
+    perLine: L.perLine,
+    perPage: L.perPage,
+    spread: opt.spread,
+    vertical: opt.vertical,
+    pageTop: n(page?.top),
+    pageLeft: n(page?.left),
+    pageW: L.pageW,
+    pageH: L.pageH,
+    lineTop: n(first?.top),
+    lineLeft: n(first?.left),
+    lineW: n(opt.vertical ? first?.height : first?.width),
+    line2Left: n(rect(lineEls[1]?.[0])?.left),
+    innerW: innerWidth,
+    innerH: innerHeight,
+    outerW: outerWidth,
+    outerH: outerHeight,
+    winX: screenX,
+    winY: screenY,
+    scrW: screen.width,
+    scrH: screen.height,
+    scrTop: screen.availTop ?? null,
+    scrLeft: screen.availLeft ?? null,
+    multi: screen.isExtended ?? null, // 画面を2枚以上つないでいる(カメラのある画面で読んでいるとは限らない)
+    dpr: devicePixelRatio,
+    zoom: visualViewport?.scale ?? 1,
+    camW: video?.videoWidth || null,
+    camH: video?.videoHeight || null,
+    flip: opt.flip, // 「pitch の向きを逆に」(入れ違えると、頭の上下が逆に記録される)
+  };
+}
+
+// めくる直前(最後の1秒)に、帯がページの終わり(字のある所の終わり)まであと何行の所にいたか。
+// 最後の行の途中なら 0.5 ほど。正解の要らない、ふつうに読んだページの物差し(key: ln は行で追う、eye は目だけ・位置)
+function leftAtTurn(p, key) {
+  const per = p.lines ?? L.slots * L.perPage;
+  const end = p.frames.filter((f) => f.t >= p.end - 1000 && f[key] != null).map((f) => f[key] * per);
+  return end.length ? p.fill * per - median(end) : null;
 }
 
 function closeLog(back = false) {
@@ -246,6 +320,7 @@ function closeLog(back = false) {
   const usual = readCharsPerSec(); // このページを入れる前の、ふだんの速さ
   S.log.end = now();
   if (back) S.log.skip = true;
+  Object.assign(S.log, { leftLn: leftAtTurn(S.log, 'ln'), leftEye: leftAtTurn(S.log, 'eye'), eyeSet: opt.set });
   // ふつうに読み切ったページで、拾った戻りが字のある行の数とそろうように、しきい値を合わせ直す。
   // 材料にするのは、ふだんの速さで読み、戻りが行の半分以上あったページだけ(眺めているだけ・うとうとのページで下げない)
   if (S.lt && usable(S.log)) {
@@ -348,14 +423,105 @@ function truthAt(t) {
 
 // ---- 読み進みの推定 -----------------------------------------------------------
 
+// 式は組み方の種類ごと(learned.js の kindOf)。この回でも、いまの種類のページだけで当てはめる
+const kindNow = () => kindOf(opt);
+const sameKind = (p) => kindOf(p.geo) === kindNow();
+
 function refit() {
+  const mine = S.pages.filter(sameKind);
   for (const set of SETS) {
-    S.models[set] = fitProgress(S.pages, set);
-    S.gates[set] = gateOf(S.models[set], S.pages, set);
-    S.evals[set] = evaluate(S.pages, set);
+    S.models[set] = fitProgress(mine, set, EYES.progress, S.past[set]);
+    S.gates[set] = gateOf(S.models[set], mine, set);
+    S.evals[set] = evaluate(mine, set);
     S.recent[set] = [];
   }
+  keepLearned();
   showJudge();
+}
+
+// 前の回の統計量を読み直す(この回は数えない。いまの組み方の種類の回だけ)
+function loadPast() {
+  const sessions = learnedSaved().filter((s) => sessionOf(s) !== S.session.id && kindOf(s.layout) === kindNow());
+  for (const set of SETS) S.past[set] = pastOf(sessions, set, EYES.progress);
+  showLearned();
+}
+
+// 組み方を変えたら、その種類の前の回と、この回のその種類のページで当てはめ直す
+function relearn() {
+  loadPast();
+  refit();
+}
+
+// この回の統計量を、組み方の種類ごとに覚える(めくるたびに置き換える)。この回の式には使わず、次の回から使う
+function keepLearned() {
+  const own = [];
+  for (const kind of new Set(S.pages.map((p) => kindOf(p.geo)))) {
+    const pages = S.pages.filter((p) => kindOf(p.geo) === kind);
+    const sets = {};
+    for (const set of SETS) {
+      const s = sessionStats(pages, set);
+      if (s) sets[set] = s;
+    }
+    if (Object.keys(sets).length) own.push({ id: idOf(S.session.id, kind), session: S.session.id, at: S.session.at, layout: pages.at(-1).geo, sets });
+  }
+  if (!own.length) return;
+  const ids = own.map((s) => s.id);
+  const kept = pruneByKind([...learnedSaved().filter((s) => !ids.includes(s.id)), ...own], EYES.progress, ids);
+  if (!learnedSave(kept)) status('前の回の式を、このブラウザに覚えられませんでした(いっぱい)');
+  showLearned(kept);
+}
+
+function showLearned(sessions = learnedSaved()) {
+  const el = $('learnedNote');
+  if (!el) return;
+  const past = sessions.filter((s) => sessionOf(s) !== S.session.id);
+  const same = past.filter((s) => kindOf(s.layout) === kindNow());
+  const p = S.past[opt.set];
+  const name = KIND_NAME[kindNow()];
+  el.textContent = !past.length
+    ? '前の回はまだありません。読み終えたページは、めくるたびにこのブラウザに覚えます'
+    : same.length
+      ? `覚えている前の回 ${past.length}(いまの「${name}」は ${same.length}。${opt.set} の式に使うのは新しい回から ${p?.sessions ?? 0} 回・${p?.pages ?? 0} ページ)`
+      : `覚えている前の回 ${past.length}(いまの「${name}」の回はまだ無い。この回のふつうのページを1ページ読むと帯が出る)`;
+}
+
+// 書き出した CSV(frames と pages の組)から前の回を作る。同じ回は置き換える
+async function importLearned(files) {
+  const by = {};
+  for (const f of files) {
+    const stem = stemOf(f.name);
+    const kind = f.name.endsWith('-frames.csv') ? 'frames' : f.name.endsWith('-pages.csv') ? 'pages' : null;
+    if (stem && kind) (by[stem] ??= {})[kind] = f;
+  }
+  const pairs = Object.entries(by).filter(([, v]) => v.frames && v.pages);
+  if (!pairs.length) return status('frames と pages の CSV を組で選んでください(eyes-日付-時刻-frames.csv と -pages.csv)');
+  status(`前の記録を読んでいます(${pairs.length} 回)`);
+  let sessions = learnedSaved();
+  const got = [];
+  for (const [stem, v] of pairs) {
+    for (const s of sessionsOfCsv(stem, await v.frames.text(), await v.pages.text())) {
+      if (sessionOf(s) === S.session.id) continue;
+      sessions = [...sessions.filter((x) => x.id !== s.id), s];
+      got.push(`${stem} ${KIND_NAME[kindOf(s.layout)]}(${s.sets.eyes?.pages ?? 0} ページ)`);
+    }
+  }
+  sessions = pruneByKind(sessions, EYES.progress, learnedSaved().filter((s) => sessionOf(s) === S.session.id).map((s) => s.id));
+  if (!learnedSave(sessions)) return status('このブラウザに覚えられませんでした(いっぱい)');
+  relearn();
+  status(got.length ? `前の記録を読みました: ${got.join('・')}` : '使えるページのある記録がありませんでした');
+}
+
+function bindLearned() {
+  $('learnedFiles').addEventListener('change', async (e) => {
+    const files = [...(e.target.files ?? [])];
+    e.target.value = '';
+    if (files.length) await importLearned(files);
+  });
+  $('learnedClear').addEventListener('click', () => {
+    localStorage.removeItem(LEARNED);
+    relearn();
+    status('前の回の式を消しました(この回のページは、めくるとまた覚えます)');
+  });
 }
 
 function estimate(set, t, x) {
@@ -375,15 +541,33 @@ function lineAt(pos) {
   const s = Math.floor(k / L.perPage);
   return lineEls[s]?.[k - s * L.perPage] ?? null;
 }
+// 帯の真ん中と幅。gated: 目の式の門(最近のページの終わりで当たっていたか)を帯の色に出す方式
+//   lines   行で追う(戻り+行の字数+時間)
+//   eyes    目だけ・位置: 目の数字から式で当てた位置(直近1秒の中央値)。時間は使わない。
+//           式はめくりの時刻を教師に学ぶので、前の回の式が無ければ、使えるページが minPages(1)たまるまでは出ない
+//   returns 目だけ・戻り: このページで拾った行末の戻りの数だけ進める。時間は使わない(横書きだけ)
+//   both    時間と目を合わせる(式と速さがそろってから)
+function bandValue(per) {
+  if (opt.band === 'lines') return S.ltV ? { x: S.ltV.x, sd: S.ltV.sd * per, gated: false } : null;
+  if (opt.band === 'eyes') {
+    const m = S.models[opt.set], x = S.est[opt.set];
+    return m && x != null ? { x, sd: Math.sqrt(m.r2), gated: true } : null;
+  }
+  if (opt.band === 'returns') {
+    if (!S.lt || !S.textIdx?.length) return null;
+    const k = S.textIdx[Math.min(S.log.returns, S.textIdx.length - 1)];
+    return { x: (k + 0.5) * per, sd: per / EYES.follow.bandScale, gated: false };
+  }
+  return S.models[opt.set] && S.pace ? { ...S.both.value, gated: true } : null;
+}
+
 function showBand() {
   for (const el of bandEls) el.classList.remove('est', 'near', 'closed');
   bandEls = [];
   if (!opt.show || !S.running || !S.log) return;
   const per = 1 / (L.slots * L.perPage);
-  const byLines = opt.band === 'lines' && S.ltV;
-  // 行で追う: 真ん中と、ばらつき(行)× bandScale。時間と目: 合わせた推定(式と速さがそろってから)
-  if (!byLines && (!S.models[opt.set] || !S.pace)) return;
-  const b = byLines ? { x: S.ltV.x, sd: S.ltV.sd * per } : S.both.value;
+  const b = bandValue(per);
+  if (!b) return;
   const dark = [...new Set([lineAt(b.x - per), lineAt(b.x), lineAt(b.x + per)])].filter(Boolean);
   const span = Math.min(5 * per, b.sd * EYES.follow.bandScale);
   const light = [];
@@ -394,7 +578,9 @@ function showBand() {
   for (const el of dark) el.classList.add('est');
   for (const el of light) el.classList.add('near');
   bandEls = [...dark, ...light];
-  if (!byLines && !S.gates[opt.set]?.open) for (const el of bandEls) el.classList.add('closed');
+  // 門で閉じた色にするのは、この回のページで確かめて外れていたときだけ(前の回の式で、まだ1ページも読んでいないときは確かめようがない)
+  const g = S.gates[opt.set];
+  if (b.gated && g?.of > 0 && !g.open) for (const el of bandEls) el.classList.add('closed');
 }
 
 // ---- カメラと1コマ ----------------------------------------------------------
@@ -538,7 +724,7 @@ function loop(when) {
   S.lastT = t;
   const truth = S.guide ? truthAt(t) : null;
   if (S.log) {
-    S.log.frames.push({ t, on: seeing, away: !out.now.onScreen, x, truth, ln: S.lt ? S.ltV.x : null });
+    S.log.frames.push({ t, on: seeing, away: !out.now.onScreen, x, truth, ln: S.lt ? S.ltV.x : null, eye: S.est[opt.set] });
     if (!out.now.onScreen) S.log.awayMs += dt;
   }
   const mode = opt.guided ? 'guided' : 'natural';
@@ -586,7 +772,7 @@ function loop(when) {
   S.res = res;
 }
 
-const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma', 'pogX', 'pogY'];
+const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma', 'pogX', 'pogY', 'headX', 'headY', 'headZ', 'irisD', 'eyeX', 'eyeY'];
 const pick = (f) => Object.fromEntries(FIELDS.map((k) => [k, f[k] ?? null]));
 
 function event(e) {
@@ -659,13 +845,24 @@ function showNow() {
 
 function progressText() {
   const lt = S.ltV ? `行で追う ${num(S.ltV.line + 1, 1)} 行目 ±${num(S.ltV.sd * EYES.follow.bandScale, 1)}行(戻り ${S.log?.returns ?? 0}/${S.log?.textLines ?? 0} 行・しきい値 ×${num(S.ret.scale)})<br>` : opt.vertical ? '行で追う: 縦書きはまだ<br>' : '';
-  return lt + bothText();
+  const ret = S.ltV ? `目だけ・戻り ${Math.min(S.log?.returns ?? 0, (S.log?.textLines ?? 1) - 1) + 1} 行目(拾った戻りの数だけ進める)<br>` : '';
+  return lt + ret + eyesText() + bothText();
+}
+
+function eyesText() {
+  const m = S.models[opt.set];
+  const own = S.evals[opt.set]?.pages ?? 0;
+  if (!m) return `目だけ・位置: まだ(この回の使えるページ ${own} / ${EYES.progress.minPages}・前の回の式なし)<br>`;
+  const lines = L.slots * L.perPage;
+  const x = S.est[opt.set];
+  return `目だけ・位置 ${x == null ? '—' : num(x * lines + 1, 1)} 行目 ±${num(Math.sqrt(m.r2) * EYES.follow.bandScale * lines, 1)}行(式: 前の回 ${m.past} ページ+この回 ${own} ページ)<br>`;
 }
 
 function bothText() {
   const g = S.gates[opt.set];
   const usable = S.evals[opt.set]?.pages ?? 0;
   if (!S.models[opt.set]) return `時間と目: まだ(使えるページ ${usable} / ${EYES.progress.minPages})`;
+  if (!S.pace) return '時間と目: まだ(ふだんの速さを測るページがまだ)';
   const b = S.both.value;
   const guide = S.guide ? `<br>なぞり ${num(truthAt(now()))}(×${S.guide.factor})` : '';
   const lines = L.slots * L.perPage;
@@ -730,6 +927,7 @@ function showJudge() {
     ...SETS.map((set) => [`上1/3・下1/3(${set})`, ev(set)]),
     ['行で追う(なぞり)', lines.guided],
     ['行で追う(ふつう)', lines.natural],
+    ['目だけ・位置(ふつう)', lines.eyes],
     [`なぞりで比べる(${opt.set})`, vs],
     ['教師にしなかったコマ', dropped == null ? '—' : `${pct(dropped)}(目の数字が、ふだんの範囲の外)`],
     ['使えるページ', `${S.evals.eyes?.pages ?? 0}(なぞり ${S.pages.filter((p) => p.guided && p.end != null).length})・速さ ${num(speed(), 1)} 字/秒・1ページ ${S.pace ? num(1 / S.pace, 1) : '—'} 秒`],
@@ -746,15 +944,12 @@ function linesJudge() {
   const errs = done.filter((p) => p.guided).flatMap((p) => p.frames.filter((f) => f.truth != null && f.ln != null).map((f) => Math.abs(f.ln - f.truth) * per(p)));
   const within = (k) => pct(errs.filter((e) => e <= k).length / errs.length);
   const guided = errs.length ? `3行に ${within(1)}・5行に ${within(2)}・中央 ${num(median(errs), 1)}行` : 'G でなぞると出る';
-  const nat = done.filter((p) => usable(p) && p.frames.some((f) => f.ln != null));
-  if (!nat.length) return { guided, natural: '読み切ったページが出ると出る' };
-  const left = nat.map((p) => {
-    const end = p.frames.filter((f) => f.t >= p.end - 1000 && f.ln != null).map((f) => f.ln * per(p));
-    const last = p.fill * per(p); // 字のある所の終わり(行)
-    return last - (median(end) ?? 0);
-  });
+  const natE = done.filter((p) => usable(p) && p.leftEye != null);
+  const eyes = natE.length ? `めくる直前 終わりまで あと ${num(median(natE.map((p) => p.leftEye)), 1)}行(中央・${natE.length} ページ・${natE.at(-1).eyeSet})` : '式が出て、読み切ったページが出ると出る';
+  const nat = done.filter((p) => usable(p) && p.leftLn != null);
+  if (!nat.length) return { guided, natural: '読み切ったページが出ると出る', eyes };
   const found = nat.map((p) => p.returns / Math.max(1, p.textLines - 1));
-  return { guided, natural: `めくる直前 終わりまで あと ${num(median(left), 1)}行(中央・${nat.length} ページ)・戻り/行 ${num(median(found))}` };
+  return { guided, natural: `めくる直前 終わりまで あと ${num(median(nat.map((p) => p.leftLn)), 1)}行(中央・${nat.length} ページ)・戻り/行 ${num(median(found))}`, eyes };
 }
 
 // ---- 書き出し ---------------------------------------------------------------
@@ -780,11 +975,9 @@ function download(name, text) {
 }
 
 function exportAll() {
-  const d = new Date();
-  const p2 = (n) => String(n).padStart(2, '0');
-  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
-  const meta = { book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
-  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, textLines: p.textLines, returns: p.returns, frames: p.frames.length }));
+  const stamp = stampOf(new Date());
+  const meta = { session: S.session.id, flip: opt.flip, book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
+  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, textLines: p.textLines, returns: p.returns, leftLn: p.leftLn ?? null, leftEye: p.leftEye ?? null, eyeSet: p.eyeSet ?? null, ...Object.fromEntries(GEO.map((k) => [k, p.geo?.[k] ?? null])), frames: p.frames.length }));
   const files = [
     ['frames', S.frames.map((r) => ({ ...r, ...meta }))],
     ['seconds', S.seconds],
@@ -816,15 +1009,24 @@ function bindSettings() {
     showMine();
     relayout(opt.places?.[opt.book] ?? null);
   });
-  bind('vertical', 'vertical', (v) => v === 'true');
-  bind('spread', 'spread');
+  bind('vertical', 'vertical', (v) => v === 'true', () => {
+    relayout();
+    relearn();
+  });
+  bind('spread', 'spread', Boolean, () => {
+    relayout();
+    relearn();
+  });
   bind('fs', 'fs', Number);
   bind('fps', 'fps', Number, () => {});
   bind('res', 'res', Number, () => status(S.running ? 'カメラの大きさは、止めて始め直すと変わります' : $('status').textContent));
   bind('show', 'show', Boolean, () => showBand());
   bind('guided', 'guided', Boolean, () => render());
   bind('speed', 'speed', Number, () => {});
-  bind('set', 'set', String, () => showJudge());
+  bind('set', 'set', String, () => {
+    showJudge();
+    showLearned();
+  });
   bind('band', 'band', String, () => showBand());
   bind('flip', 'flip', Boolean, () => {});
   bind('gaze', 'gaze', Boolean, () => {
@@ -909,9 +1111,11 @@ async function main() {
   $('export').addEventListener('click', exportAll);
   await loadBooks();
   bindSettings();
+  bindLearned();
   bindKeys();
   relayout(opt.places?.[opt.book] ?? null);
-  showJudge();
+  loadPast();
+  refit(); // 前の回の式があれば、1ページ目から目だけの帯が出る
   let timer = null;
   window.addEventListener('resize', () => {
     clearTimeout(timer);

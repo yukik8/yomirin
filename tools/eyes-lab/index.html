@@ -244,7 +244,8 @@
         padding: 3px 6px;
         min-width: 0;
       }
-      .settings .mine {
+      .settings .mine,
+      .settings .learned {
         grid-column: 1 / -1;
       }
       .mine textarea {
@@ -258,18 +259,19 @@
         padding: 6px 8px;
         resize: vertical;
       }
-      .mine .row {
+      .mine .row,
+      .learned .row {
         display: flex;
         gap: 8px;
         margin-top: 4px;
       }
-      .mine .file {
+      .file {
         border: 1px solid var(--faint);
         border-radius: 10px;
         padding: 5px 12px;
         cursor: pointer;
       }
-      .mine .file input {
+      .file input {
         display: none;
       }
       .note {
@@ -338,6 +340,8 @@
           <label for="band">帯の出し方</label>
           <select id="band">
             <option value="lines">行で追う(行末の戻り+行の字数。横書きだけ)</option>
+            <option value="eyes">目だけ・位置(目の数字から式で当てる。時間を使わない)</option>
+            <option value="returns">目だけ・戻り(拾った戻りの数だけ進める。時間を使わない。横書きだけ)</option>
             <option value="both">時間と目(式で当てる目と時間を合わせる)</option>
           </select>
           <label for="guided">なぞる(G)</label><input id="guided" type="checkbox" />
@@ -353,6 +357,11 @@
           <label for="gaze">視線のモデル(BlazeGaze)</label><input id="gaze" type="checkbox" title="TF.js と重みを jsDelivr から読む(2MB ほど)。組 gaze・eyes_gaze に使う" />
           <label for="flip">pitch の向きを逆に</label><input id="flip" type="checkbox" />
           <label for="note">条件</label><input id="note" type="text" placeholder="眼鏡あり・昼の部屋・外付け など" />
+          <div class="learned">
+            <div class="row"><label class="file">前の記録を読み込む<input id="learnedFiles" type="file" accept=".csv,text/csv" multiple /></label><button id="learnedClear">前の回の式を消す</button></div>
+            <p class="note" id="learnedNote"></p>
+            <p class="note">「目だけ・位置」の式は、前の回に読んだページも足して作ります(同じ場所・同じカメラなら1ページ目から帯が出る)。覚えるのは目の数字の和と積の和だけで、このブラウザにだけ残ります。書き出した CSV の frames と pages を組で選ぶと、前の回として足せます。場所やカメラを変えたら消してください。</p>
+          </div>
         </div>
         <p class="note">めくる: スペース・→(縦書きは ←)・ページをクリック。戻る: ←(縦書きは →)。E で帯を消す。<br />帯(行で追う): めくるとページの頭から、行の字数とふだんの速さで「そろそろ次の行」を見積もり、行の終わりで目が左へ跳んだら次の行へ進める(画面から外れている間は止まる)。濃い3行が「このあたり」、薄い行が確からしさの幅(自信があるときは3行だけ)。較正もなぞりも要らない(速さと跳びのしきい値は、ふつうに読んでめくるたびに合わせる)。<br />なぞる: いまの行だけが濃くなり、下線が進む。速さはページごとに ×0.6〜1.5 で揺れ、途中で一度 2.5 秒止まる。それを目で追うと、本当の位置と「目だけ・時間だけ・合わせた」を比べられる。</p>
       </aside>

@@ -30,7 +30,10 @@ export const EYES = {
   // 頭の向きの pitch の符号。下を向くと負になる向きにそろえる(実験室で下を向いて確かめ、逆なら -1)
   pitchSign: 1,
   progress: {
-    minPages: 4, //             使えるページがこれだけたまってから推定を始める
+    // 使えるページがこれだけたまってから推定を始める。12/05〜12/06 の3回で、1ページだけで当てはめた式は
+    // 行のずれの中央 2.2〜2.3 行、4ページで 1.7〜2.2 行。待つ間は帯が出ないので、1ページで始めて読むほど直す
+    // (4 から 1 にした。外れていれば門が帯を薄くする)
+    minPages: 1,
     minPageMs: 3000,
     maxPageMs: 600_000,
     maxAwayMs: 2000, //         ページの途中で画面から外れていた時間がこれを超えたら教師にしない
@@ -47,6 +50,9 @@ export const EYES = {
     // ふだんは、その日の記録から取る(11/27 の範囲だと、12/03 のコマは 589 のうち 7 しか残らなかった)
     outlierK: 3,
     outlierFloor: 0.01,
+    // 前の回から持ち越す式(pastOf): 新しい回から、合わせてこのページ数になるまで(場所・明るさ・座り方が
+    // 少しずつ変わるので、古い回は落とす)
+    keepPages: 60,
   },
   // 時間と目を合わせる(カルマンフィルタ。位置と速さの2つを追う)。単位はページ(0〜1)と秒
   follow: {
@@ -138,6 +144,10 @@ export function headPose(d, sign = EYES.pitchSign) {
     yaw: Math.atan2(fx, fz) * deg,
     pitch: Math.asin(clamp(fy, -1, 1)) * deg * sign,
     roll: Math.atan2(R(1, 0), R(0, 0)) * deg,
+    // 頭の位置(平行移動)。Face Landmarker の決めた尺度(cm ほど・カメラの画角を決め打ち)で、z はカメラの前が負
+    x: R(0, 3),
+    y: R(1, 3),
+    z: R(2, 3),
   };
 }
 
@@ -147,8 +157,17 @@ const EYE = {
   left: { corners: [362, 263], lids: [386, 374] },
 };
 const IRIS = [468, 473];
+const IRIS_EDGE = [[469, 471], [474, 476]]; // 虹彩の左右の縁(468・473 のまわりの4点のうち横の2点)
 const CHEEK = [234, 454];
 const NOSE = 1;
+
+// 虹彩の直径(両目の平均)を画像の幅に対する割合で。点が無い・つぶれていれば null
+export function irisDiameter(lm, width = 640, height = 480) {
+  if (!lm || lm.length < 478) return null;
+  const d = IRIS_EDGE.map(([a, b]) => Math.hypot((lm[a].x - lm[b].x) * width, (lm[a].y - lm[b].y) * height));
+  const v = (d[0] + d[1]) / 2 / width;
+  return v > 0 ? v : null;
+}
 
 // 虹彩の中心を、目の幅で割った目の中の位置にする。
 // x: 画像の左の端 0 → 右の端 1(両目とも同じ向き)。y: 目尻と目頭を結ぶ線から画像の下向きを正。
@@ -215,6 +234,14 @@ export function frameOf(result, { width = 640, height = 480, luma = null, pitchS
     lookOutR: g('eyeLookOutRight'),
     lookOutL: g('eyeLookOutLeft'),
     faceWidth: Math.abs(lm[CHEEK[1]].x - lm[CHEEK[0]].x),
+    // 幾何の材料(#6): 頭の位置、虹彩の直径(画像の幅に対する割合。誰でも約 1.2cm なので、距離の物差しになる)、
+    // 両目の真ん中の画像の上の位置(0〜1)
+    headX: pose?.x ?? null,
+    headY: pose?.y ?? null,
+    headZ: pose?.z ?? null,
+    irisD: irisDiameter(lm, width, height),
+    eyeX: (lm[IRIS[0]].x + lm[IRIS[1]].x) / 2,
+    eyeY: (lm[IRIS[0]].y + lm[IRIS[1]].y) / 2,
     noseX: lm[NOSE].x,
     noseY: lm[NOSE].y,
   };
@@ -589,12 +616,14 @@ export function pageStats(page, set, range = null, P = EYES.progress) {
   return rows.length ? statsOf(rows) : null;
 }
 
-// 当てはめ。ふだんの範囲の外のコマは教師にしない。返す式に、捨てたコマの割合(dropped)を付ける
-export function fitProgress(pages, set = 'eyes', P = EYES.progress) {
+// 当てはめ。ふだんの範囲の外のコマは教師にしない。返す式に、捨てたコマの割合(dropped)を付ける。
+// past(pastOf の返り)があれば、前の回の統計量に足して当てはめる。そのときは、この回のページが
+// minPages に満たなくても(0 でも)式を返す。past: 前の回から持ち越したページ数
+export function fitProgress(pages, set = 'eyes', P = EYES.progress, past = null) {
   const use = pages.filter((p) => usable(p, P));
-  if (use.length < P.minPages) return null;
+  if (use.length < P.minPages && !past?.st) return null;
   const range = rangeOf(use, set, P);
-  let st = null;
+  let st = past?.st ?? null;
   for (const p of use) {
     const s = pageStats(p, set, range, P);
     if (s) st = addStats(st, s);
@@ -602,7 +631,63 @@ export function fitProgress(pages, set = 'eyes', P = EYES.progress) {
   const m = fitRidge(st, P.ridge);
   if (!m) return null;
   const all = use.reduce((a, p) => a + p.frames.filter((f) => f.on && f.x?.[set]).length, 0);
-  return { ...m, dropped: all ? 1 - m.n / all : 0 };
+  const own = m.n - (past?.st?.n ?? 0);
+  return { ...m, dropped: all ? 1 - own / all : 0, past: past?.pages ?? 0 };
+}
+
+// ---- 前の回から持ち越す ------------------------------------------------------
+//
+// 同じ場所・同じカメラで読むなら、前の回のページで当てはめた式が、この回の1ページ目から使える。
+// 12/05 の録画で、その回より前の回だけの式(eyes_gaze)は、なぞった位置との差の中央が 1.6〜2.0 行・
+// ±2 行に 51〜61%・±5 行に 92〜93%(その回の中のなぞりで当てはめた式は 1.4〜1.5 行)。
+// 持つのは回ごとの十分統計量だけ(コマも映像も持たない)。教師は、ふつうに読んだページは時間
+// (fitProgress と同じ)、なぞったページはなぞった位置。この回の式には、この回のなぞりは入れない
+// (evaluate のなぞりの比べが、当てはめに使ったページで比べることにならないように)。次の回からは入る
+
+const guidedOk = (p, P) => p.guided && p.end != null && p.end - p.start >= P.minPageMs && (p.awayMs ?? 0) <= P.maxAwayMs;
+
+// 1回ぶんの統計量 { st, pages }。使えるページが無ければ null
+export function sessionStats(pages, set = 'eyes', P = EYES.progress) {
+  const nat = pages.filter((p) => usable(p, P));
+  const gd = pages.filter((p) => guidedOk(p, P));
+  const range = rangeOf([...nat, ...gd], set, P);
+  let st = null;
+  let n = 0;
+  for (const p of nat) {
+    const s = pageStats(p, set, range, P);
+    if (s) [st, n] = [addStats(st, s), n + 1];
+  }
+  for (const p of gd) {
+    const rows = p.frames.filter((f) => f.on && f.x?.[set] && f.truth != null && !outside(range, f.x[set], P)).map((f) => ({ x: f.x[set], y: f.truth }));
+    if (rows.length) [st, n] = [addStats(st, statsOf(rows)), n + 1];
+  }
+  return st ? { st, pages: n } : null;
+}
+
+// 前の回の統計量を、新しい回から keepPages ページぶんまで足す。sessions: [{ id, at, sets: { [set]: { st, pages } } }]。
+// skip: この回(まだ読んでいる回を、前の回として数えない)
+export function pastOf(sessions, set = 'eyes', P = EYES.progress, skip = null) {
+  let st = null;
+  let pages = 0;
+  let n = 0;
+  for (const s of [...sessions].sort((a, b) => b.at - a.at)) {
+    const v = s.sets?.[set];
+    if (s.id === skip || !v?.st || pages >= P.keepPages) continue;
+    [st, pages, n] = [addStats(st, v.st), pages + v.pages, n + 1];
+  }
+  return st ? { st, pages, sessions: n } : null;
+}
+
+// 覚えておく回を、新しい回から keepPages ページぶんまでに切る(keep の回は残す)
+export function pruneSessions(sessions, P = EYES.progress, keep = null) {
+  let pages = 0;
+  return [...sessions]
+    .sort((a, b) => b.at - a.at)
+    .filter((s) => {
+      const ok = s.id === keep || pages < P.keepPages;
+      if (ok) pages += Math.max(0, ...Object.values(s.sets ?? {}).map((v) => v?.pages ?? 0));
+      return ok;
+    });
 }
 
 // ページの各コマの推定(直近1秒の中央値・0〜1 に切る)と、比べる正解(なぞったページは truth、ほかは時間の教師)

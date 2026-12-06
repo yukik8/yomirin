@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   EYES, headPose, irisOf, frameOf, onScreenOf, createTracker, statsOf, addStats, fitRidge, predict, smooth,
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
-  rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker,
+  rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf, pruneSessions,
 } from '../../tools/eyes-lab/signals.js';
+import { parseCsv, sessionsOfCsv, stemOf, timeOfStem, kindOf, idOf, pruneByKind } from '../../tools/eyes-lab/learned.js';
 import { linesOf, paginate, pageOfPlace, widthOf, bookOfText } from '../../tools/eyes-lab/layout.js';
 import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
 
@@ -36,6 +37,10 @@ test('頭の向き: 列優先でも行優先でも、正面は 0、下を向く�
   }
   assert.equal(headPose(matrix({ pitch: -20 }), -1).pitch > 0, true, 'pitchSign で逆にできる');
   assert.equal(headPose(null), null);
+  for (const rowMajor of [false, true]) {
+    const p = headPose(matrix({ yaw: 10 }, rowMajor));
+    assert.deepEqual([p.x, p.y, p.z], [1.5, -2, -42], '頭の位置(平行移動)も、列優先・行優先のどちらでも取れる');
+  }
 });
 
 // 478 点の顔を作る。目は横 40px、虹彩は目の中の (ix, iy) に置く(iy は目の幅に対する下向き)。
@@ -62,6 +67,11 @@ function face({ ix = 0.5, iy = 0, lid = 1, swapIris = false, w = 640, h = 480 } 
   put(473, ...iris[1]);
   put(234, 200, 240);
   put(454, 440, 240);
+  // 虹彩の左右の縁(直径 12px)
+  for (const [c, a, b] of [[iris[0], 469, 471], [iris[1], 474, 476]]) {
+    put(a, c[0] + 6, c[1]);
+    put(b, c[0] - 6, c[1]);
+  }
   return lm;
 }
 
@@ -101,6 +111,10 @@ test('1コマ: 顔が無ければ face だけ。あれば、まぶた・下を�
   close(f.pitch, -10, 1e-9);
   close(f.irisRX, 0.5);
   close(f.faceWidth, 240 / 640);
+  close(f.irisD, 12 / 640, 1e-9);
+  assert.deepEqual([f.headX, f.headY, f.headZ], [1.5, -2, -42]);
+  close(f.eyeX, (280 + 360) / 2 / 640);
+  close(f.eyeY, 200 / 480);
   assert.equal(onScreenOf(f), true);
   assert.equal(onScreenOf(frameOf(result({ yaw: 40 }))), false, '横を向いた');
   assert.equal(onScreenOf(frameOf(result({ pitch: -40 }))), false, '下を向きすぎ(手元・スマホ)');
@@ -251,15 +265,19 @@ function pageOf(start, ms, { slope = 0.2, noise = 0.01, seed = 1, fill = 1, path
   return { start, end: start + ms, awayMs: 0, fill, frames, ...rest };
 }
 
-test('読み進み: 使えるページ(途中から・戻った・なぞった・短すぎ・長く離れたは除く)が4枚たまってから当てはめる', () => {
+test('読み進み: 使えるページ(途中から・戻った・なぞった・短すぎ・長く離れたは除く)が minPages たまってから当てはめる(既定は1枚)', () => {
   assert.equal(usable(pageOf(0, 30_000)), true);
   assert.equal(usable(pageOf(0, 30_000, { skip: true })), false);
   assert.equal(usable(pageOf(0, 30_000, { guided: true })), false);
   assert.equal(usable(pageOf(0, 2000)), false);
   assert.equal(usable({ ...pageOf(0, 30_000), awayMs: 5000 }), false);
+  assert.equal(EYES.progress.minPages, 1);
+  assert.equal(fitProgress([pageOf(0, 30_000, { skip: true })]), null, '使えないページだけなら出ない');
+  assert.ok(fitProgress([pageOf(0, 30_000)]), 'ふつうに読んだ1ページで出る');
+  const P4 = { ...EYES.progress, minPages: 4 };
   const three = [0, 1, 2].map((i) => pageOf(i * 40_000, 30_000, { seed: i + 1 }));
-  assert.equal(fitProgress(three), null);
-  assert.ok(fitProgress([...three, pageOf(200_000, 30_000, { seed: 9 })]));
+  assert.equal(fitProgress(three, 'eyes', P4), null);
+  assert.ok(fitProgress([...three, pageOf(200_000, 30_000, { seed: 9 })], 'eyes', P4));
   close(teacherOf({ start: 0, end: 10_000, fill: 0.5 }, 10_000), 0.5);
 });
 
@@ -275,6 +293,86 @@ test('読み進み: 目が読み進みに沿って動けば、ページを抜い
   assert.equal(gateOf(m, pages).open, true);
   const est = predictPage(m, pages[0]);
   assert.ok(est.at(-1).est > 0.8 && est[3].est < 0.2, `${est[3].est} → ${est.at(-1).est}`);
+});
+
+test('前の回から持ち越す: 前の回の統計量があれば、この回のページが0枚でも式が出て、なぞったページを当てる', () => {
+  const before = [0, 1, 2, 3, 4].map((i) => pageOf(i * 40_000, 30_000 + i * 1000, { seed: i + 20 }));
+  before.push(pageOf(250_000, 25_000, { seed: 31, guided: true, path: (u) => Math.min(1, u * 1.3) }));
+  const s = sessionStats(before, 'base');
+  assert.equal(s.pages, 6, 'ふつうの5枚(時間の教師)と、なぞった1枚(なぞった位置)');
+  const sessions = [{ id: 'a', at: 1, sets: { base: s } }];
+  const past = pastOf(sessions, 'base');
+  assert.equal(past.pages, 6);
+  assert.equal(fitProgress([], 'base'), null, '前の回が無ければ、この回のページがたまるまで出ない');
+  const m = fitProgress([], 'base', EYES.progress, past);
+  assert.ok(m);
+  assert.equal(m.past, 6);
+  const est = predictPage(m, pageOf(400_000, 28_000, { seed: 77, guided: true }), 'base');
+  assert.ok(est.at(-1).est > 0.8 && est[3].est < 0.2, `${est[3].est} → ${est.at(-1).est}`);
+  assert.equal(pastOf(sessions, 'base', EYES.progress, 'a'), null, 'いま読んでいる回は、前の回に数えない');
+  const one = fitProgress([pageOf(500_000, 30_000, { seed: 5 })], 'base', EYES.progress, past);
+  assert.ok(one.n > past.st.n, 'この回のページも足す');
+});
+
+test('前の回から持ち越す: 新しい回から keepPages ページぶんまで。覚えておく回も切るが、いまの回は残す', () => {
+  const st = statsOf([{ x: [1, 2], y: 0.5 }]);
+  const sessions = [1, 2, 3].map((at) => ({ id: `s${at}`, at, sets: { base: { st, pages: 30 } } }));
+  const P = { ...EYES.progress, keepPages: 60 };
+  assert.equal(pastOf(sessions, 'base', P).sessions, 2);
+  assert.equal(pastOf(sessions, 'base', P).pages, 60);
+  assert.deepEqual(pruneSessions(sessions, P).map((s) => s.id), ['s3', 's2']);
+  assert.deepEqual(pruneSessions(sessions, P, 's1').map((s) => s.id), ['s3', 's2', 's1']);
+});
+
+test('組み方の種類: 横書き・縦書き × 1ページ・見開き。覚えていない前の回は横書き・1ページ。覚えておく回は種類ごとに切る', () => {
+  assert.equal(kindOf(null), 'h1');
+  assert.equal(kindOf({ vertical: true, spread: false }), 'v1');
+  assert.equal(kindOf({ vertical: false, spread: true }), 'h2');
+  assert.equal(idOf('s', 'h1'), 's');
+  assert.equal(idOf('s', 'v1'), 's-v1');
+  const st = statsOf([{ x: [1, 2], y: 0.5 }]);
+  const h = [1, 2, 3].map((at) => ({ id: `h${at}`, at, sets: { base: { st, pages: 30 } } }));
+  const v = [{ id: 'v1', at: 0, layout: { vertical: true }, sets: { base: { st, pages: 30 } } }];
+  const kept = pruneByKind([...h, ...v], { ...EYES.progress, keepPages: 60 }).map((s) => s.id);
+  assert.deepEqual(kept.sort(), ['h2', 'h3', 'v1'], '横書きの回が多くても、縦書きの回は押し出されない');
+});
+
+test('前の記録を読む: 書き出した CSV(frames と pages)から、その回の統計量を作り直す', () => {
+  const cell = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const keys = ['t', 'face', 'onScreen', 'lidShut', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'yaw', 'pitch', 'truth', 'session', 'note'];
+  const rows = [];
+  const pages = [];
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.02;
+  for (let i = 0; i < 5; i += 1) {
+    const start = i * 40_000;
+    const ms = 30_000;
+    const guided = i === 4;
+    pages.push({ unit: i, start, end: start + ms, guided, skip: false, awayMs: 0, fill: 1 });
+    for (let t = start; t < start + ms; t += 250) {
+      const p = (t - start) / ms;
+      rows.push({ t, face: true, onScreen: true, lidShut: false, irisRX: 0.5 + rnd(), irisRY: -0.05 + 0.2 * p + rnd(), irisLX: 0.5 + rnd(), irisLY: -0.05 + 0.2 * p + rnd(), yaw: rnd() * 50, pitch: -8 - 6 * p + rnd() * 50, truth: guided ? p.toFixed(4) : null, session: '20261206-1530-07', note: '眼鏡あり, "昼"' });
+    }
+  }
+  const toCsv = (rs, ks) => `${ks.join(',')}\n${rs.map((r) => ks.map((k) => cell(r[k])).join(',')).join('\n')}\n`;
+  const framesCsv = toCsv(rows, keys);
+  assert.equal(parseCsv(framesCsv)[0].note, '眼鏡あり, "昼"', '" で囲んだ欄の , と "" を戻す');
+  const all = sessionsOfCsv('20261206-1545', framesCsv, toCsv(pages, Object.keys(pages[0])));
+  assert.equal(all.length, 1, '組み方の欄が無い前の書き出しは、どれも横書き・1ページ');
+  const [s] = all;
+  assert.equal(s.id, '20261206-1530-07', 'CSV の session 欄があれば、それを印にする(同じ回を二度読んでも置き換わる)');
+  assert.equal(kindOf(s.layout), 'h1');
+  assert.equal(s.sets.base.pages, 5);
+  assert.equal(s.sets.eyes, undefined, '数字の無い組は作らない');
+  const m = fitProgress([], 'base', EYES.progress, pastOf([s], 'base'));
+  close(predict(m, [0.5, -0.05 + 0.2 * 0.9, 0.5, -0.05 + 0.2 * 0.9, 0, -8 - 6 * 0.9]), 0.9, 0.1);
+  // 途中で縦書きにした回は、組み方の種類ごとに分ける(横書きの式を縦書きに使わない)
+  const mixed = pages.map((p, i) => ({ ...p, vertical: i >= 2, spread: false }));
+  const parts = sessionsOfCsv('20261206-1545', framesCsv, toCsv(mixed, Object.keys(mixed[0])));
+  assert.deepEqual(parts.map((x) => [x.id, kindOf(x.layout), x.sets.base.pages]), [['20261206-1530-07', 'h1', 2], ['20261206-1530-07-v1', 'v1', 3]]);
+  assert.equal(stemOf('eyes-20261205-1746-frames.csv'), '20261205-1746');
+  assert.equal(stemOf('notes.csv'), null);
+  assert.equal(new Date(timeOfStem('20261205-1746')).getHours(), 17);
 });
 
 test('読み進み: 目が読み進みと関係なく動くなら、門は閉じる', () => {
