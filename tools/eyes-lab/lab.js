@@ -265,7 +265,7 @@ function openLog(skip) {
 // winY + (outerH − innerH) + lineTop(画面が1枚で、ブラウザの帯が上にあるとき)。画面を2枚つなぐと winY は全部の
 // 画面を並べた座標になるので、その画面の上の端を引く(scrTop はその画面で使える所の上の端。macOS ではメニューバーの下)。
 // 1 CSS px の実寸は分からないので、人・機械ごとの倍率に含めて合わせる。縦書きは行が縦の列になる(lineLeft・lineW が列)
-const GEO = ['fs', 'lh', 'perLine', 'perPage', 'spread', 'vertical', 'pageTop', 'pageLeft', 'pageW', 'pageH', 'lineTop', 'lineLeft', 'lineW', 'line2Left', 'innerW', 'innerH', 'outerW', 'outerH', 'winX', 'winY', 'scrW', 'scrH', 'scrTop', 'scrLeft', 'multi', 'dpr', 'zoom', 'camW', 'camH'];
+const GEO = ['fs', 'lh', 'perLine', 'perPage', 'spread', 'vertical', 'pageTop', 'pageLeft', 'pageW', 'pageH', 'lineTop', 'lineLeft', 'lineW', 'line2Left', 'innerW', 'innerH', 'outerW', 'outerH', 'winX', 'winY', 'scrW', 'scrH', 'scrTop', 'scrLeft', 'multi', 'dpr', 'zoom', 'camW', 'camH', 'flip'];
 function geometryOf() {
   const rect = (el) => el?.getBoundingClientRect() ?? null;
   const n = (v) => (v == null ? null : Math.round(v));
@@ -302,6 +302,7 @@ function geometryOf() {
     zoom: visualViewport?.scale ?? 1,
     camW: video?.videoWidth || null,
     camH: video?.videoHeight || null,
+    flip: opt.flip, // 「pitch の向きを逆に」(入れ違えると、頭の上下が逆に記録される)
   };
 }
 
@@ -956,7 +957,7 @@ function download(name, text) {
 
 function exportAll() {
   const stamp = stampOf(new Date());
-  const meta = { session: S.session.id, book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
+  const meta = { session: S.session.id, flip: opt.flip, book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
   const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, textLines: p.textLines, returns: p.returns, leftLn: p.leftLn ?? null, leftEye: p.leftEye ?? null, eyeSet: p.eyeSet ?? null, ...Object.fromEntries(GEO.map((k) => [k, p.geo?.[k] ?? null])), frames: p.frames.length }));
   const files = [
     ['frames', S.frames.map((r) => ({ ...r, ...meta }))],
