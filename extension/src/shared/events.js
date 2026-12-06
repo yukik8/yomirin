@@ -26,7 +26,12 @@ export const EventType = {
   THETA_UPDATE: 'theta_update', // { from, to, reason } 制御器の動き(本人には通知しない・分析用)
   PAGE_TURN: 'page_turn', // {} Play ブックスのページ送り(URLの pg= の変化)
   PAGE_READ: 'page_read', // { words, ms, d } めくる直前まで見えていたページ(語数・滞在時間・難しさ0〜1)。速さの素材
+  QUIZ_DRAW: 'quiz_draw', // { turn, p, why, hit } めくるたびの突然クイズの抽選(実際に使った確率と、0 のときの理由・#60)
 };
+
+// quiz_draw で、確率が 0 になった理由として残してよい語(content/draw.js がこの順に見る):
+// θ=0・ほかの演出中・めくりが少ない・出せる問いが無い・前のクイズから間が無い
+export const DRAW_WHY = ['theta0', 'busy', 'early', 'no_stock', 'gap'];
 
 // めくりの演出(#42)の記録に残してよい語。ほかの値・ほかの項目は捨てる
 const TURN_FX_WORDS = {
@@ -44,6 +49,17 @@ export function effectDetail(payload) {
   if (out.effect_id !== 'turn_fx') return out;
   for (const [key, words] of Object.entries(TURN_FX_WORDS)) if (words.includes(payload[key])) out[key] = payload[key];
   return out;
+}
+
+/** quiz_draw の payload から、記録に残すものだけ({ turn, p, why, hit })。確率は 0〜1 の数だけ、理由は DRAW_WHY の語だけ。 */
+export function drawDetail(payload) {
+  const p = payload?.p;
+  return {
+    turn: turnOf(payload?.turn),
+    p: typeof p === 'number' && p >= 0 && p <= 1 ? Math.round(p * 10_000) / 10_000 : null,
+    why: DRAW_WHY.includes(payload?.why) ? payload.why : null,
+    hit: payload?.hit === true,
+  };
 }
 
 export const SessionState = {

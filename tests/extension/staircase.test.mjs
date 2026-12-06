@@ -14,7 +14,9 @@ import {
   thresholdEstimate,
   targetTheta,
   nextStateStaircase,
+  shadowStaircase,
 } from '../../extension/src/background/staircase.js';
+import { nextState } from '../../extension/src/background/controller.js';
 import { makeRng } from '../../tools/replay/lib/rng.mjs';
 
 const MIN = 60_000;
@@ -119,5 +121,50 @@ describe('下げる・据え置く・戻す', () => {
     const s = step(state(CONTROLLER.graduateBelow * 1.01), ok);
     assert.equal(s.theta, 0);
     assert.equal(s.last_decision, 'graduate');
+  });
+});
+
+describe('固定則のあいだの並走(#3)', () => {
+  test('事後分布は階段法と同じに更新し、学ぶのは実際に掛けた θ(session.theta)', () => {
+    const st = state(4, knownAt(2, 0.6));
+    const applied = { ...ok, theta: 3.7 }; // 基準 4 を揺らして 3.7 を掛けた
+    assert.deepEqual(shadowStaircase(st, applied), step(st, applied).stair);
+    assert.notDeepEqual(shadowStaircase(st, applied), shadowStaircase(st, { ...ok, theta: 4 }));
+    assert.notDeepEqual(shadowStaircase(st, { ...ng, theta: 3.7 }), shadowStaircase(st, applied));
+  });
+
+  test('事後分布が無ければ一様から始める', () => {
+    assert.deepEqual(shadowStaircase(state(4), { ...ok, theta: 4 }), step(state(4), { ...ok, theta: 4 }).stair);
+  });
+
+  test('中立のセッション・卒業後(θ=0)では学ばない', () => {
+    const stair = knownAt(2);
+    assert.deepEqual(shadowStaircase(state(3, stair), blank), stair);
+    assert.deepEqual(shadowStaircase(state(0, stair), ok), stair);
+  });
+
+  test('θ・streak は固定則のまま(並走は stair だけ)', () => {
+    const st = state(4, knownAt(2, 0.6));
+    const fixed = nextState(st, ok, '2026-10-12');
+    const both = { ...fixed, stair: shadowStaircase(st, ok) };
+    assert.equal(both.theta, fixed.theta);
+    assert.equal(both.success_streak, fixed.success_streak);
+    assert.equal(both.last_decision, undefined);
+  });
+
+  test('固定則で数十回まわしたあと、閾値の近くに山ができる', () => {
+    // 閾値 1 の読者(θ が閾値の2倍あれば 75% 読める)を、固定則の θ で40回
+    const rng = makeRng(7).next;
+    const tau = Math.log(1);
+    let st = state(6);
+    for (let i = 0; i < 40 && st.theta > 0; i += 1) {
+      const theta = st.theta * (1 + (rng() * 2 - 1) * 0.1);
+      const p = STAIRCASE.gamma + (1 - STAIRCASE.gamma - STAIRCASE.lambda) / (1 + Math.exp(-(Math.log(theta) - tau) / STAIRCASE.w));
+      const s = { ...(rng() < p ? ok : ng), theta };
+      st = { ...nextState(st, s, `2026-10-${String(1 + i).padStart(2, '0')}`), stair: shadowStaircase(st, s) };
+    }
+    const est = thresholdEstimate(st.stair);
+    assert.ok(Math.abs(est.mean - tau) < 1, `mean ${est.mean}`);
+    assert.ok(est.sd < thresholdEstimate(initStaircase()).sd, `sd ${est.sd}`);
   });
 });

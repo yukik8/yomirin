@@ -443,11 +443,11 @@ export const PAGE_ZOOM = {
   afterCelebrateMs: 3_000, // お祝い(余白の金の花)を出した回は、出し終えてから戻す(組み直しで花が本文にかからないように)
 };
 
-// 端末内の記録の保持。細かい計測(20秒ごとの鼓動・スクロール)だけを期間で消す。
+// 端末内の記録の保持。細かい計測(20秒ごとの鼓動・スクロール・ページごとの速さ・めくるたびのクイズの抽選)だけを期間で消す。
 // セッションの集計・本・読んだ区間・クイズ・問いは本人が消すまで残す(本人の資産)。
 export const RETENTION = {
   detailEventsDays: 180,
-  detailEventTypes: ['dwell_tick', 'scroll', 'page_read'],
+  detailEventTypes: ['dwell_tick', 'scroll', 'page_read', 'quiz_draw'],
 };
 
 // success := read_ms >= 5分 かつ escapes <= 1
