@@ -122,6 +122,20 @@ function update(stair, thetaExperienced, success) {
 }
 
 /**
+ * 固定則のあいだ(CONTROLLER.policy !== 'staircase')、事後分布だけを並走で更新する。θ も streak も動かさない。
+ * θ の選び方が過去の成否(と揺らぎの乱数)だけで決まるので、固定則が選んだ θ で学んでも事後分布は正しい。
+ * 学ぶのは、揺らしたあと実際に掛けた θ(session.theta)。成否・中立・θ=0 の扱いは nextStateStaircase と同じ。
+ * 切り替えたとき、それまでの成否から始められ、「初期の θ と、見つかった閾値」の組も溜まる(#3)。
+ * @returns {{ post: number[] }} 新しい stair
+ */
+export function shadowStaircase(state, session) {
+  const stair = state.stair ?? initStaircase();
+  const outcome = outcomeOf(session);
+  if (outcome === 'neutral' || !(state.theta > 0)) return stair;
+  return update(stair, session.theta ?? state.theta, outcome === 'success');
+}
+
+/**
  * セッション終了ごとに1回だけ呼ぶ(CONTROLLER.policy === 'staircase' のとき)。
  * 返り値の形は nextState と同じ(theta・day・day_start_theta・streak)に stair と last_decision を足したもの。
  * @param {object} state - { theta, stair?, day, day_start_theta, ... }

@@ -35,6 +35,7 @@ const {
   TURN_FX_MODE_KEY,
 } = await mod('src/shared/config.js');
 const { difficultyOf, weightedSample } = await mod('src/content/difficulty.js');
+const { quizOdds } = await mod('src/content/draw.js');
 const { createOverlay, setTextColumn, setDemoTheta, setDemoEnabled } =
   await mod('src/content/overlay.js');
 const { Paint, clearSprites, staticSprite } = await mod('src/content/paint.js');
@@ -1034,17 +1035,33 @@ function dropStale() {
 /**
  * ページ送りのたびに抽選し、当たれば少し間を置いて出す。クイズとくまは別々に抽選し、
  * 同じめくりで両方当たればクイズを優先する。作れていないもの(ストックなし)は抽選しない。
+ * クイズの抽選は、めくるたびに実際に使った確率と、0 のときの理由を quiz_draw に残す(#60)。
  */
 function maybePageEvent() {
-  if (!EVENTS_ON || stopped || theta <= 0 || stage.modalOpen || Date.now() < macroUntil) return;
-  dropStale();
-  if (pageTurns <= PAGE_EVENTS.minTurns) return;
+  if (!EVENTS_ON || stopped) return;
   const now = Date.now();
+  const busy = stage.modalOpen || now < macroUntil;
+  if (theta > 0 && !busy) dropStale();
   const scale = Math.min(1, theta / THETA_MAX) * (demoEnabled ? 2 : 1);
   const later = (fn) => setTimeout(() => !stopped && !stage.modalOpen && Date.now() >= macroUntil && fn(), PAGE_EVENTS.delayMs);
 
   const q = PAGE_EVENTS.quiz;
-  if (stock.quiz && now - lastQuizAt >= q.minGapMs && Math.random() < q.maxP * scale) {
+  const odds = quizOdds({
+    theta,
+    busy,
+    turns: pageTurns,
+    minTurns: PAGE_EVENTS.minTurns,
+    stock: Boolean(stock.quiz),
+    sinceQuizMs: now - lastQuizAt,
+    minGapMs: q.minGapMs,
+    maxP: q.maxP,
+    scale,
+  });
+  const drawn = odds.p > 0 && Math.random() < odds.p;
+  // turn: いま見えているページ(page_read の turn・クイズの source_turn と同じ数え方)
+  report(EventType.QUIZ_DRAW, { turn: pageTurns, p: odds.p, why: odds.why, hit: drawn });
+  if (odds.why === 'theta0' || odds.why === 'busy' || odds.why === 'early') return; // くまも出さない
+  if (drawn) {
     const item = stock.quiz;
     stock.quiz = null;
     lastQuizAt = now;

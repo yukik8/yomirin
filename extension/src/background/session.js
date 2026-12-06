@@ -21,7 +21,7 @@
 // 失われる。取り残されたセッションは、ブラウザの起動時と拡張の更新時に recoverSession が
 // 最後の記録の時点で閉じる。
 
-import { EventType, EndReason, SessionState, effectDetail, turnOf } from '../shared/events.js';
+import { EventType, EndReason, SessionState, effectDetail, drawDetail, turnOf } from '../shared/events.js';
 import {
   SESSION,
   SUCCESS,
@@ -59,7 +59,7 @@ import {
   paceSummary,
   blendPace,
 } from './controller.js';
-import { nextStateStaircase } from './staircase.js';
+import { nextStateStaircase, shadowStaircase } from './staircase.js';
 import { onQuizAnswered } from './memory.js';
 import { sessionRow, sessionCounts } from './telemetry.js';
 import { queueTelemetry } from './server.js';
@@ -472,11 +472,13 @@ async function finishSession(session, reason, { at, notify }) {
     try {
       const now = Date.now();
       const st = await getState();
-      // 固定則(fixed)か閾値推定(staircase)か。切り替えは config の CONTROLLER.policy だけ
+      // 固定則(fixed)か閾値推定(staircase)か。切り替えは config の CONTROLLER.policy だけ。
+      // 固定則のあいだも、階段法の事後分布だけは並走で更新して残す(θ は動かさない。切り替えたとき、
+      // それまでの成否から始められる・#3)
       let next =
         CONTROLLER.policy === 'staircase'
           ? nextStateStaircase(st, session, dateKey(now))
-          : nextState(st, session, dateKey(now));
+          : { ...nextState(st, session, dateKey(now)), stair: shadowStaircase(st, session) };
       let reason = null;
       if (next.theta !== st.theta) reason = isSuccess(session) ? 'success' : 'fail';
       // 階段法は判断の種類(down/up/hold/explore_hold)を残す。探索の保留は θ が動かなくても記録する
@@ -731,6 +733,11 @@ async function onReportImpl(event, payload, sender) {
       }
       break;
     }
+
+    case EventType.QUIZ_DRAW:
+      // めくるたびの突然クイズの抽選(#60): 実際に使った確率と、0 のときの理由。記録だけで、数には入れない
+      await appendEvent(session.session_id, EventType.QUIZ_DRAW, drawDetail(payload));
+      break;
 
     case EventType.EFFECT_SHOWN: // レア演出・めくりの演出など。補助の一種として数える
       session.effects_shown += 1;
