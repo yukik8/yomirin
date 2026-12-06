@@ -141,6 +141,10 @@ export function headPose(d, sign = EYES.pitchSign) {
     yaw: Math.atan2(fx, fz) * deg,
     pitch: Math.asin(clamp(fy, -1, 1)) * deg * sign,
     roll: Math.atan2(R(1, 0), R(0, 0)) * deg,
+    // 頭の位置(平行移動)。Face Landmarker の決めた尺度(cm ほど・カメラの画角を決め打ち)で、z はカメラの前が負
+    x: R(0, 3),
+    y: R(1, 3),
+    z: R(2, 3),
   };
 }
 
@@ -150,8 +154,17 @@ const EYE = {
   left: { corners: [362, 263], lids: [386, 374] },
 };
 const IRIS = [468, 473];
+const IRIS_EDGE = [[469, 471], [474, 476]]; // 虹彩の左右の縁(468・473 のまわりの4点のうち横の2点)
 const CHEEK = [234, 454];
 const NOSE = 1;
+
+// 虹彩の直径(両目の平均)を画像の幅に対する割合で。点が無い・つぶれていれば null
+export function irisDiameter(lm, width = 640, height = 480) {
+  if (!lm || lm.length < 478) return null;
+  const d = IRIS_EDGE.map(([a, b]) => Math.hypot((lm[a].x - lm[b].x) * width, (lm[a].y - lm[b].y) * height));
+  const v = (d[0] + d[1]) / 2 / width;
+  return v > 0 ? v : null;
+}
 
 // 虹彩の中心を、目の幅で割った目の中の位置にする。
 // x: 画像の左の端 0 → 右の端 1(両目とも同じ向き)。y: 目尻と目頭を結ぶ線から画像の下向きを正。
@@ -218,6 +231,14 @@ export function frameOf(result, { width = 640, height = 480, luma = null, pitchS
     lookOutR: g('eyeLookOutRight'),
     lookOutL: g('eyeLookOutLeft'),
     faceWidth: Math.abs(lm[CHEEK[1]].x - lm[CHEEK[0]].x),
+    // 幾何の材料(#6): 頭の位置、虹彩の直径(画像の幅に対する割合。誰でも約 1.2cm なので、距離の物差しになる)、
+    // 両目の真ん中の画像の上の位置(0〜1)
+    headX: pose?.x ?? null,
+    headY: pose?.y ?? null,
+    headZ: pose?.z ?? null,
+    irisD: irisDiameter(lm, width, height),
+    eyeX: (lm[IRIS[0]].x + lm[IRIS[1]].x) / 2,
+    eyeY: (lm[IRIS[0]].y + lm[IRIS[1]].y) / 2,
     noseX: lm[NOSE].x,
     noseY: lm[NOSE].y,
   };

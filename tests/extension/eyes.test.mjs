@@ -37,6 +37,10 @@ test('頭の向き: 列優先でも行優先でも、正面は 0、下を向く�
   }
   assert.equal(headPose(matrix({ pitch: -20 }), -1).pitch > 0, true, 'pitchSign で逆にできる');
   assert.equal(headPose(null), null);
+  for (const rowMajor of [false, true]) {
+    const p = headPose(matrix({ yaw: 10 }, rowMajor));
+    assert.deepEqual([p.x, p.y, p.z], [1.5, -2, -42], '頭の位置(平行移動)も、列優先・行優先のどちらでも取れる');
+  }
 });
 
 // 478 点の顔を作る。目は横 40px、虹彩は目の中の (ix, iy) に置く(iy は目の幅に対する下向き)。
@@ -63,6 +67,11 @@ function face({ ix = 0.5, iy = 0, lid = 1, swapIris = false, w = 640, h = 480 } 
   put(473, ...iris[1]);
   put(234, 200, 240);
   put(454, 440, 240);
+  // 虹彩の左右の縁(直径 12px)
+  for (const [c, a, b] of [[iris[0], 469, 471], [iris[1], 474, 476]]) {
+    put(a, c[0] + 6, c[1]);
+    put(b, c[0] - 6, c[1]);
+  }
   return lm;
 }
 
@@ -102,6 +111,10 @@ test('1コマ: 顔が無ければ face だけ。あれば、まぶた・下を�
   close(f.pitch, -10, 1e-9);
   close(f.irisRX, 0.5);
   close(f.faceWidth, 240 / 640);
+  close(f.irisD, 12 / 640, 1e-9);
+  assert.deepEqual([f.headX, f.headY, f.headZ], [1.5, -2, -42]);
+  close(f.eyeX, (280 + 360) / 2 / 640);
+  close(f.eyeY, 200 / 480);
   assert.equal(onScreenOf(f), true);
   assert.equal(onScreenOf(frameOf(result({ yaw: 40 }))), false, '横を向いた');
   assert.equal(onScreenOf(frameOf(result({ pitch: -40 }))), false, '下を向きすぎ(手元・スマホ)');

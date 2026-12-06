@@ -245,7 +245,7 @@ function openLog(skip) {
   if (!S.running) return;
   const widths = widthsOf();
   S.textIdx = widths.flatMap((w, i) => (w > 0 ? [i] : [])); // 字のある行の位置(戻りを数える帯)
-  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, textLines: widths.filter((w) => w > 0).length, returns: 0, frames: [] };
+  S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, textLines: widths.filter((w) => w > 0).length, returns: 0, geo: geometryOf(), frames: [] };
   // 行で追う: 横書きだけ(縦書きの戻りは下から上への跳びになるはずで、まだ確かめていない)
   S.ret.reset();
   S.lt = opt.vertical ? null : createLineTracker(widths, { perLine: L.perLine, speed: readSpeed(), t0: S.log.start });
@@ -261,12 +261,65 @@ function openLog(skip) {
   if (opt.guided) startGuide();
 }
 
+// ページが画面のどこにあるか(目の向き → 行を幾何で出すときの材料・#6)。CSS px。画面の上での高さは
+// winY + (outerH − innerH) + lineTop(画面が1枚で、ブラウザの帯が上にあるとき)。画面を2枚つなぐと winY は全部の
+// 画面を並べた座標になるので、その画面の上の端を引く(scrTop はその画面で使える所の上の端。macOS ではメニューバーの下)。
+// 1 CSS px の実寸は分からないので、人・機械ごとの倍率に含めて合わせる。縦書きは行が縦の列になる(lineLeft・lineW が列)
+const GEO = ['fs', 'lh', 'perLine', 'perPage', 'spread', 'vertical', 'pageTop', 'pageLeft', 'pageW', 'pageH', 'lineTop', 'lineLeft', 'lineW', 'line2Left', 'innerW', 'innerH', 'outerW', 'outerH', 'winX', 'winY', 'scrW', 'scrH', 'scrTop', 'scrLeft', 'multi', 'dpr', 'zoom', 'camW', 'camH'];
+function geometryOf() {
+  const rect = (el) => el?.getBoundingClientRect() ?? null;
+  const n = (v) => (v == null ? null : Math.round(v));
+  const first = rect(lineEls[0]?.[0]);
+  const page = rect(document.querySelector('#book .page'));
+  const video = $('video');
+  return {
+    fs: L.fs,
+    lh: L.lh,
+    perLine: L.perLine,
+    perPage: L.perPage,
+    spread: opt.spread,
+    vertical: opt.vertical,
+    pageTop: n(page?.top),
+    pageLeft: n(page?.left),
+    pageW: L.pageW,
+    pageH: L.pageH,
+    lineTop: n(first?.top),
+    lineLeft: n(first?.left),
+    lineW: n(opt.vertical ? first?.height : first?.width),
+    line2Left: n(rect(lineEls[1]?.[0])?.left),
+    innerW: innerWidth,
+    innerH: innerHeight,
+    outerW: outerWidth,
+    outerH: outerHeight,
+    winX: screenX,
+    winY: screenY,
+    scrW: screen.width,
+    scrH: screen.height,
+    scrTop: screen.availTop ?? null,
+    scrLeft: screen.availLeft ?? null,
+    multi: screen.isExtended ?? null, // 画面を2枚以上つないでいる(カメラのある画面で読んでいるとは限らない)
+    dpr: devicePixelRatio,
+    zoom: visualViewport?.scale ?? 1,
+    camW: video?.videoWidth || null,
+    camH: video?.videoHeight || null,
+  };
+}
+
+// めくる直前(最後の1秒)に、帯がページの終わり(字のある所の終わり)まであと何行の所にいたか。
+// 最後の行の途中なら 0.5 ほど。正解の要らない、ふつうに読んだページの物差し(key: ln は行で追う、eye は目だけ・位置)
+function leftAtTurn(p, key) {
+  const per = p.lines ?? L.slots * L.perPage;
+  const end = p.frames.filter((f) => f.t >= p.end - 1000 && f[key] != null).map((f) => f[key] * per);
+  return end.length ? p.fill * per - median(end) : null;
+}
+
 function closeLog(back = false) {
   stopGuide();
   if (!S.log) return;
   const usual = readCharsPerSec(); // このページを入れる前の、ふだんの速さ
   S.log.end = now();
   if (back) S.log.skip = true;
+  Object.assign(S.log, { leftLn: leftAtTurn(S.log, 'ln'), leftEye: leftAtTurn(S.log, 'eye'), eyeSet: opt.set });
   // ふつうに読み切ったページで、拾った戻りが字のある行の数とそろうように、しきい値を合わせ直す。
   // 材料にするのは、ふだんの速さで読み、戻りが行の半分以上あったページだけ(眺めているだけ・うとうとのページで下げない)
   if (S.lt && usable(S.log)) {
@@ -395,7 +448,7 @@ function keepLearned() {
     if (s) sets[set] = s;
   }
   if (!Object.keys(sets).length) return;
-  const sessions = [...learnedSaved().filter((s) => s.id !== S.session.id), { ...S.session, sets }];
+  const sessions = [...learnedSaved().filter((s) => s.id !== S.session.id), { ...S.session, layout: S.pages.at(-1)?.geo ?? null, sets }];
   const kept = pruneSessions(sessions, EYES.progress, S.session.id);
   if (!learnedSave(kept)) status('前の回の式を、このブラウザに覚えられませんでした(いっぱい)');
   showLearned(kept);
@@ -651,7 +704,7 @@ function loop(when) {
   S.lastT = t;
   const truth = S.guide ? truthAt(t) : null;
   if (S.log) {
-    S.log.frames.push({ t, on: seeing, away: !out.now.onScreen, x, truth, ln: S.lt ? S.ltV.x : null });
+    S.log.frames.push({ t, on: seeing, away: !out.now.onScreen, x, truth, ln: S.lt ? S.ltV.x : null, eye: S.est[opt.set] });
     if (!out.now.onScreen) S.log.awayMs += dt;
   }
   const mode = opt.guided ? 'guided' : 'natural';
@@ -699,7 +752,7 @@ function loop(when) {
   S.res = res;
 }
 
-const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma', 'pogX', 'pogY'];
+const FIELDS = ['face', 'blink', 'lookDown', 'lookUp', 'gazeX', 'jaw', 'yaw', 'pitch', 'roll', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'openR', 'openL', 'lookDownR', 'lookDownL', 'lookUpR', 'lookUpL', 'lookInR', 'lookInL', 'lookOutR', 'lookOutL', 'faceWidth', 'luma', 'pogX', 'pogY', 'headX', 'headY', 'headZ', 'irisD', 'eyeX', 'eyeY'];
 const pick = (f) => Object.fromEntries(FIELDS.map((k) => [k, f[k] ?? null]));
 
 function event(e) {
@@ -854,6 +907,7 @@ function showJudge() {
     ...SETS.map((set) => [`上1/3・下1/3(${set})`, ev(set)]),
     ['行で追う(なぞり)', lines.guided],
     ['行で追う(ふつう)', lines.natural],
+    ['目だけ・位置(ふつう)', lines.eyes],
     [`なぞりで比べる(${opt.set})`, vs],
     ['教師にしなかったコマ', dropped == null ? '—' : `${pct(dropped)}(目の数字が、ふだんの範囲の外)`],
     ['使えるページ', `${S.evals.eyes?.pages ?? 0}(なぞり ${S.pages.filter((p) => p.guided && p.end != null).length})・速さ ${num(speed(), 1)} 字/秒・1ページ ${S.pace ? num(1 / S.pace, 1) : '—'} 秒`],
@@ -870,15 +924,12 @@ function linesJudge() {
   const errs = done.filter((p) => p.guided).flatMap((p) => p.frames.filter((f) => f.truth != null && f.ln != null).map((f) => Math.abs(f.ln - f.truth) * per(p)));
   const within = (k) => pct(errs.filter((e) => e <= k).length / errs.length);
   const guided = errs.length ? `3行に ${within(1)}・5行に ${within(2)}・中央 ${num(median(errs), 1)}行` : 'G でなぞると出る';
-  const nat = done.filter((p) => usable(p) && p.frames.some((f) => f.ln != null));
-  if (!nat.length) return { guided, natural: '読み切ったページが出ると出る' };
-  const left = nat.map((p) => {
-    const end = p.frames.filter((f) => f.t >= p.end - 1000 && f.ln != null).map((f) => f.ln * per(p));
-    const last = p.fill * per(p); // 字のある所の終わり(行)
-    return last - (median(end) ?? 0);
-  });
+  const natE = done.filter((p) => usable(p) && p.leftEye != null);
+  const eyes = natE.length ? `めくる直前 終わりまで あと ${num(median(natE.map((p) => p.leftEye)), 1)}行(中央・${natE.length} ページ・${natE.at(-1).eyeSet})` : '式が出て、読み切ったページが出ると出る';
+  const nat = done.filter((p) => usable(p) && p.leftLn != null);
+  if (!nat.length) return { guided, natural: '読み切ったページが出ると出る', eyes };
   const found = nat.map((p) => p.returns / Math.max(1, p.textLines - 1));
-  return { guided, natural: `めくる直前 終わりまで あと ${num(median(left), 1)}行(中央・${nat.length} ページ)・戻り/行 ${num(median(found))}` };
+  return { guided, natural: `めくる直前 終わりまで あと ${num(median(nat.map((p) => p.leftLn)), 1)}行(中央・${nat.length} ページ)・戻り/行 ${num(median(found))}`, eyes };
 }
 
 // ---- 書き出し ---------------------------------------------------------------
@@ -906,7 +957,7 @@ function download(name, text) {
 function exportAll() {
   const stamp = stampOf(new Date());
   const meta = { session: S.session.id, book: opt.book, vertical: opt.vertical, spread: opt.spread, fs: opt.fs, fps: opt.fps, res: opt.res, delegate: S.delegate, gaze: opt.gaze && S.gaze.ready, note: opt.note };
-  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, textLines: p.textLines, returns: p.returns, frames: p.frames.length }));
+  const pagesCsv = S.pages.map((p) => ({ unit: p.unit, start: Math.round(p.start), end: p.end == null ? null : Math.round(p.end), ms: p.end == null ? null : Math.round(p.end - p.start), guided: p.guided, factor: p.factor ?? null, pauseLine: p.pauseLine ?? null, skip: p.skip, awayMs: Math.round(p.awayMs), fill: p.fill, chars: p.chars, lines: p.lines, textLines: p.textLines, returns: p.returns, leftLn: p.leftLn ?? null, leftEye: p.leftEye ?? null, eyeSet: p.eyeSet ?? null, ...Object.fromEntries(GEO.map((k) => [k, p.geo?.[k] ?? null])), frames: p.frames.length }));
   const files = [
     ['frames', S.frames.map((r) => ({ ...r, ...meta }))],
     ['seconds', S.seconds],
