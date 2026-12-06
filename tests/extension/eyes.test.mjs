@@ -265,15 +265,19 @@ function pageOf(start, ms, { slope = 0.2, noise = 0.01, seed = 1, fill = 1, path
   return { start, end: start + ms, awayMs: 0, fill, frames, ...rest };
 }
 
-test('読み進み: 使えるページ(途中から・戻った・なぞった・短すぎ・長く離れたは除く)が4枚たまってから当てはめる', () => {
+test('読み進み: 使えるページ(途中から・戻った・なぞった・短すぎ・長く離れたは除く)が minPages たまってから当てはめる(既定は1枚)', () => {
   assert.equal(usable(pageOf(0, 30_000)), true);
   assert.equal(usable(pageOf(0, 30_000, { skip: true })), false);
   assert.equal(usable(pageOf(0, 30_000, { guided: true })), false);
   assert.equal(usable(pageOf(0, 2000)), false);
   assert.equal(usable({ ...pageOf(0, 30_000), awayMs: 5000 }), false);
+  assert.equal(EYES.progress.minPages, 1);
+  assert.equal(fitProgress([pageOf(0, 30_000, { skip: true })]), null, '使えないページだけなら出ない');
+  assert.ok(fitProgress([pageOf(0, 30_000)]), 'ふつうに読んだ1ページで出る');
+  const P4 = { ...EYES.progress, minPages: 4 };
   const three = [0, 1, 2].map((i) => pageOf(i * 40_000, 30_000, { seed: i + 1 }));
-  assert.equal(fitProgress(three), null);
-  assert.ok(fitProgress([...three, pageOf(200_000, 30_000, { seed: 9 })]));
+  assert.equal(fitProgress(three, 'eyes', P4), null);
+  assert.ok(fitProgress([...three, pageOf(200_000, 30_000, { seed: 9 })], 'eyes', P4));
   close(teacherOf({ start: 0, end: 10_000, fill: 0.5 }, 10_000), 0.5);
 });
 
@@ -299,7 +303,7 @@ test('前の回から持ち越す: 前の回の統計量があれば、この回
   const sessions = [{ id: 'a', at: 1, sets: { base: s } }];
   const past = pastOf(sessions, 'base');
   assert.equal(past.pages, 6);
-  assert.equal(fitProgress([], 'base'), null, '前の回が無ければ、4枚たまるまで出ない');
+  assert.equal(fitProgress([], 'base'), null, '前の回が無ければ、この回のページがたまるまで出ない');
   const m = fitProgress([], 'base', EYES.progress, past);
   assert.ok(m);
   assert.equal(m.past, 6);
