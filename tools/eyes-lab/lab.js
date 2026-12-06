@@ -224,6 +224,7 @@ function widthsOf() {
 function openLog(skip) {
   if (!S.running) return;
   const widths = widthsOf();
+  S.textIdx = widths.flatMap((w, i) => (w > 0 ? [i] : [])); // 字のある行の位置(戻りを数える帯)
   S.log = { unit, start: now(), end: null, guided: opt.guided, skip: skip || S.visited.has(unit), awayMs: 0, fill: fillOf(), chars: charsOf(), lines: L.slots * L.perPage, textLines: widths.filter((w) => w > 0).length, returns: 0, frames: [] };
   // 行で追う: 横書きだけ(縦書きの戻りは下から上への跳びになるはずで、まだ確かめていない)
   S.ret.reset();
@@ -375,15 +376,33 @@ function lineAt(pos) {
   const s = Math.floor(k / L.perPage);
   return lineEls[s]?.[k - s * L.perPage] ?? null;
 }
+// 帯の真ん中と幅。gated: 目の式の門(最近のページの終わりで当たっていたか)を帯の色に出す方式
+//   lines   行で追う(戻り+行の字数+時間)
+//   eyes    目だけ・位置: 目の数字から式で当てた位置(直近1秒の中央値)。時間は使わない。
+//           式はめくりの時刻を教師に学ぶので、使えるページが minPages たまるまでは出ない
+//   returns 目だけ・戻り: このページで拾った行末の戻りの数だけ進める。時間は使わない(横書きだけ)
+//   both    時間と目を合わせる(式と速さがそろってから)
+function bandValue(per) {
+  if (opt.band === 'lines') return S.ltV ? { x: S.ltV.x, sd: S.ltV.sd * per, gated: false } : null;
+  if (opt.band === 'eyes') {
+    const m = S.models[opt.set], x = S.est[opt.set];
+    return m && x != null ? { x, sd: Math.sqrt(m.r2), gated: true } : null;
+  }
+  if (opt.band === 'returns') {
+    if (!S.lt || !S.textIdx?.length) return null;
+    const k = S.textIdx[Math.min(S.log.returns, S.textIdx.length - 1)];
+    return { x: (k + 0.5) * per, sd: per / EYES.follow.bandScale, gated: false };
+  }
+  return S.models[opt.set] && S.pace ? { ...S.both.value, gated: true } : null;
+}
+
 function showBand() {
   for (const el of bandEls) el.classList.remove('est', 'near', 'closed');
   bandEls = [];
   if (!opt.show || !S.running || !S.log) return;
   const per = 1 / (L.slots * L.perPage);
-  const byLines = opt.band === 'lines' && S.ltV;
-  // 行で追う: 真ん中と、ばらつき(行)× bandScale。時間と目: 合わせた推定(式と速さがそろってから)
-  if (!byLines && (!S.models[opt.set] || !S.pace)) return;
-  const b = byLines ? { x: S.ltV.x, sd: S.ltV.sd * per } : S.both.value;
+  const b = bandValue(per);
+  if (!b) return;
   const dark = [...new Set([lineAt(b.x - per), lineAt(b.x), lineAt(b.x + per)])].filter(Boolean);
   const span = Math.min(5 * per, b.sd * EYES.follow.bandScale);
   const light = [];
@@ -394,7 +413,7 @@ function showBand() {
   for (const el of dark) el.classList.add('est');
   for (const el of light) el.classList.add('near');
   bandEls = [...dark, ...light];
-  if (!byLines && !S.gates[opt.set]?.open) for (const el of bandEls) el.classList.add('closed');
+  if (b.gated && !S.gates[opt.set]?.open) for (const el of bandEls) el.classList.add('closed');
 }
 
 // ---- カメラと1コマ ----------------------------------------------------------
@@ -659,7 +678,8 @@ function showNow() {
 
 function progressText() {
   const lt = S.ltV ? `行で追う ${num(S.ltV.line + 1, 1)} 行目 ±${num(S.ltV.sd * EYES.follow.bandScale, 1)}行(戻り ${S.log?.returns ?? 0}/${S.log?.textLines ?? 0} 行・しきい値 ×${num(S.ret.scale)})<br>` : opt.vertical ? '行で追う: 縦書きはまだ<br>' : '';
-  return lt + bothText();
+  const ret = S.ltV ? `目だけ・戻り ${Math.min(S.log?.returns ?? 0, (S.log?.textLines ?? 1) - 1) + 1} 行目(拾った戻りの数だけ進める)<br>` : '';
+  return lt + ret + bothText();
 }
 
 function bothText() {
