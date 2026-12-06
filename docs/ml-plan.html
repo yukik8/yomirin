@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>よみりん 機械学習の導入計画</title>
+<style>
+  :root {
+    --bg: #f6f0e6;
+    --paper: #fdfaf3;
+    --ink: #4f3a2c;
+    --muted: rgba(79, 58, 44, 0.62);
+    --faint: rgba(79, 58, 44, 0.12);
+    --line: rgba(79, 58, 44, 0.2);
+    --caramel: #c58a5c;
+    --caramel-soft: #ecd7c3;
+    --caramel-ink: #94623f;
+    --sage: #94a888;
+    --sage-soft: #e3eadb;
+    --sage-ink: #55694a;
+    --mist: #ebe6de;
+    --shadow: 0 1px 2px rgba(79, 58, 44, 0.05), 0 6px 18px rgba(79, 58, 44, 0.06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'Hiragino Maru Gothic ProN', 'Zen Maru Gothic', 'M PLUS Rounded 1c', sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 48px 28px 96px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: 0.02em; }
+  h2 { font-size: 21px; margin: 64px 0 6px; }
+  h2 small, .lead { color: var(--muted); font-weight: normal; }
+  h2 small { font-size: 14px; margin-left: 10px; }
+  h3 { font-size: 16px; margin: 0; }
+  p { margin: 8px 0; }
+  .lead { font-size: 16px; margin: 0 0 28px; }
+  .num { font-variant-numeric: tabular-nums; }
+  code { font-family: 'SFMono-Regular', Menlo, monospace; font-size: 0.86em; background: var(--mist); padding: 1px 5px; border-radius: 5px; }
+
+  .card {
+    background: var(--paper);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    padding: 20px 22px;
+  }
+  .promise {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+  .promise .card h3 { margin-bottom: 6px; }
+  .promise .yes { border-top: 4px solid var(--sage); }
+  .promise .no { border-top: 4px solid var(--line); }
+  .promise ul { margin: 6px 0 0; padding-left: 1.2em; }
+  .promise li { margin: 3px 0; }
+
+  /* 地図 */
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 10px 0 16px; font-size: 13.5px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; align-items: stretch; }
+  .stage {
+    background: var(--paper);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    padding: 14px 14px 16px;
+    position: relative;
+    margin-right: 22px;
+  }
+  .stage:last-child { margin-right: 0; }
+  .stage:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    right: -17px;
+    top: 50%;
+    border: 7px solid transparent;
+    border-left: 10px solid var(--line);
+    transform: translateY(-50%);
+  }
+  .stage h3 { font-size: 15px; }
+  .stage .sub { font-size: 12px; color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
+  .stage.off { background: transparent; box-shadow: none; border: 1.5px dashed var(--line); }
+  .chips { display: flex; flex-direction: column; gap: 6px; }
+  .chip {
+    display: block;
+    text-decoration: none;
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 6px 9px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+  }
+  .chip:hover { filter: brightness(0.97); }
+  .chip.k { background: var(--caramel-soft); border-color: rgba(197, 138, 92, 0.35); }
+  .chip.l { background: var(--sage-soft); border-color: rgba(148, 168, 136, 0.5); }
+  .chip.n { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+  .chip .ph { float: right; font-size: 11px; color: var(--muted); margin-left: 6px; }
+  .dot { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
+  .dot.k { background: var(--caramel-soft); border: 1px solid rgba(197, 138, 92, 0.5); }
+  .dot.l { background: var(--sage-soft); border: 1px solid var(--sage); }
+  .dot.n { border: 1px dashed var(--muted); }
+  .flowNote { font-size: 13px; color: var(--muted); margin-top: 12px; }
+
+  /* 教師 */
+  .teachers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .teachers .card { padding: 16px 16px 18px; }
+  .teachers .no { font-size: 28px; color: var(--caramel); line-height: 1; margin-bottom: 6px; font-weight: 600; }
+  .teachers .ex { font-size: 13px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 18px; }
+  .tool { background: var(--paper); border-radius: 12px; padding: 12px 14px; border: 1px solid var(--faint); }
+  .tool b { display: block; }
+  .tool .jp { font-size: 12px; color: var(--muted); }
+  .tool p { font-size: 13.5px; margin: 4px 0 0; line-height: 1.6; }
+
+  /* 一覧 */
+  .layer { margin-top: 30px; }
+  .layer > .head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  .layer > .head h3 { font-size: 17px; }
+  .layer > .head span { color: var(--muted); font-size: 13.5px; }
+  .items { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .item { background: var(--paper); border-radius: 14px; box-shadow: var(--shadow); padding: 16px 18px 14px; scroll-margin-top: 20px; border-left: 5px solid var(--caramel-soft); }
+  .item.n { border-left: 5px solid var(--mist); background: #faf6ee; }
+  .item:target { outline: 2px solid var(--caramel); }
+  .item .top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .item .top h3 { font-size: 16px; }
+  .tag { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; white-space: nowrap; }
+  .tag.ph { background: var(--sage-soft); color: var(--sage-ink); }
+  .tag.ng { background: var(--mist); color: var(--muted); }
+  .item dl { display: grid; grid-template-columns: 5.2em 1fr; gap: 5px 10px; margin: 0; font-size: 13.5px; line-height: 1.6; }
+  .item dt { color: var(--muted); }
+  .item dd { margin: 0; }
+  .item dd.now { color: var(--caramel-ink); }
+  .item dd.how { color: var(--sage-ink); }
+  .ref { font-size: 12px; color: var(--muted); }
+
+  /* 読書力 */
+  .ability { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 22px; align-items: center; }
+  .ability svg { width: 100%; height: auto; }
+  .ability ul { padding-left: 1.2em; margin: 6px 0; }
+
+  /* 段階 */
+  .road { position: relative; margin-top: 18px; }
+  .road::before { content: ''; position: absolute; left: 21px; top: 10px; bottom: 10px; width: 2px; background: var(--line); }
+  .step { position: relative; display: grid; grid-template-columns: 44px 1fr; gap: 14px; margin-bottom: 16px; }
+  .step .n { width: 44px; height: 44px; border-radius: 50%; background: var(--paper); box-shadow: var(--shadow); display: grid; place-items: center; font-weight: 600; color: var(--caramel-ink); position: relative; z-index: 1; }
+  .step.now .n { background: var(--caramel-soft); }
+  .step .card { padding: 14px 18px; }
+  .step .grid3 { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 16px; font-size: 13.5px; line-height: 1.6; margin-top: 6px; }
+  .step .grid3 b { display: block; font-size: 12px; color: var(--muted); font-weight: normal; }
+  .step ul { margin: 2px 0 0; padding-left: 1.1em; }
+
+  /* 門 */
+  .gate { display: grid; grid-template-columns: 1fr 1.2fr; gap: 22px; align-items: center; }
+  .bars { display: flex; flex-direction: column; gap: 10px; }
+  .bar { display: grid; grid-template-columns: 6.5em 1fr 6.5em; gap: 10px; align-items: center; font-size: 13.5px; }
+  .bar .track { height: 16px; background: var(--mist); border-radius: 99px; overflow: hidden; }
+  .bar .fill { height: 100%; border-radius: 99px; }
+  .bar .v { text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* データ */
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; background: var(--paper); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
+  th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--faint); vertical-align: top; line-height: 1.6; }
+  th { font-weight: normal; color: var(--muted); font-size: 12.5px; background: #f9f4ea; }
+  tr:last-child td { border-bottom: none; }
+
+  .first { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .first .card { border-top: 4px solid var(--caramel); }
+  .first .k { font-size: 12px; color: var(--muted); }
+  .foot { margin-top: 60px; font-size: 12.5px; color: var(--muted); }
+
+  nav.toc { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 34px; }
+  nav.toc a { font-size: 13px; color: var(--ink); text-decoration: none; background: var(--paper); border: 1px solid var(--faint); padding: 3px 11px; border-radius: 99px; }
+  nav.toc a:hover { background: var(--caramel-soft); }
+
+  @media (max-width: 900px) {
+    .flow, .teachers, .tools, .items, .promise, .ability, .gate, .first, .step .grid3 { grid-template-columns: 1fr; }
+    .stage { margin-right: 0; margin-bottom: 18px; }
+    .stage:not(:last-child)::after { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<h1>よみりん 機械学習の導入計画</h1>
+<p class="lead">いま手で決め打ちしている数字を、あなたの記録から学ぶ数字に、一つずつ置き換えていく計画です。2026-12-06 時点の版(12/03 の版に、12/05 の目の結果・目を S に入れる決定・12/06 のレビューを足した)。目の数字は #6 の 12/06 のコメント(一つの手順にそろえた表)から。</p>
+
+<nav class="toc">
+  <a href="#promise">学ぶもの・学ばせないもの</a>
+  <a href="#map">地図</a>
+  <a href="#teacher">正解はどこから</a>
+  <a href="#list">決め打ちの一覧</a>
+  <a href="#ability">読書力</a>
+  <a href="#gate">置き換えの門</a>
+  <a href="#road">段階</a>
+  <a href="#data">記録の置き場</a>
+  <a href="#first">最初の3歩</a>
+</nav>
+
+<!-- ======================================== -->
+<section id="promise">
+  <div class="promise">
+    <div class="card yes">
+      <h3>学ばせるもの:「測り方」と「見立て」</h3>
+      <p>目を閉じたか、ページのどこにいるか、いまのページは集中か停滞か、といった<b>測る・見立てる</b>ための境や重み。いまは仮の数字が多い所です。</p>
+      <ul>
+        <li>正解(教師)を用意できる所から始める</li>
+        <li>決め打ちより当たるときだけ置き換える</li>
+        <li>小さな式から。大きなモデルは作らない(1人の記録は数百ページの規模)</li>
+      </ul>
+    </div>
+    <div class="card no">
+      <h3>学ばせないもの:「何を目指すか」</h3>
+      <p>θ の目標はいつも 0。演出も学んでよいが、目的は「外したあとに読めるか」だけ。「もっと読ませる」「途中の成功を保つ」方向に学習させると、減った回数を強い演出で埋めるようになり、パチスロの台を最適化するのと同じになります。</p>
+      <ul>
+        <li>制御器に入れるのは行動だけ(不変条件3)。目の数(本当に読んでいた時間・うとうと)は、並走で確かめてから S に入れてよい(#60・12/06 に決めた)。読書力は入れない</li>
+        <li>学んだ値は版ごとに固定する。一人の読書の途中で力学を変えない(不変条件9)</li>
+        <li>映像・本文は端末の外に出さない(不変条件7・8)</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="map">
+  <h2>いまの仕組みの地図 <small>どこに決め打ちがあるか</small></h2>
+  <div class="legend">
+    <span><i class="dot k"></i>仮の数字(決め打ち)。正解を用意すれば学べる</span>
+    <span><i class="dot l"></i>もう一部を学んでいる</span>
+    <span><i class="dot n"></i>学ばせない</span>
+    <span>右上の数字 = 取りかかる段階</span>
+  </div>
+  <div class="flow">
+    <div class="stage">
+      <h3>測る</h3>
+      <p class="sub">センサー。めくり・離脱・速さ・目</p>
+      <div class="chips">
+        <a class="chip k" href="#i-close">目の閉じ<span class="ph">1</span></a>
+        <a class="chip k" href="#i-screen">画面にあるか<span class="ph">1</span></a>
+        <a class="chip k" href="#i-escape">離脱の数え方<span class="ph">1</span></a>
+        <a class="chip k" href="#i-pace">読む速さ<span class="ph">1</span></a>
+        <a class="chip k" href="#i-diff">段落の難しさ<span class="ph">1</span></a>
+        <a class="chip l" href="#i-pos">ページの中の位置<span class="ph">1</span></a>
+      </div>
+    </div>
+    <div class="stage">
+      <h3>見立てる</h3>
+      <p class="sub">1回の読書・いまの状態にまとめる</p>
+      <div class="chips">
+        <a class="chip k" href="#i-drowsy">うとうと<span class="ph">1→2</span></a>
+        <a class="chip k" href="#i-state">ページの状態<span class="ph">2</span></a>
+        <a class="chip k" href="#i-s">成功の判定と S<span class="ph">2</span></a>
+        <a class="chip k" href="#i-ability">読書力(まだ無い)<span class="ph">2</span></a>
+      </div>
+    </div>
+    <div class="stage">
+      <h3>決める</h3>
+      <p class="sub">制御器。θ を動かすのはここだけ</p>
+      <div class="chips">
+        <a class="chip k" href="#i-diag">診断 → θ の初期値<span class="ph">3</span></a>
+        <a class="chip l" href="#i-ctrl">制御器(階段法)<span class="ph">3</span></a>
+        <a class="chip n" href="#promise">θ の目標 = 0</a>
+      </div>
+    </div>
+    <div class="stage">
+      <h3>出す</h3>
+      <p class="sub">演出。θ 配下</p>
+      <div class="chips">
+        <a class="chip k" href="#i-timing">出す瞬間<span class="ph">2</span></a>
+        <a class="chip k" href="#i-fx">演出の配分<span class="ph">3</span></a>
+      </div>
+    </div>
+    <div class="stage off">
+      <h3>残す</h3>
+      <p class="sub">記録と道具。θ と無関係</p>
+      <div class="chips">
+        <a class="chip l" href="#i-fsrs">思い出す間隔(FSRS)<span class="ph">2〜4</span></a>
+      </div>
+    </div>
+  </div>
+  <p class="flowNote">左から右へ流れます(design.md §2 の論理パイプライン)。学習を入れるのは主に「測る」と「見立てる」。「決める」は全体の記録から共通の値を当てはめ直すだけで、目標は変えません。「出す」は、出す<b>瞬間</b>と、θ ごとの<b>配分</b>(目的は卒業後に読めるか・強さの予算は θ に比例)を学びます。</p>
+</section>
+
+<!-- ======================================== -->
+<section id="teacher">
+  <h2>正解(教師)はどこから来るか <small>機械学習は「正解つきの例」から学ぶ</small></h2>
+  <div class="teachers">
+    <div class="card">
+      <div class="no">1</div>
+      <h3>自分の行動が正解になる</h3>
+      <p>ラベルを付けなくても、行動そのものが答え合わせになる所。いちばん安く、毎日たまる。</p>
+      <p class="ex">めくった直後はページの頭、めくる直前は終わり(目の位置)/行末の戻りの数 ≒ ページの行の数(何行目か)/そのページのあと60秒以内の離脱・突然クイズの正誤(本当に読んでいたか・#60。クイズは問いを作ったページと比べ、θ の幅ごとに分けて見る)/その段落で自分がどれだけ遅くなったか(難しさ)/次のページの実際の滞在(速さ)</p>
+    </div>
+    <div class="card">
+      <div class="no">2</div>
+      <h3>実験室で自分で付けるラベル</h3>
+      <p>目の実験室のキー(1〜7)と、なぞり。本当の正解だが、時間がかかり、なぞりは目が疲れる。今ある録画(11/27・12/03・12/05)で決められる所はそれで決め、新しく頼むのは本当に要るときだけ。</p>
+      <p class="ex">5 画面の外 / 6 眠いふり / 7 あくび / なぞった位置(本当の読み位置)</p>
+    </div>
+    <div class="card">
+      <div class="no">3</div>
+      <h3>条件を決めて読む実験</h3>
+      <p>「この回はスマホを見ながら」のように条件を決めて読み、条件を正解にする。</p>
+      <p class="ex">#56: ふつう・2分ごとにスマホ・流し読み を3回ずつ/#58: 補助を外したあとの自分と、最初の自分を比べる</p>
+    </div>
+    <div class="card">
+      <div class="no">4</div>
+      <h3>利用者全体の要約</h3>
+      <p>送っている使われ方の要約(数・真偽・決まった語だけ)。一人では決められない共通の値に使う。</p>
+      <p class="ex">θ の初期値と、あとで分かったその人の閾値の組/θ と成否の並び。本文・映像・目の数字は含まない</p>
+    </div>
+  </div>
+
+  <div class="tools">
+    <div class="tool"><b>小さな判定の式</b><span class="jp">ロジスティック回帰</span><p>数個の数字から「閉じ/開き」「画面/外」の確からしさを出す。境をその人の記録で決められる。</p></div>
+    <div class="tool"><b>当てはめの式</b><span class="jp">リッジ回帰(いまの目の位置)</span><p>数字から量(ページの位置・遅さ)を当てる。めくるたびに当てはめ直せる。</p></div>
+    <div class="tool"><b>隠れた状態のモデル</b><span class="jp">隠れマルコフモデル</span><p>見えるのは滞在だけ。その裏の「集中・停滞・流し・離脱」と、その人の境・移りやすさを学ぶ。12/05 から「行で追う」(いま何行目か)でも使っている。</p></div>
+    <div class="tool"><b>少しずつ寄せる更新</b><span class="jp">ベイズの更新(いまの階段法)</span><p>少ない記録でも、全体の見込みから始めて、その人の値へ少しずつ寄せる。</p></div>
+    <div class="tool"><b>2つの山に分ける</b><span class="jp">混合分布</span><p>離脱の長さに「一瞥」と「本当の離脱」の2つの山があれば、谷に境を置く。</p></div>
+    <div class="tool"><b>裏にある一つの力</b><span class="jp">潜在変数のモデル</span><p>速さ・途切れなさ・正答・想起の裏にある「読書力」を、いくつもの指標からまとめて推定する。</p></div>
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="list">
+  <h2>決め打ちの一覧 <small>いまの決め方 → 正解 → 学び方</small></h2>
+
+  <div class="layer">
+    <div class="head"><h3>測る</h3><span>センサー</span></div>
+    <div class="items">
+
+      <div class="item" id="i-close">
+        <div class="top"><h3>目の閉じ</h3><span class="tag ph">段階1・#6 #7</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">まぶたの上下の開きが、最初の2分の中央値の半分未満(今日変えた。前は顔のモデルの eyeBlink &gt; 0.5)</dd>
+          <dt>困ること</dt><dd>0.5 は2回の記録を見て置いた値。眠いまぶたは半分より上で止まることもある。1秒6コマでは、まばたきの半分しか写らない</dd>
+          <dt>正解</dt><dd>実験室のラベル(6 眠いふり・目を閉じる)。1秒30コマで撮った区間を正解にして、6コマのときの判定を答え合わせする</dd>
+          <dt>学び方</dt><dd class="how">開きの数コマの並び → 閉じの確からしさ(小さな判定の式)。境をその人の開きの分布から決める</dd>
+          <dt>要る記録</dt><dd>眠いふり・目を閉じる を10回ほど+ふつうの読書30分</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-screen">
+        <div class="top"><h3>画面にあるか</h3><span class="tag ph">段階1・#6 #7</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">顔の向き 左右 25°以内・上下 −30°〜20°・左右の視線 0.6 未満。0.5秒外れたら away、0.3秒戻ったら back</dd>
+          <dt>困ること</dt><dd>角度は人とカメラの置き方で変わる(ノートPCの画面と外付けのディスプレイで違う)</dd>
+          <dt>正解</dt><dd>ラベル 5(画面の外を見ている間)</dd>
+          <dt>学び方</dt><dd class="how">顔の向き・視線 → 画面にあるか(小さな判定の式)を、その人・その置き方ごとに</dd>
+          <dt>要る記録</dt><dd>10分の読書の中で20回のよそ見(実験室の手順3)を、置き方ごとに</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-escape">
+        <div class="top"><h3>離脱の数え方</h3><span class="tag ph">段階1・#17</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">タブの切り替え・ウィンドウから外れたら1回(#17 で「15秒未満で戻ったら数えない」案)</dd>
+          <dt>困ること</dt><dd>調べもので一瞬見たのと、スマホに逃げたのが同じ1回。15秒も決め打ち</dd>
+          <dt>正解</dt><dd>離れていた長さの分布そのもの(自分の行動)</dd>
+          <dt>学び方</dt><dd class="how">離れていた長さを「一瞥」と「本当の離脱」の2つの山に分け(混合分布)、境を谷に置く。カメラが入れば「画面の外」の時間も足せる</dd>
+          <dt>要る記録</dt><dd>離脱 100回ほど(数週のふだんの読書)</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-pace">
+        <div class="top"><h3>読む速さ</h3><span class="tag ph">段階1</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">語/分の中央値。3秒未満・10分超・20語未満・離脱を挟んだページは除く。詰まった=中央値の 1/2 以下、流した=2.5 倍以上。前回までの持ち越しは6ページぶんの重み</dd>
+          <dt>困ること</dt><dd>本・時間帯・難しさで速さは変わるのに、一つの中央値</dd>
+          <dt>正解</dt><dd>次のページの実際の滞在(当ててから答え合わせ)</dd>
+          <dt>学び方</dt><dd class="how">その人の速さを、本ごと・難しさごとに、少ない標本から少しずつ寄せる(ベイズの更新)</dd>
+          <dt>要る記録</dt><dd>300ページほど</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-diff">
+        <div class="top"><h3>段落の難しさ</h3><span class="tag ph">段階1・最初の一歩</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">文の長さ 40字・漢字 3割・3字以上の漢字語 1個/100字 を「ふつう(0.5)」に置いた式。重みは手で決めた(<code>difficulty.js</code>)</dd>
+          <dt>困ること</dt><dd>「難しい」が、あなたが遅くなる所と合っているか、確かめていない。ヒントの置き場所とクイズの焦点がこれで決まる</dd>
+          <dt>正解</dt><dd>あなたの遅さ(そのページで、ふだんの速さよりどれだけ遅かったか)。<b>もう記録している</b>(<code>page_read</code> の語数・滞在・難しさ d)</dd>
+          <dt>学び方</dt><dd class="how">まず「いまの d は遅さを当てるか」を手元の記録で確かめる。弱ければ、本文の特徴(端末の中で計算した数だけ)→ 自分の遅さ を当てる式に替える。本文は外に出さない</dd>
+          <dt>要る記録</dt><dd>300ページほど。確かめるだけなら、いまのエクスポートで足りる</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-pos">
+        <div class="top"><h3>ページの中の位置</h3><span class="tag ph">段階1・#6 #8</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now"><b>行で追う</b>(12/05 から): 行末の戻り(行を読み終えた目が次の行の頭へ左に跳ぶ)を虹彩から拾い、行ごとの字数と読む速さと合わせて「何行目か」を確率で追う(隠れマルコフモデル)。縦書きは前の「時間+目」(当てはめの式とフィルタ)</dd>
+          <dt>困ること</dt><dd>縦書きでは確かめていない。Play ブックスの画面から行の位置が取れるか、まだ見ていない。速く読む人・行に沿わずに読む人では戻りが行と合わない(そのときは時間だけに戻る)</dd>
+          <dt>正解</dt><dd>めくる直前はページの終わり・戻りの数 ≒ 行の数(自分の行動)。なぞったページは本当の位置</dd>
+          <dt>学び方</dt><dd class="how">読む速さと跳びのしきい値は、めくるたびに自分で合わせ直している(本人は較正もなぞりもしない)。しきい値は、ふだんの速さで読み、戻りが行の半分以上あったページだけで合わせる(眺めているだけのページで下げると、雑音を戻りと数え、門が効かなくなる)。時間・目・行で追う を混ぜる重みを学習させると、ほぼ行で追うだけに寄った(12/06)。本物では、めくる直前の「終わりまで あと何行」と「最後の行に着いてから、めくるまでの秒」(早すぎる到着)を並べて、どれが当たっているかを比べ続ける。「あと何行」だけだと、先走る方式が得をする</dd>
+          <dt>要る記録</dt><dd>なぞりはもう要らない。ふつうの読書の、ページごとの「あと何行」・最後の行に着いてからめくるまでの秒・戻りの数 ÷ 行の数(端末に残す・#8)。先に、Play ブックスの画面から行の位置が取れるかを確かめる(録画なし・#8)</dd>
+        </dl>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="layer">
+    <div class="head"><h3>見立てる</h3><span>1回の読書・いまの状態</span></div>
+    <div class="items">
+
+      <div class="item" id="i-drowsy">
+        <div class="top"><h3>うとうと</h3><span class="tag ph">段階1→2・#6 #7</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">① 目を閉じていた割合(perclos)15% 超が60秒 ② 60秒に長い閉じ2回 ③ あくび+perclos 8% 超。90秒低いままで切る</dd>
+          <dt>困ること</dt><dd>どれも文献の目安と仮置き。本当の眠気での答え合わせが無い</dd>
+          <dt>正解</dt><dd>眠いふり(6)・あくび(7)。本当の眠気は、夜遅くに読んだ回の終わりに、眠かったかを自分でメモ(実験のときだけ。製品では聞かない)</dd>
+          <dt>学び方</dt><dd class="how">まずはルールのまま、境だけをラベルで合わせる。記録がたまったら、窓ごとの数字(閉じの割合・長い閉じ・あくび・こっくり)→ うとうとの確からしさ に</dd>
+          <dt>使い道</dt><dd>クイズかくまを1回ぶん余計に抽選する(#7)。S の別の項として並走で記録し、あとで S を学習するときの材料にする(#60・12/06 に決めた)</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-state">
+        <div class="top"><h3>ページの状態</h3><span class="tag ph">段階2・#56</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">#56 の案: その人の速さとの比で、集中 0.4〜2倍・停滞 2倍超・流し 0.4倍未満・離脱を挟んだ</dd>
+          <dt>困ること</dt><dd>境(2倍・0.4倍)は全員共通の決め打ち。停滞の中に「考えごと」と「逸れ」が混ざる</dd>
+          <dt>正解</dt><dd>3条件の実験の条件(ふつう・2分ごとにスマホ・流し読み)</dd>
+          <dt>学び方</dt><dd class="how">見えるのは滞在の比だけ、裏に4つの状態があるとして、その人の記録から境と移りやすさを学ぶ(隠れ状態のモデル)。カメラの「画面の外」が入れば、停滞を「考えごと」と「逸れ」に分けられる</dd>
+          <dt>要る記録</dt><dd>3条件×3回(#56 の9回)+ふだんの数週</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-s">
+        <div class="top"><h3>成功の判定と S(安定度)</h3><span class="tag ph">段階2・#3 #56 #60</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">成功 = 5分以上・離脱1回以下。S = 0.45·長さ + 0.25·離脱 + 0.15·戻り + 0.10·速さのぶれ + 0.05·終わり方。0.7 以上で成功・0.3 以下で失敗</dd>
+          <dt>困ること</dt><dd>重みも境も仮(design.md の Open Question 1)。20分読んで1回逸れた回と、5分ぎりぎりの回が同じ。ページを開いているのに読んでいない時間(スマホ・うとうと・眺めているだけ)が見えない</dd>
+          <dt>正解</dt><dd>直接の正解は無い。学習の的は <b>#56 の3条件を見分けること</b>(条件はこちらで割り当てたもので、θ や演出に汚されない)。「次の日も読んだか」は的にしない(上の「もっと読ませる方向に学ばせない」)。クイズの正誤は design.md の「S に入れないもの」とぶつかる</dd>
+          <dt>学び方</dt><dd class="how">目で数え直した読書時間(画面から離れている・閉じている・戻りのないまま眺めている時間を数えない)と、うとうとの項を足した S を、今の S と並べて記録し、データがたまったら S の重みを学習する(12/06 に決めた。前は設計書の「ML にしない」を守る、としていた)。記録はセッション数十ぶんなので、いまの重みは固定し、目の項の重み1〜2個だけを学ぶ(手で置いた値に引き寄せ、負にしない)。「2分ごとにスマホ」は画面に向いている割合そのものなので、3条件で学ぶとその重みは大きめに出る。使う前に、ふつうの読書の離脱でも確かめる。カメラが無い・測り損なった(品質の門)回は今の S を使い、両方を計算できた回で成功・失敗の割合が揃うように2つの S の水準を合わせる(揃えないと、θ の動きがカメラの有無で変わる)。ページの状態(#56)の「集中の割合」も項の候補</dd>
+          <dt>切り替え</dt><dd>replay で確かめてから、版を上げて切り替える(不変条件9)</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-ability">
+        <div class="top"><h3>読書力</h3><span class="tag ph">段階2・#58</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">定義していない</dd>
+          <dt>困ること</dt><dd>「読む力が上がったか」(#58 の仮説)を一つの数で言えない</dd>
+          <dt>正解</dt><dd>一つの正解は無い。いくつもの指標の裏にある力として推定する(<a href="#ability">下の図</a>)</dd>
+          <dt>学び方</dt><dd class="how">難しさで補正した速さ・途切れずに読めた時間(目で数え直せる・#60)・逸れてから戻る速さ・クイズの正答・7日/30日後に思い出せた割合 → 読書力(潜在変数のモデル)。週ごとに更新</dd>
+          <dt>使い道</dt><dd>評価(#58)と研究だけ。θ に入れない。本人に点数として見せない</dd>
+        </dl>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="layer">
+    <div class="head"><h3>決める</h3><span>制御器。目標(θ → 0)は変えない</span></div>
+    <div class="items">
+
+      <div class="item" id="i-diag">
+        <div class="top"><h3>診断 → θ の初期値</h3><span class="tag ph">段階3</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">4問の合計(0〜8点)→ <span class="num">[2, 3, 4, 5, 5.5, 6, 7, 7.5, 8]</span> の表</dd>
+          <dt>困ること</dt><dd>表は手で決めた。診断と、あとで分かるその人の閾値が合っているか分からない</dd>
+          <dt>正解</dt><dd>利用者全体の要約にある、θ の初期値と、階段法が数十回で見つけた閾値の組</dd>
+          <dt>学び方</dt><dd class="how">初期値 → 閾値の見込み を、全体の記録から当てはめ直す。診断の答えそのものは送っていないので、初期値との対応で</dd>
+          <dt>要る記録</dt><dd>利用者 20人以上 × 8週ほど</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-ctrl">
+        <div class="top"><h3>制御器</h3><span class="tag ph">段階3・#3</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">固定則: 成功で ×0.9・2回失敗で ×1.3・1日 ±15%・0.3 で卒業。階段法(既定オフ)は γ=0.15・λ=0.1・w=0.5・忘却 0.12 で、その人の閾値をベイズで推定している</dd>
+          <dt>困ること</dt><dd>γ・λ・w と 1日 ±15% は文献の根拠が無い(工学的な裁量と明記してある)</dd>
+          <dt>正解</dt><dd>利用者全体の θ と成否の並び。replay の模擬読者</dd>
+          <dt>学び方</dt><dd class="how">その人の閾値は、いまも学んでいる。共通の値(γ・λ・w)を全体の記録から事前分布として当てはめ、replay で確かめてから版ごとに固定する。一人の読書の途中では変えない</dd>
+          <dt>要る記録</dt><dd>利用者 20人以上 × 8週ほど</dd>
+        </dl>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="layer">
+    <div class="head"><h3>出す・残す</h3><span>出す瞬間は良くしてよい。量は学ばせない</span></div>
+    <div class="items">
+
+      <div class="item" id="i-timing">
+        <div class="top"><h3>出す瞬間</h3><span class="tag ph">段階2・#8</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">本人の速さの 0.8 倍で読んでいるとして、その語を読み終える頃+ぶれの分。めくって4秒未満と、ページの終わり8秒手前より遅いときは出さない</dd>
+          <dt>困ること</dt><dd>速さからの計算だけ。止まって考えていても時間は進む</dd>
+          <dt>正解</dt><dd>ページの中の位置(<a href="#i-pos">測る</a>)</dd>
+          <dt>学び方</dt><dd class="how">位置の推定(横書きは行で追う・縦書きは時間+目)で「その語を通り過ぎた」を確かめ、今の計算との遅いほうで出す。12/05 のなぞりでは、今の出し方で 2行より先走る時間が 10%・21%、行で追うとの遅いほうで 0%・6%。出す回数・確率は変えない</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-fsrs">
+        <div class="top"><h3>思い出す間隔(FSRS)</h3><span class="tag ph">段階2〜4・#4</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">FSRS-5 の既定の重み</dd>
+          <dt>正解</dt><dd>本人の想起の記録(思い出せたか)</dd>
+          <dt>学び方</dt><dd class="how">FSRS の最適化(重みを本人の記録に当てはめる)。もう issue がある</dd>
+          <dt>要る記録</dt><dd>想起 数百件</dd>
+        </dl>
+      </div>
+
+      <div class="item" id="i-fx">
+        <div class="top"><h3>演出の配分(量・確率・レア度)</h3><span class="tag ph">段階3・条件つき</span></div>
+        <dl>
+          <dt>いま</dt><dd class="now">クイズ 0.25×θ/8・くま 0.35×θ/8・めくりの演出 0.5×θ/8・激レア 2.5%・レア 12%。量そのもの(θ)は、階段法がその人に要る量をもう学んでいる</dd>
+          <dt>困ること</dt><dd>θ ごとに、どの演出をどれだけ・どの大きさで出すと、いちばん外しやすいかが分からない</dd>
+          <dt>落とし穴</dt><dd>「減らしながら読めている」を目的にすると、学習は、減った回数を強い演出(激レア・大きなフィーバー)で埋める方へ寄る。θ は下がるのに支えは減らず、0 になった瞬間に崩れる</dd>
+          <dt>正解</dt><dd><b>外したあとに読めるか:</b> 卒業できたか・卒業後の補助なし読書時間(ホメオスタットの基準)・その間の週次達成率。途中の成功や読書時間ではない。卒業後もカメラを開く(#7・12/06)ので、卒業後の「本当に読んでいた時間」も目で取れる</dd>
+          <dt>学び方</dt><dd class="how">強さの予算(回数×大きさ)は θ に比例させたまま、中身の配分(どの演出を・いつ)だけを、利用者全体で版どうしを比べて決め、版ごとに固定する。一人の途中では変えない(θ が一本の軸のまま)</dd>
+          <dt>守ること</dt><dd>移植しない仕組み(ニアミス・ストリーク・確変・残り回数の表示)は、学習がどう言っても使わない。予告は必ず当たる</dd>
+          <dt>要る記録</dt><dd>卒業まで行った人が、比べる版ごとに10人以上(卒業後の結果は一人1回しか取れない)</dd>
+        </dl>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="ability">
+  <h2>読書力のモデル <small>中間発表でもらった「読書力を定義するなら」への答え</small></h2>
+  <div class="ability">
+    <svg viewBox="0 0 560 330" role="img" aria-label="5つの指標の裏に読書力があり、評価にだけ使い、θ には入れない図">
+      <defs>
+        <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c58a5c" /></marker>
+        <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="rgba(79,58,44,.35)" /></marker>
+      </defs>
+      <g font-family="Hiragino Maru Gothic ProN, sans-serif" font-size="13" fill="#4f3a2c">
+        <ellipse cx="150" cy="165" rx="92" ry="48" fill="#ecd7c3" stroke="#c58a5c" stroke-width="1.5" />
+        <text x="150" y="160" text-anchor="middle" font-size="17" font-weight="600">読書力</text>
+        <text x="150" y="182" text-anchor="middle" font-size="11.5" fill="rgba(79,58,44,.62)">見えない(推定する)</text>
+        <g>
+          <rect x="300" y="18" width="240" height="40" rx="10" fill="#fdfaf3" stroke="rgba(79,58,44,.2)" />
+          <text x="314" y="43">難しさで補正した速さ</text>
+          <rect x="300" y="78" width="240" height="40" rx="10" fill="#fdfaf3" stroke="rgba(79,58,44,.2)" />
+          <text x="314" y="103">途切れずに読めた時間</text>
+          <rect x="300" y="138" width="240" height="40" rx="10" fill="#fdfaf3" stroke="rgba(79,58,44,.2)" />
+          <text x="314" y="163">逸れてから戻る速さ</text>
+          <rect x="300" y="198" width="240" height="40" rx="10" fill="#fdfaf3" stroke="rgba(79,58,44,.2)" />
+          <text x="314" y="223">クイズの正答</text>
+          <rect x="300" y="258" width="240" height="40" rx="10" fill="#fdfaf3" stroke="rgba(79,58,44,.2)" />
+          <text x="314" y="283">7日・30日後に思い出せた割合</text>
+        </g>
+        <g stroke="#c58a5c" stroke-width="1.4" fill="none" marker-end="url(#a)">
+          <path d="M240,152 C270,110 270,50 296,38" />
+          <path d="M242,160 C270,130 275,100 296,98" />
+          <path d="M243,165 L296,158" />
+          <path d="M242,172 C270,195 275,215 296,218" />
+          <path d="M238,182 C268,230 270,270 296,278" />
+        </g>
+        <text x="300" y="320" font-size="11.5" fill="rgba(79,58,44,.62)">見える指標(行動と、理解・記憶)</text>
+        <g>
+          <rect x="62" y="252" width="176" height="34" rx="9" fill="#e3eadb" stroke="#94a888" />
+          <text x="150" y="274" text-anchor="middle" fill="#55694a">評価(#58)と研究にだけ</text>
+          <path d="M150,214 L150,248" stroke="#94a888" stroke-width="1.4" marker-end="url(#b)" />
+          <rect x="62" y="36" width="176" height="34" rx="9" fill="none" stroke="rgba(79,58,44,.35)" stroke-dasharray="4 4" />
+          <text x="150" y="58" text-anchor="middle" fill="rgba(79,58,44,.62)">θ には入れない</text>
+          <path d="M150,116 L150,76" stroke="rgba(79,58,44,.35)" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#b)" />
+          <path d="M120,86 L180,62" stroke="rgba(79,58,44,.45)" stroke-width="1.6" />
+        </g>
+      </g>
+    </svg>
+    <div>
+      <p>読書力は、どの記録にも直接は出てきません。速さ・途切れなさ・理解・記憶という、いくつもの指標が<b>そろって動く裏の力</b>として推定します。一つの指標だけを上げても、読書力は上がりません(速く流し読みすると、正答と想起が下がる)。</p>
+      <ul>
+        <li><b>θ には入れない:</b> クイズの正答を制御に入れると、「簡単な問題を出せば θ が下がる」回路ができる(design.md §4・不変条件3)</li>
+        <li><b>点数として見せない:</b> 本人を採点する画面になる(ラベリングしない)。#58 の「最初の自分より読めるようになったか」の判定と、研究にだけ使う</li>
+        <li><b>基準は「使う前の自分」:</b> 制御は直近の自分と比べ、評価は使う前の自分と比べる(不変条件9)</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="gate">
+  <h2>置き換えの門 <small>決め打ちより当たるときだけ、置き換える</small></h2>
+  <div class="gate">
+    <div class="card">
+      <h3>実例: 12/05 のなぞり20ページ</h3>
+      <p style="font-size:13.5px;color:var(--muted);margin-top:2px">正解(なぞった位置)から ±2行に入った割合(1ページ20行・16:30 / 17:46)</p>
+      <div class="bars">
+        <div class="bar"><span>時間だけ</span><span class="track"><span class="fill" style="display:block;width:46%;background:var(--caramel)"></span></span><span class="v">47% / 45%</span></div>
+        <div class="bar"><span>時間+目</span><span class="track"><span class="fill" style="display:block;width:54%;background:var(--caramel-soft)"></span></span><span class="v">58% / 50%</span></div>
+        <div class="bar"><span>行で追う</span><span class="track"><span class="fill" style="display:block;width:89%;background:var(--sage)"></span></span><span class="v">94% / 84%</span></div>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">12/03 の版では「目の式は、まだ決め打ち(時間)に勝てていない」だった。行の数え方を足した「行で追う」は勝ったので、#8 の主にした。時間+目は勝ちきれず、縦書きの代わりに残す。なぞりの戻りは大きく規則的なので、これは上限に近い見込み。ふつうに読んだ8ページでは、正解は無いが、めくる直前に終わりまで あと 0.6〜4.0 行(中央 1.9)。どれも本物では、めくる直前の当たりで比べ続ける。</p>
+    </div>
+    <div>
+      <p><b>学んだ式は、作った記録とは別の記録で答え合わせする。</b>同じ記録で当てはめて同じ記録で採点すると、どんな式でも良く見えます。</p>
+      <ul>
+        <li><b>ページを抜いて当てる:</b> 1ページを除いて学び、そのページを当てる(目の位置・難しさ)</li>
+        <li><b>日を抜いて当てる:</b> 前の日までで学び、次の日を当てる(長く使うとずれていくかを見る)</li>
+        <li><b>replay に通す:</b> 制御に関わるもの(成功の判定・S・制御器と、制御器の入力になる離脱の数え方・読む速さ)は、模擬読者と本物の記録の再生で、θ の動きが変わらないか・良くなるかを見る</li>
+        <li><b>比べる相手はいつも決め打ち:</b> 学んだ式の数字だけでなく、いまのルールとの差で決める。勝てなければ、ルールのまま</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="road">
+  <h2>段階 <small>安い所から。制御に近いものほど後</small></h2>
+  <div class="road">
+
+    <div class="step now">
+      <div class="n">0</div>
+      <div class="card">
+        <h3>貯める(いま)</h3>
+        <div class="grid3">
+          <div><b>やること</b><ul><li>目の実験室: 眠いふり(短く1回)・ふつうの読書。なぞりは終わり(12/05 までの録画で足りた)</li><li>拡張の記録を、月に一度エクスポートしておく(細かい計測は180日で消える)</li><li>決め打ちの数字に「仮」と出どころを付ける(この一覧)</li><li>めくるたびの演出の抽選に、実際に使った確率を残す(出せなかったときは 0 と理由。ストック・間隔・θ でも決まるので 0.25×θ/8 ではない)。クイズには、問いを作ったページと何ページ前に読んだかを残す(ストックから最大6めくり後に出るので、直前のページの問いではない・#60)</li><li>階段法の事後分布を、既定の固定則のあいだも並走で更新して残す(段階3の材料)。θ の選び方は過去の成否だけで決まるので、並走でも正しく更新される。更新には、揺らしたあと実際に掛けた θ を使う</li></ul></div>
+          <div><b>使う正解</b>2(ラベル)・1(自分の行動)</div>
+          <div><b>門</b>記録が、下の段階の「要る記録」に届いた</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">1</div>
+      <div class="card">
+        <h3>測り方を学ぶ(手元の道具で)</h3>
+        <div class="grid3">
+          <div><b>やること</b><ul><li>目: 閉じ・画面にあるか・ページの中の位置(行で追うが勝った → #8)</li><li>離脱の2つの山</li><li>段落の難しさを、自分の遅さで</li><li>読む速さを、本ごと・難しさごとに</li></ul></div>
+          <div><b>使う正解</b>1・2。拡張は変えず、<code>tools/</code> の分析で決め打ちと比べる(今日の目の比べ直しと同じ形)</div>
+          <div><b>門</b>ページ・日を抜いて当てて、決め打ちより当たる。当たったものだけ、拡張の issue を立てて入れる</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">2</div>
+      <div class="card">
+        <h3>見立てを学ぶ</h3>
+        <div class="grid3">
+          <div><b>やること</b><ul><li>ページの状態(#56)→ 新しい成功の判定</li><li>読書力(評価用・#58)</li><li>出す瞬間を位置で確かめる(#8)</li><li>目を入れた S の並走 → S の重みの学習(#60)</li><li>FSRS の重み(#4)</li></ul></div>
+          <div><b>使う正解</b>3(条件を決めた実験)・1</div>
+          <div><b>門</b>3条件を見分けられる(#56 の基準)。制御に入るものは replay で確かめ、版を上げて切り替える</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">3</div>
+      <div class="card">
+        <h3>全体から共通の値を学ぶ</h3>
+        <div class="grid3">
+          <div><b>やること</b><ul><li>診断 → θ の初期値の表</li><li>階段法の共通の値(γ・λ・w)</li><li>境の初期値(新しい人は全体の値から始め、その人の値へ寄せる)</li><li>演出の配分(強さの予算は θ に比例のまま。目的は卒業後に読めるか)</li></ul></div>
+          <div><b>使う正解</b>4(使われ方の要約。数だけ)</div>
+          <div><b>門</b>利用者 20人以上 × 8週。replay の表が良くなる。版ごとに固定。<b>注意:</b> 階段法は既定オフ(<code>'fixed'</code>)で、そのあいだ事後分布も更新されない。このままでは「初期値と、階段法が見つけた閾値の組」が溜まらないので、段階0で並走の更新を入れておく</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="n">4</div>
+      <div class="card">
+        <h3>端末の中で学び続ける</h3>
+        <div class="grid3">
+          <div><b>やること</b><ul><li>その人の式(難しさ・速さ・目)を、端末の中で週ごとに当てはめ直す</li><li>学び直すのは測り方だけ</li></ul></div>
+          <div><b>使う正解</b>1(毎日たまる自分の行動)</div>
+          <div><b>門</b>学び直しで、制御の入力の意味が変わらない(測り方が良くなるだけ)ことをテストで守る。<b>注意:</b> 週ごとに測り方を学び直すと、#58 の「最初の自分と比べる」ものさしが途中で変わる。評価に使う測り方は版で固定し、学び直した測り方では評価の数字を出さない(出すなら、最初の版でも計算して並べる)</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ======================================== -->
+<section id="data">
+  <h2>記録の置き場 <small>どこに何がたまっているか</small></h2>
+  <table>
+    <tr><th>記録</th><th>中身</th><th>正解として使えるもの</th><th>置き場・注意</th></tr>
+    <tr><td>目の実験室の CSV</td><td>1コマごとの目と顔の数字・1秒ごとの信号・出来事・ページ</td><td>ラベル(1〜7)・なぞった位置・めくりの時刻</td><td>手元の PC だけ。映像と顔の点は書き出さない</td></tr>
+    <tr><td>拡張の記録(エクスポートの JSON)</td><td>ページごとの語数・滞在・難しさ(<code>page_read</code>)、離脱と戻り、セッションの集計、クイズの答え、想起。これからは演出の抽選の確率(出せなかったときは 0 と理由)と、クイズを作ったページも。#8・#60 のあとは、ページごとの目の数(画面に向いていた割合・閉じ・戻りの数 ÷ 行の数・めくる直前の あと何行・最後の行に着いてからめくるまで)</td><td>自分の行動(遅さ・離れていた長さ・思い出せたか)</td><td>端末の中。細かい計測は 180日で消えるので、学習に使うなら月に一度書き出す</td></tr>
+    <tr><td>使われ方の要約</td><td>利用者ごとのセッションの数・真偽・決まった語、θ の初期値</td><td>θ と成否の並び・初期値と閾値の組</td><td>サーバの Postgres。本文・本・映像・目の数字は含まない(含めるなら同意と PRIVACY.md を先に)</td></tr>
+    <tr><td>replay の模擬読者</td><td>閾値の違う読者の模擬</td><td>制御を変えたときの θ の動き</td><td><code>tools/replay</code>。スナップショットで変化を見る</td></tr>
+  </table>
+</section>
+
+<!-- ======================================== -->
+<section id="first">
+  <h2>最初の3歩</h2>
+  <div class="first">
+    <div class="card">
+      <div class="k">#6・今日の続き</div>
+      <h3>眠いふりを記録して、閉じとうとうとの境を答え合わせする</h3>
+      <p style="font-size:13.5px">ふつうに2分 → 6 で目を半分閉じて60秒 → 7 であくび。ラベルを正解にして、いまの境(開きの半分・閉じの割合 15%)で当たるかを見る。</p>
+    </div>
+    <div class="card">
+      <div class="k">新しく集めなくていい</div>
+      <h3>いまの「段落の難しさ」は、あなたが遅くなる所を当てるか</h3>
+      <p style="font-size:13.5px">ダッシュボードからエクスポートした記録の <code>page_read</code>(語数・滞在・d)だけで確かめられる。当たらなければ、自分の遅さで学ぶ式を issue にする。</p>
+    </div>
+    <div class="card">
+      <div class="k">#56</div>
+      <h3>3条件の実験で、ページの状態を学ぶ</h3>
+      <p style="font-size:13.5px">ふつう・2分ごとにスマホ・流し読み を3回ずつ。条件を正解にして、決め打ちの境(2倍・0.4倍)と、その人の記録から学んだ境を比べる。</p>
+    </div>
+  </div>
+</section>
+
+<p class="foot">出どころ: docs/design.md(§3 センサー・§4 θ と S・§5 制御器・§6 演出・§8 記録・§10 評価・§11 不変条件)、tools/eyes-lab、issue #3 #4 #6(数字は 12/06 のコメント)#7 #8 #17 #56 #58 #60、2026-11-27・12-03・12-05 の目の記録。人数・ページ数の「要る記録」は目安で、まだ確かめていない。</p>
+
+</main>
+</body>
+</html>

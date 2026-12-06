@@ -4,6 +4,7 @@ Google Play ブックス専用の読書拡張(Chrome MV3・ビルド工程なし
 
 - **いまの仕組みと不変条件:** [docs/design.md](docs/design.md)(唯一の一次資料。これから作るものの設計は issue に書く)
 - **見た目と言葉のテイスト:** [docs/style.md](docs/style.md) — 画面・演出・画像・図を作る/直すときは、必ずこれに合わせる
+- 機械学習の導入計画(段階0〜4・門・要る記録の全体図。2026-12-06 版): [docs/ml-plan.html](docs/ml-plan.html)。ブラウザで開く。決めごとの一次資料は各 issue(#3・#6〜#8・#56〜#60)で、これは地図。決めごとが変わったら直す
 - 公開の手順: [docs/release.md](docs/release.md) / 利用者向けの説明: [PRIVACY.md](PRIVACY.md) / サーバ: [server/README.md](server/README.md)
 
 ## 進め方
