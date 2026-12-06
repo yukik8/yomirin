@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { fakeChrome, fakeFetch, install } from './lib/fake-chrome.mjs';
 import { TELEMETRY, SERVER } from '../../extension/src/shared/config.js';
 import { sessionCounts } from '../../extension/src/background/telemetry.js';
-import { EventType } from '../../extension/src/shared/events.js';
+import { EventType, turnOf } from '../../extension/src/shared/events.js';
 import {
   queueTelemetry,
   flushTelemetry,
@@ -170,4 +170,18 @@ test('クイズと問いは数だけ数える(中身は見ない)', () => {
     ]),
     { quiz_answered: 2, quiz_correct: 1, questions_asked: 1 },
   );
+});
+
+test('クイズの作ったページ・何ページ前か・ページ番号は記録だけ。要約の数は変わらない(#60)', () => {
+  const ev = (type, payload = {}) => ({ type, payload });
+  assert.deepEqual(
+    sessionCounts([
+      ev(EventType.PAGE_READ, { words: 300, ms: 60_000, d: 0.5, turn: 3 }),
+      ev(EventType.QUIZ_ANSWERED, { correct: true, source_turn: 3, turns_ago: 4 }),
+    ]),
+    { quiz_answered: 1, quiz_correct: 1, questions_asked: 0 },
+  );
+  assert.equal(turnOf(0), 0);
+  assert.equal(turnOf(6), 6);
+  for (const bad of [-1, 1.5, '3', null, undefined, NaN, 1e9]) assert.equal(turnOf(bad), null, String(bad));
 });

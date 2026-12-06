@@ -35,6 +35,9 @@ const TURN_FX_WORDS = {
   mode: ['edge', 'full'],
 };
 
+/** セッションの中で何ページ目か(めくりの回数。page_read の turn・突然クイズの source_turn と turns_ago)。0 以上の整数だけ。 */
+export const turnOf = (v) => (Number.isInteger(v) && v >= 0 && v < 1_000_000 ? v : null);
+
 /** effect_shown の payload から、記録に残すものだけ({ effect_id, ... })。 */
 export function effectDetail(payload) {
   const out = { effect_id: payload?.effect_id };

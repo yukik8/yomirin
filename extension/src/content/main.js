@@ -1169,8 +1169,12 @@ function showTrivia(item, { from = 'prev', side, timing = 'turn' } = {}) {
   stage.trivia(item, { intensity: theta / THETA_MAX, side, caption, onClose: () => prefetch('trivia') });
 }
 
-function showQuiz({ quiz, text }) {
+// 問いはストックから出る: 作ったのは前のクイズを閉じた直後などに読んでいたページで、出るのは最大
+// STALE_TURNS.quiz 回めくったあとまで。答えの記録に、作ったページ(page_read の turn と同じ数え方)と
+// 何ページ前に読んだかを残す(正誤を、そのページを読んでいたときの様子と比べられるように・#60)
+function showQuiz({ quiz, text, turn }) {
   noteStimulus('quiz_flash', 'quiz');
+  const source = Number.isInteger(turn) ? { source_turn: turn, turns_ago: pageTurns - turn } : {};
   const quizId = recordShownQuiz(quiz, text);
   stage.quiz(quiz, {
     intensity: theta / THETA_MAX,
@@ -1183,6 +1187,7 @@ function showQuiz({ quiz, text }) {
         correct,
         chosen_index: chosenIndex,
         latency_ms: latencyMs,
+        ...source,
       });
     },
     onCelebrate: () => report(EventType.EFFECT_SHOWN, { effect_id: 'quiz_flash' }),
@@ -1576,7 +1581,8 @@ function onMessage(msg) {
         const ms = now - pageStartedAt;
         const ds = [...visible].map(difficultyOfIdx);
         const d = ds.length ? Math.round((ds.reduce((a, b) => a + b, 0) / ds.length) * 100) / 100 : null;
-        report(EventType.PAGE_READ, { words, ms, d });
+        // turn: このセッションで何ページ目か(0 から。そのページが見える前のめくりの回数)。クイズの作ったページと結ぶ
+        report(EventType.PAGE_READ, { words, ms, d, turn: pageTurns - 1 });
         // 速さの推定にも同じ標本を(SW と同じ条件で絞る)
         if (ms >= PACE.minPageMs && ms <= PACE.maxPageMs && words >= PACE.minPageWords) {
           paceLocal.push({ words, ms });
