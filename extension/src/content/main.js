@@ -36,6 +36,7 @@ const {
 } = await mod('src/shared/config.js');
 const { difficultyOf, weightedSample } = await mod('src/content/difficulty.js');
 const { quizOdds } = await mod('src/content/draw.js');
+const { createPageSampler } = await mod('src/content/page-sample.js');
 const { createOverlay, setTextColumn, setDemoTheta, setDemoEnabled } =
   await mod('src/content/overlay.js');
 const { Paint, clearSprites, staticSprite } = await mod('src/content/paint.js');
@@ -181,6 +182,7 @@ const observer = new IntersectionObserver(
       if (newlySeen > 0) noteFlip('seen'); // 初めての段落が見えた = めくって先へ進んだ(読書中の派手さ)
       if (finalePending) maybeFinaleAtEndScreen();
     }
+    pageSample.see(visibleWords(), [...visible]); // 読む速さの標本(めくりの合図を待たずに控える・#65)
   },
   { threshold: 0.1 },
 );
@@ -245,11 +247,12 @@ function visibleWords() {
   return n;
 }
 
-// 読む速さの素材: このページを開いてからの時間。離脱(非表示)を挟んだページは標本にしない
-let pageStartedAt = Date.now();
-let pageInterrupted = false;
+// 読む速さの素材: このページでいちばん長く見えていた段落の語数と、前のめくりからの時間(page-sample.js)。
+// めくりの合図は新しいページが出たあとに届くことがあるので、その瞬間に見えている段落では数えない(#65)。
+// 離脱(非表示)を挟んだページは標本にしない
+const pageSample = createPageSampler();
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pageInterrupted = true;
+  if (document.hidden) pageSample.hide();
 });
 
 // ---- 読む速さの推定(v0.24) --------------------------------------------------
@@ -326,7 +329,7 @@ function pacedFireAt(words, total, est) {
   const ms = Math.max(PACED.minMs, slow);
   const endMs = (total / est.wpm) * 60_000 - PACED.endGuardMs;
   if (ms > PACED.maxMs || ms > endMs) return null;
-  return pageStartedAt + ms;
+  return pageSample.startedAt + ms;
 }
 
 /**
@@ -919,6 +922,8 @@ let carry = null; // { text, term, turn }
 let lastBearAt = 0;
 let lastQuizAt = 0;
 let pageTurns = 0;
+let pageReadsSent = 0; // このセッションで送った読む速さの標本(page_read)
+const PAGE_READ_WATCH_TURNS = 6; // 開発版: この回数めくっても標本が 0 なら、コンソールに出す(#65)
 let stopped = false;
 
 /** 既読で、いま見えていない段落の本文。新しい方から遡って集め、読んだ順に並べる。 */
@@ -1590,24 +1595,28 @@ function onMessage(msg) {
     noteFlip('turn');
     if (finalePending) setTimeout(maybeFinaleAtEndScreen, 900);
     pageTurns += 1;
-    // 読む速さ: めくった直後はまだ前のページが見えているので、その語数と滞在時間を1標本として送る
+    // 読む速さ: 前のページでいちばん長く見えていた段落の語数と、前のめくりからの時間を1標本として送る。
+    // この合図が届いたときには、前のページの段落はもう見えていないことがある(#65・page-sample.js)
     {
-      const now = Date.now();
-      const words = visibleWords();
-      if (!pageInterrupted && words > 0) {
-        const ms = now - pageStartedAt;
-        const ds = [...visible].map(difficultyOfIdx);
+      const { words, ms, idxs, heldMs, interrupted } = pageSample.cut();
+      const send = !interrupted && words > 0;
+      fxLog('ページの標本', { visible: visible.size, visibleWords: visibleWords(), words, ms, heldMs, interrupted, send });
+      if (send) {
+        const ds = idxs.map(difficultyOfIdx);
         const d = ds.length ? Math.round((ds.reduce((a, b) => a + b, 0) / ds.length) * 100) / 100 : null;
         // turn: このセッションで何ページ目か(0 から。そのページが見える前のめくりの回数)。クイズの作ったページと結ぶ
         report(EventType.PAGE_READ, { words, ms, d, turn: pageTurns - 1 });
+        pageReadsSent += 1;
         // 速さの推定にも同じ標本を(SW と同じ条件で絞る)
         if (ms >= PACE.minPageMs && ms <= PACE.maxPageMs && words >= PACE.minPageWords) {
           paceLocal.push({ words, ms });
           if (paceLocal.length > PACE.maxSamples) paceLocal.shift();
         }
       }
-      pageStartedAt = now;
-      pageInterrupted = false;
+      // 開発版だけ: 標本が一つも送れないまま、めくりが続いた(本物でしか起きない壊れ方。replay では見えない)
+      if (!IS_STORE_BUILD && mode === 'full' && pageReadsSent === 0 && pageTurns === PAGE_READ_WATCH_TURNS) {
+        console.warn(`[よみりん] ${pageTurns} 回めくったのに、読む速さの標本(page_read)を一つも送っていません(#65)`);
+      }
     }
     cancelPaced(); // 前のページの予定は捨てる(作りかけのうんちくは carry に回る)
     stage.dismissCorner(); // さっきのページのうんちくは引っ込める
