@@ -1,7 +1,26 @@
 // 前の回から持ち越す式(#6)。書き出した CSV(frames と pages)から、その回の十分統計量を作り直す。
 // ブラウザでも node でも動く(DOM・localStorage に触らない。覚えるのは lab.js)
 
-import { FEATURES, vectorOf, sessionStats } from './signals.js';
+import { FEATURES, vectorOf, sessionStats, pruneSessions } from './signals.js';
+
+// 組み方の種類(横書き・縦書き × 1ページ・見開き)。目の向きと読み進みの関係がまるで違うので、式は種類ごとに分ける。
+// 横書きは行が上から下へ進み、縦書きは列が右から左へ進んで列の中で目が上下する。横書きの式を縦書きに使うと、
+// 列の中の目の上下を読み進みと取り違え、帯が列をまたいで左右に動く(12/06)。見開きは2ページ目で目が横へ跳ぶ。
+// 組み方を覚えていない前の回(12/06 より前)は、どれも横書き・1ページ
+export const kindOf = (layout) => `${layout?.vertical ? 'v' : 'h'}${layout?.spread ? 2 : 1}`;
+export const KIND_NAME = { h1: '横書き', v1: '縦書き', h2: '横書き・見開き', v2: '縦書き・見開き' };
+// 前の回の印: 横書き・1ページはその回の印のまま(前からの形)、ほかは種類を付ける
+export const idOf = (session, kind) => (kind === 'h1' ? session : `${session}-${kind}`);
+export const sessionOf = (s) => s.session ?? s.id;
+
+// 覚えておく回を、種類ごとに新しい回から keepPages ページぶんまでに切る(keep の印の回は残す)
+export function pruneByKind(sessions, P, keep = []) {
+  const kinds = [...new Set(sessions.map((s) => kindOf(s.layout)))];
+  return kinds.flatMap((k) => {
+    const g = sessions.filter((s) => kindOf(s.layout) === k);
+    return pruneSessions(g, P, g.find((s) => keep.includes(s.id))?.id ?? null);
+  });
+}
 
 // 書き出しの csv() の逆(" で囲んだ欄の , と "" を戻す)
 export function parseCsv(text) {
@@ -35,6 +54,9 @@ const isNum = (v) => /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(v);
 export const pagesOfCsv = (framesText, pagesText) => pagesOfRows(parseCsv(framesText), parseCsv(pagesText));
 
 function pagesOfRows(frameRows, pageRows) {
+  // 組み方: 新しい書き出しはページごと(pages の vertical・spread)、前の書き出しは書き出したときの設定(frames の欄)
+  const meta = frameRows[0] ?? {};
+  const flag = (v, fallback) => (v === 'true' || v === 'false' ? v === 'true' : fallback === 'true');
   const frames = frameRows.map((r) => {
     const f = { face: r.face === 'true' };
     for (const [k, v] of Object.entries(r)) if (isNum(v)) f[k] = Number(v);
@@ -50,6 +72,8 @@ function pagesOfRows(frameRows, pageRows) {
     awayMs: num(r.awayMs) ?? 0,
     fill: num(r.fill) ?? 1,
     chars: num(r.chars),
+    vertical: flag(r.vertical, meta.vertical),
+    spread: flag(r.spread, meta.spread),
   }));
   for (const p of pages) p.frames = frames.filter((f) => f.t >= p.start && (p.end == null || f.t < p.end));
   return pages;
@@ -62,16 +86,22 @@ export function timeOfStem(stem) {
   return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime() : null;
 }
 
-// 1回ぶん { id, at, sets }。id は CSV の session 欄(実験室が書き出す)があればそれ、無ければ名前の時刻。
-// 同じ回を二度読んでも、同じ id で置き換わる(足し算が二重にならない)
-export function sessionOfCsv(stem, framesText, pagesText, at = timeOfStem(stem)) {
+// 1回ぶんを組み方の種類ごとに [{ id, session, at, layout, sets }]。session は CSV の session 欄(実験室が書き出す)が
+// あればそれ、無ければ名前の時刻。同じ回を二度読んでも、同じ id で置き換わる(足し算が二重にならない)。
+// 使えるページの無い種類は返さない
+export function sessionsOfCsv(stem, framesText, pagesText, at = timeOfStem(stem)) {
   const frameRows = parseCsv(framesText);
   const pages = pagesOfRows(frameRows, parseCsv(pagesText));
-  const id = frameRows[0]?.session || stem;
-  const sets = {};
-  for (const set of Object.keys(FEATURES)) {
-    const s = sessionStats(pages, set);
-    if (s) sets[set] = s;
-  }
-  return { id, at: at ?? 0, sets, from: 'csv' };
+  const session = frameRows[0]?.session || stem;
+  return [...new Set(pages.map(kindOf))]
+    .map((kind) => {
+      const mine = pages.filter((p) => kindOf(p) === kind);
+      const sets = {};
+      for (const set of Object.keys(FEATURES)) {
+        const s = sessionStats(mine, set);
+        if (s) sets[set] = s;
+      }
+      return { id: idOf(session, kind), session, at: at ?? 0, layout: { vertical: kind[0] === 'v', spread: kind[1] === '2' }, sets, from: 'csv' };
+    })
+    .filter((s) => Object.keys(s.sets).length);
 }

@@ -1,8 +1,8 @@
 // 目の実験室(#6)の画面。カメラ → Face Landmarker → signals.js → 表示・ラベル・判定・書き出し。
 // 映像はこのページの中で数字にするだけで、保存も送信もしない(書き出すのは数字の CSV だけ)。
 
-import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf, pruneSessions } from './signals.js';
-import { sessionOfCsv, stemOf } from './learned.js';
+import { EYES, frameOf, createTracker, FEATURES, vectorOf, fitProgress, gateOf, evaluate, predict, median, speedOf, createFollower, usable, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf } from './signals.js';
+import { sessionsOfCsv, stemOf, kindOf, KIND_NAME, idOf, sessionOf, pruneByKind } from './learned.js';
 import { paginate, pageOfPlace, bookOfText, widthOf } from './layout.js';
 import { createGaze } from './gaze.js';
 
@@ -253,7 +253,7 @@ function openLog(skip) {
   S.visited.add(unit);
   S.pages.push(S.log);
   S.changeT = S.log.start;
-  S.pace = speedOf(S.pages);
+  S.pace = speedOf(S.pages.filter(sameKind));
   if (S.pace) {
     S.both.open(S.log.start, { speed: S.pace, fill: S.log.fill });
     S.time.open(S.log.start, { speed: S.pace, fill: S.log.fill });
@@ -423,34 +423,50 @@ function truthAt(t) {
 
 // ---- 読み進みの推定 -----------------------------------------------------------
 
+// 式は組み方の種類ごと(learned.js の kindOf)。この回でも、いまの種類のページだけで当てはめる
+const kindNow = () => kindOf(opt);
+const sameKind = (p) => kindOf(p.geo) === kindNow();
+
 function refit() {
+  const mine = S.pages.filter(sameKind);
   for (const set of SETS) {
-    S.models[set] = fitProgress(S.pages, set, EYES.progress, S.past[set]);
-    S.gates[set] = gateOf(S.models[set], S.pages, set);
-    S.evals[set] = evaluate(S.pages, set);
+    S.models[set] = fitProgress(mine, set, EYES.progress, S.past[set]);
+    S.gates[set] = gateOf(S.models[set], mine, set);
+    S.evals[set] = evaluate(mine, set);
     S.recent[set] = [];
   }
   keepLearned();
   showJudge();
 }
 
-// 前の回の統計量を読み直す(この回は数えない)
+// 前の回の統計量を読み直す(この回は数えない。いまの組み方の種類の回だけ)
 function loadPast() {
-  const sessions = learnedSaved();
-  for (const set of SETS) S.past[set] = pastOf(sessions, set, EYES.progress, S.session.id);
-  showLearned(sessions);
+  const sessions = learnedSaved().filter((s) => sessionOf(s) !== S.session.id && kindOf(s.layout) === kindNow());
+  for (const set of SETS) S.past[set] = pastOf(sessions, set, EYES.progress);
+  showLearned();
 }
 
-// この回の統計量を覚える(めくるたびに置き換える)。この回の式には使わず、次の回から使う
+// 組み方を変えたら、その種類の前の回と、この回のその種類のページで当てはめ直す
+function relearn() {
+  loadPast();
+  refit();
+}
+
+// この回の統計量を、組み方の種類ごとに覚える(めくるたびに置き換える)。この回の式には使わず、次の回から使う
 function keepLearned() {
-  const sets = {};
-  for (const set of SETS) {
-    const s = sessionStats(S.pages, set);
-    if (s) sets[set] = s;
+  const own = [];
+  for (const kind of new Set(S.pages.map((p) => kindOf(p.geo)))) {
+    const pages = S.pages.filter((p) => kindOf(p.geo) === kind);
+    const sets = {};
+    for (const set of SETS) {
+      const s = sessionStats(pages, set);
+      if (s) sets[set] = s;
+    }
+    if (Object.keys(sets).length) own.push({ id: idOf(S.session.id, kind), session: S.session.id, at: S.session.at, layout: pages.at(-1).geo, sets });
   }
-  if (!Object.keys(sets).length) return;
-  const sessions = [...learnedSaved().filter((s) => s.id !== S.session.id), { ...S.session, layout: S.pages.at(-1)?.geo ?? null, sets }];
-  const kept = pruneSessions(sessions, EYES.progress, S.session.id);
+  if (!own.length) return;
+  const ids = own.map((s) => s.id);
+  const kept = pruneByKind([...learnedSaved().filter((s) => !ids.includes(s.id)), ...own], EYES.progress, ids);
   if (!learnedSave(kept)) status('前の回の式を、このブラウザに覚えられませんでした(いっぱい)');
   showLearned(kept);
 }
@@ -458,11 +474,15 @@ function keepLearned() {
 function showLearned(sessions = learnedSaved()) {
   const el = $('learnedNote');
   if (!el) return;
-  const past = sessions.filter((s) => s.id !== S.session.id);
+  const past = sessions.filter((s) => sessionOf(s) !== S.session.id);
+  const same = past.filter((s) => kindOf(s.layout) === kindNow());
   const p = S.past[opt.set];
-  el.textContent = past.length
-    ? `覚えている前の回 ${past.length} 回(${opt.set} の式に使うのは新しい回から ${p?.sessions ?? 0} 回・${p?.pages ?? 0} ページ)`
-    : '前の回はまだありません。読み終えたページは、めくるたびにこのブラウザに覚えます';
+  const name = KIND_NAME[kindNow()];
+  el.textContent = !past.length
+    ? '前の回はまだありません。読み終えたページは、めくるたびにこのブラウザに覚えます'
+    : same.length
+      ? `覚えている前の回 ${past.length}(いまの「${name}」は ${same.length}。${opt.set} の式に使うのは新しい回から ${p?.sessions ?? 0} 回・${p?.pages ?? 0} ページ)`
+      : `覚えている前の回 ${past.length}(いまの「${name}」の回はまだ無い。この回のふつうのページを1ページ読むと帯が出る)`;
 }
 
 // 書き出した CSV(frames と pages の組)から前の回を作る。同じ回は置き換える
@@ -479,15 +499,15 @@ async function importLearned(files) {
   let sessions = learnedSaved();
   const got = [];
   for (const [stem, v] of pairs) {
-    const s = sessionOfCsv(stem, await v.frames.text(), await v.pages.text());
-    if (s.id === S.session.id || !Object.keys(s.sets).length) continue;
-    sessions = [...sessions.filter((x) => x.id !== s.id), s];
-    got.push(`${stem}(${s.sets.eyes?.pages ?? 0} ページ)`);
+    for (const s of sessionsOfCsv(stem, await v.frames.text(), await v.pages.text())) {
+      if (sessionOf(s) === S.session.id) continue;
+      sessions = [...sessions.filter((x) => x.id !== s.id), s];
+      got.push(`${stem} ${KIND_NAME[kindOf(s.layout)]}(${s.sets.eyes?.pages ?? 0} ページ)`);
+    }
   }
-  sessions = pruneSessions(sessions, EYES.progress, S.session.id);
+  sessions = pruneByKind(sessions, EYES.progress, learnedSaved().filter((s) => sessionOf(s) === S.session.id).map((s) => s.id));
   if (!learnedSave(sessions)) return status('このブラウザに覚えられませんでした(いっぱい)');
-  loadPast();
-  refit();
+  relearn();
   status(got.length ? `前の記録を読みました: ${got.join('・')}` : '使えるページのある記録がありませんでした');
 }
 
@@ -499,8 +519,7 @@ function bindLearned() {
   });
   $('learnedClear').addEventListener('click', () => {
     localStorage.removeItem(LEARNED);
-    loadPast();
-    refit();
+    relearn();
     status('前の回の式を消しました(この回のページは、めくるとまた覚えます)');
   });
 }
@@ -990,8 +1009,14 @@ function bindSettings() {
     showMine();
     relayout(opt.places?.[opt.book] ?? null);
   });
-  bind('vertical', 'vertical', (v) => v === 'true');
-  bind('spread', 'spread');
+  bind('vertical', 'vertical', (v) => v === 'true', () => {
+    relayout();
+    relearn();
+  });
+  bind('spread', 'spread', Boolean, () => {
+    relayout();
+    relearn();
+  });
   bind('fs', 'fs', Number);
   bind('fps', 'fps', Number, () => {});
   bind('res', 'res', Number, () => status(S.running ? 'カメラの大きさは、止めて始め直すと変わります' : $('status').textContent));

@@ -6,7 +6,7 @@ import {
   usable, teacherOf, fitProgress, predictPage, thirds, gateOf, evaluate, FEATURES, vectorOf, createFollower, speedOf, followPage,
   rangeOf, outside, lineErrors, createReturns, tuneSample, tuneReturns, createLineTracker, sessionStats, pastOf, pruneSessions,
 } from '../../tools/eyes-lab/signals.js';
-import { parseCsv, sessionOfCsv, stemOf, timeOfStem } from '../../tools/eyes-lab/learned.js';
+import { parseCsv, sessionsOfCsv, stemOf, timeOfStem, kindOf, idOf, pruneByKind } from '../../tools/eyes-lab/learned.js';
 import { linesOf, paginate, pageOfPlace, widthOf, bookOfText } from '../../tools/eyes-lab/layout.js';
 import { homography, applyH, rtOf, headVector, faceWidthCm } from '../../tools/eyes-lab/gaze.js';
 
@@ -324,6 +324,19 @@ test('前の回から持ち越す: 新しい回から keepPages ページぶん�
   assert.deepEqual(pruneSessions(sessions, P, 's1').map((s) => s.id), ['s3', 's2', 's1']);
 });
 
+test('組み方の種類: 横書き・縦書き × 1ページ・見開き。覚えていない前の回は横書き・1ページ。覚えておく回は種類ごとに切る', () => {
+  assert.equal(kindOf(null), 'h1');
+  assert.equal(kindOf({ vertical: true, spread: false }), 'v1');
+  assert.equal(kindOf({ vertical: false, spread: true }), 'h2');
+  assert.equal(idOf('s', 'h1'), 's');
+  assert.equal(idOf('s', 'v1'), 's-v1');
+  const st = statsOf([{ x: [1, 2], y: 0.5 }]);
+  const h = [1, 2, 3].map((at) => ({ id: `h${at}`, at, sets: { base: { st, pages: 30 } } }));
+  const v = [{ id: 'v1', at: 0, layout: { vertical: true }, sets: { base: { st, pages: 30 } } }];
+  const kept = pruneByKind([...h, ...v], { ...EYES.progress, keepPages: 60 }).map((s) => s.id);
+  assert.deepEqual(kept.sort(), ['h2', 'h3', 'v1'], '横書きの回が多くても、縦書きの回は押し出されない');
+});
+
 test('前の記録を読む: 書き出した CSV(frames と pages)から、その回の統計量を作り直す', () => {
   const cell = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   const keys = ['t', 'face', 'onScreen', 'lidShut', 'irisRX', 'irisRY', 'irisLX', 'irisLY', 'yaw', 'pitch', 'truth', 'session', 'note'];
@@ -344,12 +357,19 @@ test('前の記録を読む: 書き出した CSV(frames と pages)から、そ�
   const toCsv = (rs, ks) => `${ks.join(',')}\n${rs.map((r) => ks.map((k) => cell(r[k])).join(',')).join('\n')}\n`;
   const framesCsv = toCsv(rows, keys);
   assert.equal(parseCsv(framesCsv)[0].note, '眼鏡あり, "昼"', '" で囲んだ欄の , と "" を戻す');
-  const s = sessionOfCsv('20261206-1545', framesCsv, toCsv(pages, Object.keys(pages[0])));
+  const all = sessionsOfCsv('20261206-1545', framesCsv, toCsv(pages, Object.keys(pages[0])));
+  assert.equal(all.length, 1, '組み方の欄が無い前の書き出しは、どれも横書き・1ページ');
+  const [s] = all;
   assert.equal(s.id, '20261206-1530-07', 'CSV の session 欄があれば、それを印にする(同じ回を二度読んでも置き換わる)');
+  assert.equal(kindOf(s.layout), 'h1');
   assert.equal(s.sets.base.pages, 5);
   assert.equal(s.sets.eyes, undefined, '数字の無い組は作らない');
   const m = fitProgress([], 'base', EYES.progress, pastOf([s], 'base'));
   close(predict(m, [0.5, -0.05 + 0.2 * 0.9, 0.5, -0.05 + 0.2 * 0.9, 0, -8 - 6 * 0.9]), 0.9, 0.1);
+  // 途中で縦書きにした回は、組み方の種類ごとに分ける(横書きの式を縦書きに使わない)
+  const mixed = pages.map((p, i) => ({ ...p, vertical: i >= 2, spread: false }));
+  const parts = sessionsOfCsv('20261206-1545', framesCsv, toCsv(mixed, Object.keys(mixed[0])));
+  assert.deepEqual(parts.map((x) => [x.id, kindOf(x.layout), x.sets.base.pages]), [['20261206-1530-07', 'h1', 2], ['20261206-1530-07-v1', 'v1', 3]]);
   assert.equal(stemOf('eyes-20261205-1746-frames.csv'), '20261205-1746');
   assert.equal(stemOf('notes.csv'), null);
   assert.equal(new Date(timeOfStem('20261205-1746')).getHours(), 17);
