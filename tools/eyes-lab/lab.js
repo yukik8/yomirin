@@ -273,12 +273,13 @@ function speed() {
   return opt.speed > 0 ? opt.speed : readSpeed();
 }
 
-// ふつうに読んだページの速さ(字/秒)。まだ 20 秒ぶん無ければ null
+// ふつうに読んだページの速さ(字/秒)。ページごとの速さの中央値(合計 ÷ 合計にすると、眺めていたページの長い時間が
+// ふだんを遅い側へ引き、そのページがしきい値の材料の「ふだんの 0.5〜2 倍」を通りやすくなる)。まだ 20 秒ぶん無ければ null
 function readCharsPerSec() {
   const use = S.pages.filter((p) => !p.guided && !p.skip && p.end != null && p.end - p.start > 3000);
   const ms = use.reduce((a, p) => a + (p.end - p.start), 0);
-  const chars = use.reduce((a, p) => a + p.chars, 0);
-  return ms > 20_000 ? clamp((chars / ms) * 1000, 3, 30) : null;
+  if (ms <= 20_000) return null;
+  return clamp(median(use.map((p) => (p.chars / (p.end - p.start)) * 1000)), 3, 30);
 }
 
 // 行で追うに渡す速さ。分からないうちは仮の値
