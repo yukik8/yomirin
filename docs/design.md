@@ -391,12 +391,14 @@ readings  { session_id, page_id, date, started_at, ended_at,
             range { from, to, furthest, total }, page_turns, read_ms, reached_end }
 quizzes   { quiz_id, page_id, paragraph_hash, paragraph_excerpt, book_page, book_total,
             question, choices[3], answer_index, created_at }
-quiz_attempts { attempt_id, quiz_id, page_id, session_id, answered_at, chosen_index, correct, latency_ms }
+quiz_attempts { attempt_id, quiz_id, page_id, session_id, answered_at, chosen_index, correct, latency_ms,
+                source_turn, turns_ago }   # 突然クイズの作ったページ(セッションで何ページ目か)と、何ページ前に読んだか(v0.32.1)
 questions { question_id, page_id, session_id, book_page, book_total, selection, question, answer, created_at }
 events    { id, session_id, t, type, payload }
           type: session_start / dwell_tick / scroll / tab_escape / tab_return / page_turn / hint_shown /
                 hint_clicked / effect_shown / quiz_answered / question_asked / session_end / theta_update /
-                page_turn / page_read { words, ms, d }
+                page_turn / page_read { words, ms, d, turn }   # turn: セッションで何ページ目か(0 から・v0.32.1)
+          quiz_answered { quiz_id, correct, source_turn, turns_ago }
 ```
 
 - `title` はタブのタイトルから「 - Google Play Books」を除いたもの
@@ -589,6 +591,7 @@ recalls       想起の記録(追記のみ) { recall_id, item_id, kind, page_id,
 | 10/15 | v0.31.2 | 切り抜き由来の透け・色崩れを直した(#40)。くまと小物48枚・ストーリー18話88コマを基準のくまに合わせて透過背景で描き起こし、不透明な本体と縁を保つロスレス WebP に。名前・出力寸法・表示倍率を維持。元の透過素材と書き出し・明暗背景の確認手順を保存 |
 | 10/20 | v0.31.3 | 使われ方の要約のセッションの行に、その回の Chrome のメジャー版(`chrome`)を足した(#45)。hello の版は上書きされ、Chrome が上がっても送らないので、昔の回に今の版が結びついていた。行の形の版を 2 に。サーバは前の版の拡張が送る 1 も受け、`chrome` は null で入れる(`sql/002`) |
 | 10/20 | v0.32 | めくりの光(上下の縁を走る細い虹)を、めくりの演出に替えた(#42 の一段目)。ちゃんと読んだページをめくった瞬間に、確率 0.5 × θ/8 で水彩の色と粒が広がり、新しいページを読み始める前に消える。置き場所はダッシュボードの「めくり」で本人が選ぶ(既定は余白に広げる・画面いっぱいなら本文の上は 0.36 秒まで)。雰囲気はまだ決めず、どの本でもふだんの型。試写室の `turnfx.js` を拡張に移した。記録は `effect_shown` の `turn_fx`(大きさ・雰囲気・置き場所の決まった語)で、`effects_shown` に数える。不変条件1に例外を足した |
+| 12/06 | v0.32.1 | 突然クイズの答えの記録(`quiz_attempts`・`quiz_answered`)に、問いを作ったページ(`source_turn`: セッションで何ページ目か)と、何ページ前に読んだか(`turns_ago`)を足した。問いはストックから最大6めくり後に出るので、直前のページの問いではない。`page_read` にもセッションで何ページ目か(`turn`)を足し、作ったページと結べるようにした(#60)。記録はローカルだけで、外へ送るものは変えない |
 
 ### これから
 

@@ -21,7 +21,7 @@
 // 失われる。取り残されたセッションは、ブラウザの起動時と拡張の更新時に recoverSession が
 // 最後の記録の時点で閉じる。
 
-import { EventType, EndReason, SessionState, effectDetail } from '../shared/events.js';
+import { EventType, EndReason, SessionState, effectDetail, turnOf } from '../shared/events.js';
 import {
   SESSION,
   SUCCESS,
@@ -668,7 +668,7 @@ async function onReportImpl(event, payload, sender) {
       const d = Number.isFinite(Number(payload.d)) ? Math.min(1, Math.max(0, Number(payload.d))) : null;
       if (!Array.isArray(session.pace_samples)) session.pace_samples = [];
       if (session.pace_samples.length < PACE.maxSamples) session.pace_samples.push({ words, ms, d });
-      await appendEvent(session.session_id, EventType.PAGE_READ, { words, ms, d });
+      await appendEvent(session.session_id, EventType.PAGE_READ, { words, ms, d, turn: turnOf(payload.turn) });
       break;
     }
 
@@ -699,10 +699,13 @@ async function onReportImpl(event, payload, sender) {
       });
       break;
 
-    case EventType.QUIZ_ANSWERED:
+    case EventType.QUIZ_ANSWERED: {
+      // 突然クイズの作ったページ(このセッションで何ページ目か)と、何ページ前に読んだか(#60)。他の出し方では null
+      const source = { source_turn: turnOf(payload.source_turn), turns_ago: turnOf(payload.turns_ago) };
       await appendEvent(session.session_id, EventType.QUIZ_ANSWERED, {
         quiz_id: payload.quiz_id ?? null,
         correct: payload.correct === true,
+        ...source,
       });
       // 記録層: 回答の記録
       try {
@@ -714,6 +717,7 @@ async function onReportImpl(event, payload, sender) {
           chosen_index: payload.chosen_index ?? null,
           correct: payload.correct === true,
           latency_ms: payload.latency_ms ?? null,
+          ...source,
         });
         // 記憶の層: 最初の回答が最初の復習(以後はダッシュボードの「思い出す」で間隔を空けて出る)
         await onQuizAnswered({
@@ -726,6 +730,7 @@ async function onReportImpl(event, payload, sender) {
         /* 記録失敗は計測を妨げない */
       }
       break;
+    }
 
     case EventType.EFFECT_SHOWN: // レア演出・めくりの演出など。補助の一種として数える
       session.effects_shown += 1;
