@@ -2,6 +2,8 @@
 
 Google Play ブックス(ウェブ版)で本を読む時間を支える Chrome 拡張。製品名は「よみりん」。
 
+これからは **Mac アプリと Android アプリ**を本体にして、Kindle・Apple Books・PDF など、どこで読む本にも広げる(読書アプリの画面を撮って端末の中で読む。[#67](https://github.com/yukik8/yomirin/issues/67)・[#69](https://github.com/yukik8/yomirin/issues/69))。拡張は当面いまのまま。
+
 読む力を意志力ではなく環境で支えて、その支え(ヒント・くまの演出・突然クイズ)を本人が気づかない速度で減らしていく。
 効果は **「週次目標の達成率 × θ(補助量)の推移」** の対で測る — 達成を保ったまま補助が
 減り続けなければ機構の失敗と判定する(KPIの経緯と根拠: [docs/research/benchmark.md](docs/research/benchmark.md) §5)。
@@ -12,7 +14,7 @@ Google Play ブックス(ウェブ版)で本を読む時間を支える Chrome �
 - プライバシーポリシー(公開用): [PRIVACY.md](PRIVACY.md)
 - サーバ(うんちく・使われ方の要約)の運用: [server/README.md](server/README.md)
 - 文献の調査: [docs/research/](docs/research/)。古い設計書は [docs/archive/](docs/archive/)
-- ステータス: v0.21.1 / Play ブックス専用。Chrome ウェブストア公開の準備中
+- ステータス: 拡張 v0.32.3 / Play ブックス専用。Chrome ウェブストア公開の準備中。Mac アプリ・Android アプリは設計中(#67・#69)
 
 ## 原則(コードで守るもの・抜粋)
 
