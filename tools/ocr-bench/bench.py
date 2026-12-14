@@ -62,8 +62,10 @@ def bands(g):
 def columns(img):
     """本文の列(左右の画素の範囲)・ふりがなの山・列の幅の中央値・列の間隔
 
-    太い山は列。細い山は、字の少ない短い列か、ふりがな。幅だけでは分けられないので位置で分ける:
-    ふりがなは列のすぐ脇(列の間隔の4割ほど)、短い列は隣の列からちょうど1列分離れている。
+    太い山は列。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片。幅だけでは分けられないので位置で分ける:
+    ふりがなは列のすぐ脇(列の間隔の4割ほど)、短い列とその破片は隣の列からちょうど1列分離れている。
+    離れた細い山は、近いものどうしをまとめ(一字の列は字の形のすき間で割れる)、まとめた幅がある程度あれば短い列、
+    それより細ければ捨てる(列にもふりがなにもしない。塗らない)。
     """
     bs = bands(gray(img))
     widths = [b - a for a, b in bs if b - a > 10]
@@ -73,15 +75,19 @@ def columns(img):
     sure = [(a, b) for a, b in bs if med * SURE_MIN < b - a < med * COL_MAX]
     centers = sorted((a + b) / 2 for a, b in sure)
     pitch = float(np.median(np.diff(centers))) if len(centers) > 1 else med
-    cols, ruby = list(sure), []
+    cols, ruby, far = list(sure), [], []
     for a, b in bs:
         if b - a > med * SURE_MIN:
             continue
         near = min((abs((a + b) / 2 - c) for c in centers), default=float('inf'))
-        if b - a >= med * SHORT_MIN and near >= pitch * RUBY_NEAR:
-            cols.append((a, b))
+        (ruby if near < pitch * RUBY_NEAR else far).append((a, b))
+    merged = []
+    for a, b in sorted(far):
+        if merged and a - merged[-1][1] < med * 0.3:
+            merged[-1] = (merged[-1][0], b)
         else:
-            ruby.append((a, b))
+            merged.append((a, b))
+    cols += [(a, b) for a, b in merged if med * SHORT_MIN <= b - a < med * COL_MAX]
     return sorted(cols), ruby, med, pitch
 
 
