@@ -19,6 +19,8 @@ public final class AppModel {
   let webRoot: URL
   let watcher = FrontWindowWatcher()
   let prompt = PromptPanel()
+  private var overlay: OverlayPanel?
+  private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
   private var tickTimer: Timer?
   private var watchdogTimer: Timer?
@@ -143,8 +145,15 @@ public final class AppModel {
       measuring = args.first as? Bool ?? false
       onIndicator?(measuring)
       return nil
-    case "overlay.attach", "overlay.send":
-      // 重ねる窓は次の段で載せる(いまは受けて捨てる)
+    case "overlay.attach":
+      let id = Self.int(args, 0)
+      overlayPanel().attach(windowID: id, bounds: front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+      startFollowing()
+      return nil
+    case "overlay.send":
+      if let msg = args.count > 1 ? args[1] as? [String: Any] : nil, overlay?.windowID == Self.int(args, 0) {
+        overlay?.send(msg)
+      }
       return nil
     default:
       throw Unknown(method: method)
@@ -174,6 +183,47 @@ public final class AppModel {
     }
   }
 
+  /// 重ねた絵から頼まれること。核へは「本の上の絵から」として渡す(全消去・θ・開始は核が断る)。
+  private func overlayAsks(_ method: String, _ args: [Any]) async throws -> Any? {
+    switch method {
+    case "overlay.done":
+      Self.debug("重ねた絵: 畳んだ")
+      overlay?.detach()
+      followTimer?.invalidate()
+      followTimer = nil
+      return nil
+    case "ui.send":
+      guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
+      return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id])
+    case "log":
+      NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
+      return nil
+    default:
+      throw Unknown(method: method)
+    }
+  }
+
+  private func overlayPanel() -> OverlayPanel {
+    if let overlay { return overlay }
+    let o = OverlayPanel(assets: assets, env: env) { [weak self] method, args in
+      guard let self else { return nil }
+      return try await self.overlayAsks(method, args)
+    }
+    overlay = o
+    return o
+  }
+
+  /// 重ねている間、本の窓が前にあれば位置に合わせ、前に無ければ隠す(0.5 秒ごと)。
+  private func startFollowing() {
+    followTimer?.invalidate()
+    followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
+        overlay.follow(self.front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+      }
+    }
+  }
+
   private func sql(_ args: [Any]) throws -> Any {
     guard let statement = args.first as? String else { throw Unknown(method: "sql") }
     let params = args.count > 1 ? (args[1] as? [Any] ?? []) : []
@@ -192,6 +242,18 @@ public final class AppModel {
       }
     }
   }
+
+  #if DEBUG
+  /// 開発版だけ: 画面の真ん中に重ねる窓を出し、終わりの演出を1回出す(重ねた絵の JS が動くかの確かめ)。
+  public func overlayDemo() {
+    guard let screen = NSScreen.screens.first else { return }
+    let r = CGRect(x: screen.frame.midX - 400, y: screen.frame.midY - 300, width: 800, height: 600)
+    overlayPanel().attach(windowID: -1, bounds: r)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      MainActor.assumeIsolated { self?.overlay?.send(["type": "rs_stop", "celebrate": true, "read_min": 12]) }
+    }
+  }
+  #endif
 
   /// 開発版だけの記録(呼んだものの名前だけ。中身は書かない)。
   static func debug(_ message: String) {
