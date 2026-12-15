@@ -1,4 +1,7 @@
 // タペリング制御器とセッションの設定。ドッグフーディング中は手で触る前提で1ファイルに集める。
+// 核(#73)の一部。設定の読み書きは kv の口(ports.kv)を通す。
+
+import { ports } from './ports.js';
 
 // θ = ヒント・演出の頻度(本文1,000語あたりの表示回数)。[0, THETA_MAX]の連続値。
 // 2026-08-16改訂: Level 5段階は廃止。段差は本人が気づく。
@@ -58,7 +61,7 @@ export const STAIRCASE = {
 export const THETA_NOISE = 0.1;
 
 // デモモード: 演出だけを全体的に派手にする。計測・制御・記録には一切影響しない。
-// ON/OFFはコード直書きをやめ、chrome.storage.local(プロフィールごとに独立)に置く。
+// ON/OFFはコード直書きをやめ、端末の設定の置き場(kv の口。拡張では chrome.storage.local・プロフィールごとに独立)に置く。
 // これで「本番プロフィール=常時OFFでクリーンな計測」と「デモプロフィール=ONで派手」を
 // 同じコードのまま両立できる(フラグ書き換えの戻し忘れ事故が消える)。既定はOFF。
 // ONの間: 読了お祝いは成功条件を待たず必ず出る / クイズは最初のヒント枠で必ず出て
@@ -69,16 +72,7 @@ export const DEMO = {
 
 const DEMO_KEY = 'demo_enabled';
 
-// ストア版(Chrome Web Store から入れたもの)の manifest には update_url が付き、
-// 開発中(パッケージ化されていない拡張)には付かない。ビルドなしで本番と開発を切り替える目印。
-// 開発用の機能(θの手動上書き・デモ・デモデータ投入・開始通知のθ表示)はストア版では出さない。
-export const IS_STORE_BUILD = (() => {
-  try {
-    return 'update_url' in chrome.runtime.getManifest();
-  } catch {
-    return false;
-  }
-})();
+// ストア版かどうか(IS_STORE_BUILD)は殻の素性なので、拡張の src/chrome/build.js に置く(#73)。
 
 // よみりんのサーバ。うんちくで受け取るのは端末で選んだ「単語の候補」だけ。本の本文を受け取るのは
 // クイズと問いへの答え(/quiz・/ask)だけで、本人が「本文を AI のサーバに送る」をオンにしたときに限る(下の readTextConsent)。
@@ -103,7 +97,7 @@ const CONSENT_KEY = 'trivia_server_consent';
 
 export async function readServerConsent() {
   try {
-    const r = await chrome.storage.local.get(CONSENT_KEY);
+    const r = await ports.kv.get(CONSENT_KEY);
     return r[CONSENT_KEY] === true;
   } catch {
     return false;
@@ -112,7 +106,7 @@ export async function readServerConsent() {
 
 export async function writeServerConsent(value) {
   try {
-    await chrome.storage.local.set({ [CONSENT_KEY]: value === true });
+    await ports.kv.set({ [CONSENT_KEY]: value === true });
   } catch {
     /* 失敗は無視(次回の読みで「送らない」扱い) */
   }
@@ -128,7 +122,7 @@ const TEXT_CONSENT_KEY = 'text_server_consent';
 /** 本文を送るかの選択。true / false、まだ選んでいなければ null。 */
 export async function readTextChoice() {
   try {
-    const r = await chrome.storage.local.get(TEXT_CONSENT_KEY);
+    const r = await ports.kv.get(TEXT_CONSENT_KEY);
     return typeof r[TEXT_CONSENT_KEY] === 'boolean' ? r[TEXT_CONSENT_KEY] : null;
   } catch {
     return null;
@@ -141,7 +135,7 @@ export async function readTextConsent() {
 
 export async function writeTextConsent(value) {
   try {
-    await chrome.storage.local.set({ [TEXT_CONSENT_KEY]: value === true });
+    await ports.kv.set({ [TEXT_CONSENT_KEY]: value === true });
   } catch {
     /* 失敗は無視(次回の読みで「送らない」扱い) */
   }
@@ -162,7 +156,7 @@ const TELEMETRY_CONSENT_KEY = 'telemetry_consent';
 /** 使われ方の要約を送ってよいか。true / false(本人が選んだ)/ null(まだ選んでいない=送らない)。 */
 export async function readTelemetryChoice() {
   try {
-    const r = await chrome.storage.local.get(TELEMETRY_CONSENT_KEY);
+    const r = await ports.kv.get(TELEMETRY_CONSENT_KEY);
     return typeof r[TELEMETRY_CONSENT_KEY] === 'boolean' ? r[TELEMETRY_CONSENT_KEY] : null;
   } catch {
     return null;
@@ -175,7 +169,7 @@ export async function readTelemetryConsent() {
 
 export async function writeTelemetryConsent(value) {
   try {
-    await chrome.storage.local.set({ [TELEMETRY_CONSENT_KEY]: value === true });
+    await ports.kv.set({ [TELEMETRY_CONSENT_KEY]: value === true });
   } catch {
     /* 失敗は無視(次回の読みで「送らない」扱い) */
   }
@@ -187,7 +181,7 @@ const START_PROMPT_KEY = 'start_prompt';
 
 export async function readStartPrompt() {
   try {
-    const r = await chrome.storage.local.get(START_PROMPT_KEY);
+    const r = await ports.kv.get(START_PROMPT_KEY);
     return r[START_PROMPT_KEY] !== false;
   } catch {
     return false;
@@ -196,7 +190,7 @@ export async function readStartPrompt() {
 
 export async function writeStartPrompt(value) {
   try {
-    await chrome.storage.local.set({ [START_PROMPT_KEY]: value === true });
+    await ports.kv.set({ [START_PROMPT_KEY]: value === true });
   } catch {
     /* 失敗は無視(次回の読みで今の値のまま) */
   }
@@ -205,7 +199,7 @@ export async function writeStartPrompt(value) {
 /** デモモードの現在値(プロフィールごと)。既定OFF。読めなければOFF扱い。 */
 export async function readDemoFlag() {
   try {
-    const r = await chrome.storage.local.get(DEMO_KEY);
+    const r = await ports.kv.get(DEMO_KEY);
     return r[DEMO_KEY] === true;
   } catch {
     return false;
@@ -214,7 +208,7 @@ export async function readDemoFlag() {
 
 export async function writeDemoFlag(value) {
   try {
-    await chrome.storage.local.set({ [DEMO_KEY]: value === true });
+    await ports.kv.set({ [DEMO_KEY]: value === true });
   } catch {
     /* 失敗は無視(次回の読みでOFF扱い) */
   }
@@ -417,7 +411,7 @@ export const turnFxMode = (value) => (value === 'full' ? 'full' : 'edge');
 
 export async function readTurnFxMode() {
   try {
-    return turnFxMode((await chrome.storage.local.get(TURN_FX_MODE_KEY))[TURN_FX_MODE_KEY]);
+    return turnFxMode((await ports.kv.get(TURN_FX_MODE_KEY))[TURN_FX_MODE_KEY]);
   } catch {
     return 'edge';
   }
@@ -425,7 +419,7 @@ export async function readTurnFxMode() {
 
 export async function writeTurnFxMode(value) {
   try {
-    await chrome.storage.local.set({ [TURN_FX_MODE_KEY]: turnFxMode(value) });
+    await ports.kv.set({ [TURN_FX_MODE_KEY]: turnFxMode(value) });
   } catch {
     /* 失敗は無視(次回の読みで今の値のまま) */
   }
@@ -495,7 +489,7 @@ export const STABILITY = {
 
 // 記憶の層(docs/design.md §8・background/memory.js)。読んだものが自分の知識として残る、の実体。
 // 原則: 自分で思い出す(retrieval practice)> 要約。本人が残した主張・問うたこと・答えたクイズを、
-// FSRS-5(shared/fsrs.js)の間隔で思い出す。演出なし・褒めない・催促しない(記録カテゴリ)。
+// FSRS-5(core/fsrs.js)の間隔で思い出す。演出なし・褒めない・催促しない(記録カテゴリ)。
 export const MEMORY = {
   desiredRetention: 0.9, // 思い出せる確率がここまで落ちた日に出す(FSRS の目標保持率)
   maxDuePerVisit: 5, // ダッシュボードを開いたとき出す上限(残りは次回)

@@ -1,7 +1,7 @@
 // 演出の試写室: 拡張の stage.js をそのまま読み、θ を変えながら呼ぶ。
 import { createStage, tierOf } from '../../extension/src/content/stage.js';
 import { Paint, staticSprite } from '../../extension/src/content/paint.js';
-import { READING_FX } from '../../extension/src/shared/config.js';
+import { READING_FX } from '../../extension/src/core/config.js';
 import { bearImg, bearURL } from '../../extension/src/content/bear.js';
 import { createMargin } from '../../extension/src/content/margin.js';
 import { createTurnFx } from '../../extension/src/content/turnfx.js';

@@ -9,16 +9,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fakeChrome, fakeFetch, install } from './lib/fake-chrome.mjs';
-import { TELEMETRY, SERVER } from '../../extension/src/shared/config.js';
-import { sessionCounts } from '../../extension/src/background/telemetry.js';
-import { EventType, turnOf } from '../../extension/src/shared/events.js';
+import { TELEMETRY, SERVER } from '../../extension/src/core/config.js';
+import { sessionCounts } from '../../extension/src/core/telemetry.js';
+import { EventType, turnOf } from '../../extension/src/core/events.js';
 import {
   queueTelemetry,
   flushTelemetry,
   forgetTelemetry,
   dropTelemetryOutbox,
   resetTelemetryHello,
-} from '../../extension/src/background/server.js';
+} from '../../extension/src/core/server.js';
 
 const row = (n) => ({ kind: 'session', v: 1, session_id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` });
 const hello = (ext = '0.27') => async () => ({ kind: 'hello', v: 1, ext });

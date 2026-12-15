@@ -1,7 +1,7 @@
 // ライブラリ(読書メモリの一覧)。記録層だけを読む。
 // これは「記録」カテゴリの表示: 事実の蓄積のみで、可変報酬・比較・警告は載せない。
 
-import { STABILITY } from '../shared/config.js';
+import { STABILITY } from './config.js';
 import { scalePage, scaleRange, markTotal, remainingMinutes } from './book-scale.js';
 import {
   getAllPages,
@@ -11,7 +11,7 @@ import {
   getAllReadings,
   getAllSessions,
   getAllMarks,
-} from './store.js';
+} from './db.js';
 
 const BOOK_READER = 'https://play.google.com/books/reader';
 // 残り時間を出すのに要る、ペースの素材(前へ進んだページ数の合計・今の尺度で)の最小値

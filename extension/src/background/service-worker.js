@@ -5,19 +5,22 @@
 // セッションが無いときにするのは、Play ブックスの本を開いたタブに「計測しますか?」を出すこと
 // (prompt.js の offerStart・#32)だけ。そこでも計測はしない。
 
-import { Msg, EventType, SessionState, EndReason } from '../shared/events.js';
+import '../chrome/ports.js';
+import '../chrome/db.js';
+import { Msg, EventType, SessionState, EndReason } from '../core/events.js';
+import { IS_STORE_BUILD } from '../chrome/build.js';
+import { sha256Hex } from '../core/hash.js';
 import {
   GOALS,
   DIAGNOSIS,
   SERVER,
-  IS_STORE_BUILD,
   readServerConsent,
   writeServerConsent,
   writeTelemetryConsent,
   readTextConsent,
   writeTextConsent,
-} from '../shared/config.js';
-import { pickTerms, acceptQuiz, sharesTermWith } from './ai.js';
+} from '../core/config.js';
+import { pickTerms, acceptQuiz, sharesTermWith } from '../core/ai.js';
 import {
   serverTrivia,
   serverQuiz,
@@ -27,8 +30,8 @@ import {
   forgetTelemetry,
   dropTelemetryOutbox,
   resetTelemetryHello,
-} from './server.js';
-import { helloRow } from './telemetry.js';
+} from '../core/server.js';
+import { helloRow } from '../core/telemetry.js';
 import {
   startSession,
   startSessionIfIdle,
@@ -47,14 +50,13 @@ import {
   WATCHDOG_ALARM,
 } from './session.js';
 import { offerStart, markAsked, forgetAsked, isPromptSender } from './prompt.js';
-import { buildMirror } from './mirror.js';
-import { buildLibrary } from './library.js';
+import { buildMirror } from '../core/mirror.js';
+import { buildLibrary } from '../core/library.js';
 import {
   wipeAll,
   getState,
   putState,
   getAllSessions,
-  sha256Hex,
   getQuizByHash,
   addQuiz,
   addQuestion,

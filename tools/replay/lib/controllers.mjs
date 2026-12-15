@@ -7,8 +7,8 @@
 //
 // ホメオスタット(卒業後の見守り)はここでは回さない。再生の対象は卒業までのタペリング。
 
-import { nextState } from '../../../extension/src/background/controller.js';
-import { initStaircase, nextStateStaircase } from '../../../extension/src/background/staircase.js';
+import { nextState } from '../../../extension/src/core/controller.js';
+import { initStaircase, nextStateStaircase } from '../../../extension/src/core/staircase.js';
 
 export const CONTROLLERS = {
   // 閾値推定(v0.22 候補): その人の「読める最低の θ」を推定し、成功確率 0.8 を保てる最低点へ

@@ -15,9 +15,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { makeRng } from './lib/rng.mjs';
 import { makeReader, READER_PRESETS } from './lib/reader.mjs';
 import { pickControllers } from './lib/controllers.mjs';
-import { isNeutral, isSuccess } from '../../extension/src/background/controller.js';
-import { THETA_MAX, THETA_NOISE, PASS, DIAGNOSIS, STAIRCASE, CONTROLLER } from '../../extension/src/shared/config.js';
-import { dateKey } from '../../extension/src/shared/time.js';
+import { isNeutral, isSuccess } from '../../extension/src/core/controller.js';
+import { THETA_MAX, THETA_NOISE, PASS, DIAGNOSIS, STAIRCASE, CONTROLLER } from '../../extension/src/core/config.js';
+import { dateKey } from '../../extension/src/core/time.js';
 
 const DAY = 86_400_000;
 

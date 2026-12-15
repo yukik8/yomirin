@@ -7,7 +7,7 @@
 // 終わるときは、いまの倍率が掛けたままのときだけ戻す。本人が途中で ⌘+/⌘− していたら触らない。
 // 本人が変えたかどうかは終わるときに比べるだけ(onZoomChange のような常設リスナーは足さない・不変条件2)。
 
-import { PAGE_ZOOM, THETA_MAX } from '../shared/config.js';
+import { PAGE_ZOOM, THETA_MAX } from '../core/config.js';
 
 // getZoom は倍率を対数の段に直して持つので、掛けた値と少しずれて返る
 const SAME = 0.01;

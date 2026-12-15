@@ -1,4 +1,4 @@
-// 日付と週の境(shared/time.js)。すべてローカル時刻で切るので、日付は new Date(年, 月, 日) で作る。
+// 日付と週の境(core/time.js)。すべてローカル時刻で切るので、日付は new Date(年, 月, 日) で作る。
 // CI は TZ=Asia/Tokyo で回す(.github/workflows/ci.yml)。
 //
 //   node --test "tests/extension/*.test.mjs"
@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { dateKey, weekStart, weekKey, weekLabel, recentWeeks } from '../../extension/src/shared/time.js';
+import { dateKey, weekStart, weekKey, weekLabel, recentWeeks } from '../../extension/src/core/time.js';
 
 const at = (y, m, d, h = 0, min = 0, s = 0, ms = 0) => new Date(y, m - 1, d, h, min, s, ms).getTime();
 

@@ -2,8 +2,10 @@
 // スコアと初期θは本人に見せない(ラベリングしない — PRD「診断と目標設定」)。
 // θの計算と保存、外へ送るかどうかの保存はSW側(COMPLETE_ONBOARDING)。このページはUIだけを持つ。
 
-import { Msg } from '../shared/events.js';
-import { GOALS, DIAGNOSIS, readTextChoice, readTelemetryChoice } from '../shared/config.js';
+import '../chrome/ports.js';
+import '../chrome/db.js';
+import { Msg } from '../core/events.js';
+import { GOALS, DIAGNOSIS, readTextChoice, readTelemetryChoice } from '../core/config.js';
 import { getState } from '../background/store.js';
 import { showBear } from '../content/bear.js';
 

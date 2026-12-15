@@ -23,7 +23,7 @@ FastAPI。役目は3つ:
 
 使われ方の要約:
 
-- 項目は `main.py` の `TmSession` / `TmHello` だけ(拡張の `background/telemetry.js`・`sql/`・`../tests/fixtures/telemetry.json` と同じ)。
+- 項目は `main.py` の `TmSession` / `TmHello` だけ(拡張の `core/telemetry.js`・`sql/`・`../tests/fixtures/telemetry.json` と同じ)。
   値は数・真偽・決まった語・版の番号・UUID・日付だけで、自由な文字列の項目は無い。ほかの項目が付いてきたら 422。
 - 本・本文・問いは受け取らない。IP は保存しない。ログは1行 JSON で、状態・行の数・所要時間だけ(値も ID も出さない)。
 - 拡張が送るのは、本人がオフにしていなければ(新しく入れた人は既定オン)。返すのは 204 だけ(一方通行)。
@@ -88,7 +88,7 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env                             # 鍵は�
 ./.venv/bin/python -m uvicorn main:app --port 8787   # フォルダを移しても動く書き方(.venv/bin/uvicorn は作った場所の絶対パスを覚えている)
 ```
 
-開発中の拡張(パッケージ化されていないもの)も、ストア版と同じ本番の URL を呼ぶ(v0.30・`extension/src/shared/config.js` の `SERVER.base`)。
+開発中の拡張(パッケージ化されていないもの)も、ストア版と同じ本番の URL を呼ぶ(v0.30・`extension/src/core/config.js` の `SERVER.base`)。
 クイズと問いは、本人が「本文を AI のサーバに送る」をオンにしたときだけ。
 手元のサーバで試すときは、`SERVER.base` を `http://127.0.0.1:8787` にする。
 使われ方の要約も、開発版も本番に送る(`SERVER.telemetryBase`。行は hello の `build = 'dev'` で分かる)。
@@ -146,6 +146,6 @@ vercel deploy                             # 確認用の Preview
   - `RS_TM_LIMIT_PER_ID` / `RS_TM_LIMIT_GLOBAL`(任意)
   - `RS_ALLOWED_ORIGINS`(ストア公開後)
 - 出したら `https://reading-scaffold.vercel.app/healthz` が `{"ok": true}` を返すことを確かめる。
-  拡張は Preview の URL ではなく、この本番ドメインを呼ぶ(`extension/src/shared/config.js` の `SERVER.base`)。
+  拡張は Preview の URL ではなく、この本番ドメインを呼ぶ(`extension/src/core/config.js` の `SERVER.base`)。
 
 `.env`・`.venv` は `.vercelignore` でアップロードしない。Python は 3.12(`.python-version`)。

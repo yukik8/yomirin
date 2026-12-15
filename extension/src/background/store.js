@@ -8,7 +8,7 @@
 //   記憶層(v5): marks(本人が残した主張) / memory_items(思い出す項目と FSRS の状態) /
 //           recalls(想起の記録・append-only)
 
-import { THETA_MAX } from '../shared/config.js';
+import { THETA_MAX } from '../core/config.js';
 
 const DB_NAME = 'reading-scaffold';
 const DB_VERSION = 5;
@@ -130,12 +130,6 @@ function runIndex(storeName, indexName, key) {
         t.onabort = () => reject(t.error);
       }),
   );
-}
-
-/** SHA-256の16進文字列。page_id・段落ハッシュに使う。 */
-export async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 // ---- 計測層 ---------------------------------------------------------------

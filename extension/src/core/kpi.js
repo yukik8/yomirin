@@ -9,9 +9,9 @@
 //   - 制御用のsuccess定義(SUCCESS)は固定。段階で厳しくなるのは評価用の目標だけ
 //   - 表示はダッシュボードのみ。popupのMirrorには出さない(責めない原則)
 
-import { GOALS, DEFAULT_GOAL, MIRROR } from '../shared/config.js';
-import { recentWeeks, weekKey } from '../shared/time.js';
-import { getAllSessions, getAllQuizAttempts, getState } from './store.js';
+import { GOALS, DEFAULT_GOAL, MIRROR } from './config.js';
+import { recentWeeks, weekKey } from './time.js';
+import { getAllSessions, getAllQuizAttempts, getState } from './db.js';
 
 /** 最長連続読書(ms)。旧データにフィールドが無ければ「離脱で等分」で近似する。 */
 function streakMsOf(s) {

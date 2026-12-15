@@ -1,6 +1,8 @@
-import { Msg } from '../shared/events.js';
+import '../chrome/ports.js';
+import '../chrome/db.js';
+import { Msg } from '../core/events.js';
 import { getPage } from '../background/store.js';
-import { addClaim } from '../background/memory.js';
+import { addClaim } from '../core/memory.js';
 import { bearImg, showBear } from '../content/bear.js';
 
 const $ = (id) => document.getElementById(id);
