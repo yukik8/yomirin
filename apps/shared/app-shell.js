@@ -6,7 +6,8 @@
 //   ① onFront(book)       前の窓が替わった。book は本の窓 { window_id, site, title, key } か null(本でない。題は渡さない)
 //   ⑭ 鼓動の見回り        計測中で本の窓が前のときだけ、殻に「最後の操作からの秒」をたずねる(セッションの外では聞かない)
 //      onClosed(window_id) 本の窓が閉じた
-//      start(window_id)    メニューの「読む」・「計測しますか?」の「はい」
+//      start(window_id)    メニューの「読む」/ fromPrompt(window_id) 「計測しますか?」の「はい」
+//      fromPage(msg)       画面(ダッシュボード・オンボーディング)からの頼み / fromOverlay(msg, window_id) 本の上の絵から
 //
 // 殻に頼むもの(native):
 //   sql(statement, params, mode)          SQLite(sqlite-ports.js)
@@ -16,7 +17,8 @@
 
 import { installPorts } from '../../extension/src/core/ports.js';
 import * as core from '../../extension/src/core/session.js';
-import { EventType, EndReason, SessionState } from '../../extension/src/core/events.js';
+import { EventType, EndReason, SessionState, Msg } from '../../extension/src/core/events.js';
+import { createHandlers } from '../../extension/src/core/handlers.js';
 import { SESSION, readStartPrompt } from '../../extension/src/core/config.js';
 import { sqlitePorts } from './sqlite-ports.js';
 
@@ -25,6 +27,8 @@ export function createAppShell(native) {
   const books = new Map(); // 窓 id → 本(このアプリの起動の間だけ。題は端末の外へ出ない)
   const asked = new Set(); // 「計測しますか?」をたずねた本(起動ごとに1回。拡張の storage.session と同じ)
   let front = null; // 前にある本の窓 id(本でなければ null)
+  // 始めた本は、終えたあとに前へ戻しても「計測しますか?」とたずねない
+  const markAsked = (session) => void asked.add(session.page_url);
 
   installPorts({
     db,
@@ -42,6 +46,14 @@ export function createAppShell(native) {
       indicator: (on) => native.indicator(on),
     },
     env: { version: () => native.version(), userAgent: () => native.userAgent() },
+  });
+
+  // 頼みごとの中身は核(core/handlers.js)。ここは送り元を分けて渡すだけ
+  const { handle, sendTelemetryLater } = createHandlers({ store: Boolean(native.store) });
+  // 閉じたあと: 使われ方の要約を送る(同意があれば)。無操作で閉じたら、また前に来たときにたずねる(#32)
+  core.onSessionEnded((session, reason) => {
+    if (reason === EndReason.IDLE) asked.delete(session.page_url);
+    sendTelemetryLater();
   });
 
   /**
@@ -88,17 +100,22 @@ export function createAppShell(native) {
     onFront,
     tick,
     onClosed,
-    /** メニューの「読む」(前の本の窓で始める。前が本でなければ投げる)・「計測しますか?」の「はい」。 */
-    start: (windowId = front) => {
-      if (windowId == null) return Promise.reject(new Error('本を前に出してから始めてください'));
-      return core.startSession(windowId);
+    /** メニューの「読む」(前の本の窓で始める。前が本でなければ投げる)。 */
+    start: async (windowId = front) => {
+      if (windowId == null) throw new Error('本を前に出してから始めてください');
+      const session = await core.startSession(windowId);
+      markAsked(session);
+      return session;
     },
-    startIfIdle: (windowId) => core.startSessionIfIdle(windowId),
+    /** 「計測しますか?」の「はい」。最初の設定が済んでいて、ほかに計測していないときだけ始める。 */
+    fromPrompt: (windowId) => handle({ type: Msg.START_PROMPTED }, { from: windowId, prompted: true, onStarted: markAsked }),
+    /** 画面(ダッシュボード・オンボーディング)からの頼み。拡張のページからのメッセージにあたる。 */
+    fromPage: (msg) => handle(msg, { page: true, from: null, onStarted: markAsked }),
+    /** 本の上の絵(重ねる窓)からの頼み。全消去・θ の書き換え・開始は受けない。生成の依頼は計測中の窓からだけ。 */
+    fromOverlay: (msg, windowId) => handle(msg, { page: false, from: windowId }),
     end: () => core.endSession(EndReason.MANUAL),
     onWatchdog: () => core.onWatchdog(),
     recover: () => core.recoverSession(),
-    /** 重ねた絵からの報告(クイズの答え・演出を出した …)。from はその絵の窓 id。 */
-    report: (event, payload, from) => core.onReport(event, payload, from),
     getCurrent: () => core.getCurrent(),
     setTheta: (value) => core.setTheta(value),
     db,

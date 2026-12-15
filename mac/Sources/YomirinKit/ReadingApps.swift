@@ -10,7 +10,7 @@
 import CoreGraphics
 import Foundation
 
-/// 本のアプリ。site は核の session.site と記録に入る決まった語。
+/// 本のアプリ。site は核の session.site と記録に入る決まった語(Play ブックスは拡張と同じ play_books)。
 public struct ReadingApp: Sendable, Equatable {
   public let site: String
   public let bundleIDs: Set<String>
@@ -49,7 +49,7 @@ public enum ReadingApps {
       let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
       return booksLibraryTitles.contains(t) ? nil : t
     },
-    ReadingApp(site: "playbooks", bundleIDs: ["com.google.Chrome"]) { title in
+    ReadingApp(site: "play_books", bundleIDs: ["com.google.Chrome"]) { title in
       // 拡張の bookTitle と同じ: 「書名 - Google Play Books / ブックス」
       guard let r = title.range(of: #"\s*[-–—|]\s*Google\s*Play\s*(?:Books|ブックス)\s*$"#, options: [.regularExpression, .caseInsensitive])
       else { return nil }

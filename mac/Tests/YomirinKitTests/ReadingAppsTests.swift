@@ -11,6 +11,7 @@ struct ReadingAppsTests {
     #expect(ReadingApps.book(bundleID: "com.google.Chrome", windowTitle: "吾輩は猫である - Google Play ブックス", windowID: 1, bounds: r)?.title == "吾輩は猫である")
     #expect(ReadingApps.book(bundleID: "com.google.Chrome", windowTitle: "Moby Dick – Google Play Books", windowID: 1, bounds: r)?.title == "Moby Dick")
     #expect(ReadingApps.book(bundleID: "com.google.Chrome", windowTitle: "新しいタブ", windowID: 1, bounds: r) == nil)
+    #expect(ReadingApps.book(bundleID: "com.google.Chrome", windowTitle: "こころ - Google Play ブックス", windowID: 1, bounds: r)?.site == "play_books")
     #expect(ReadingApps.book(bundleID: "com.google.Chrome", windowTitle: " - Google Play ブックス", windowID: 1, bounds: r) == nil)
   }
 

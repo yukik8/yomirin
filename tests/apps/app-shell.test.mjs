@@ -5,7 +5,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createAppShell } from '../../apps/shared/app-shell.js';
-import { EventType, EndReason } from '../../extension/src/core/events.js';
+import { EventType, EndReason, Msg } from '../../extension/src/core/events.js';
+
+// 本番のサーバを呼ばない(呼んだら落とす)
+const fetched = [];
+globalThis.fetch = async (url) => {
+  fetched.push(String(url));
+  throw new Error('テストではサーバを呼ばない');
+};
 
 function fakeNative() {
   const db = new DatabaseSync(':memory:');
@@ -93,4 +100,43 @@ test('前が本でなければ「読む」は始めない。見張りで窓が�
   await app.onWatchdog();
   assert.equal(await app.getCurrent(), null);
   assert.equal((await app.db.getAllSessions())[0].reason, EndReason.CLOSE);
+});
+
+test('画面からの頼みと、本の上の絵からの頼みを分ける(絵からは全消去・θ・開始を受けない)', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.onFront(kokoro);
+  for (const type of [Msg.WIPE_ALL, Msg.SET_THETA, Msg.START_SESSION, Msg.SET_GOAL, Msg.GET_LIBRARY]) {
+    assert.deepEqual(await app.fromOverlay({ type }, 11), { ok: false, error: 'forbidden' }, type);
+  }
+  // 最初の設定の前は「計測しますか?」の「はい」でも始めない
+  assert.deepEqual(await app.fromPrompt(11), { ok: false, error: 'forbidden' });
+  const done = await app.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [2, 2, 1, 0], goal: 'level1', text: false, trivia: false, telemetry: false });
+  assert.equal(done.ok, true);
+  assert.equal(done.theta_applied, true);
+  assert.deepEqual(await app.fromPrompt(11), { ok: true });
+  assert.equal((await app.fromPrompt(12)).error, 'ほかの本で計測しています');
+
+  // 生成の依頼は計測中の窓からだけ。本文を送る同意が無ければサーバを呼ばない
+  const text = 'あ'.repeat(80);
+  assert.equal((await app.fromOverlay({ type: Msg.QUIZ_REQUEST, paragraph_text: text }, 12)).error, 'no-material');
+  assert.equal((await app.fromOverlay({ type: Msg.QUIZ_REQUEST, paragraph_text: text }, 11)).error, 'text-off');
+  assert.equal((await app.fromOverlay({ type: Msg.TRIVIA_REQUEST, paragraph_text: text }, 11)).error, 'unavailable');
+  // 報告は計測中の窓からだけ数える
+  await app.fromOverlay({ type: Msg.REPORT, event: EventType.PAGE_TURN, payload: {} }, 12);
+  await app.fromOverlay({ type: Msg.REPORT, event: EventType.PAGE_TURN, payload: {} }, 11);
+
+  assert.equal((await app.fromPage({ type: Msg.SET_GOAL, goal: 'level2' })).goal, 'level2');
+  await app.fromPage({ type: Msg.END_SESSION, reason: EndReason.MANUAL });
+  const lib = await app.fromPage({ type: Msg.GET_LIBRARY });
+  assert.equal(lib.ok, true);
+  assert.equal(lib.library.length, 1);
+  assert.equal(lib.library[0].title, 'こころ');
+  // 始めた本は、終えたあとに前へ戻してもたずねない
+  await app.onFront(null);
+  assert.equal(await app.onFront(kokoro), null);
+
+  assert.equal((await app.fromPage({ type: Msg.WIPE_ALL })).ok, true);
+  assert.deepEqual(await app.db.getAllSessions(), []);
+  assert.deepEqual(fetched, [], 'サーバを呼んだ');
 });
