@@ -46,13 +46,14 @@ import {
   getAllMarks,
   getAllMemoryItems,
   getAllRecalls,
-} from '../background/store.js';
+} from '../core/db.js';
+import { ports } from '../core/ports.js';
 import { buildDue, recordRecall, buildRetention } from '../core/memory.js';
 
 const $ = (id) => document.getElementById(id);
 
 function send(type, extra = {}) {
-  return chrome.runtime.sendMessage({ type, ...extra });
+  return ports.ui.send({ type, ...extra });
 }
 
 function shortDate(t) {
@@ -481,7 +482,7 @@ function drawLibrary(items) {
     if (item.quiz.total > 0) parts.push(`クイズ ${item.quiz.correct}/${item.quiz.total}`);
     meta.textContent = parts.filter(Boolean).join(' · ');
     li.append(title, meta);
-    li.addEventListener('click', () => chrome.tabs.create({ url: item.url }));
+    li.addEventListener('click', () => ports.ui.openUrl(item.url));
     list.append(li);
   }
 }
@@ -650,7 +651,7 @@ $('export').addEventListener('click', async () => {
     ]);
   const data = {
     format: 'reading-scaffold-export',
-    version: chrome.runtime.getManifest?.().version ?? null,
+    version: ports.env?.version?.() ?? null,
     exported_at: new Date().toISOString(),
     state,
     sessions,
@@ -722,11 +723,11 @@ $('tm-forget').addEventListener('click', async () => {
 // この版より前から使っていて、まだ選んでいない人に一度だけ知らせる(選ぶまで送らない・催促しない)
 const NOTICE_KEY = 'telemetry_notice_seen';
 async function maybeShowTelemetryNotice() {
-  const seen = (await chrome.storage.local.get(NOTICE_KEY))[NOTICE_KEY] === true;
+  const seen = (await ports.kv.get(NOTICE_KEY))[NOTICE_KEY] === true;
   const state = await getState();
   if (seen || !state.onboarded_at || (await readTelemetryChoice()) !== null) return;
   $('tm-notice').hidden = false;
-  await chrome.storage.local.set({ [NOTICE_KEY]: true });
+  await ports.kv.set({ [NOTICE_KEY]: true });
 }
 for (const [id, on] of [
   ['tm-notice-on', true],
@@ -773,7 +774,7 @@ $('seed-demo').addEventListener('click', async () => {
 // 診断のやり直し(Recalibrate)。オンボーディングを再実行するが、SW側の
 // COMPLETE_ONBOARDING はセッション実績があれば θ を上書きしない(目標と回答だけ更新)。
 $('recalibrate').addEventListener('click', () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding/onboarding.html') });
+  ports.ui.openPage('onboarding');
 });
 
 /** S の並走レポート(dev)。二値successと並べて閾値を決めるための数字。 */
@@ -890,7 +891,7 @@ function drawWeekLine(week) {
 $('shelf-empty').insertAdjacentHTML('afterbegin', bearImg('box', 'empty-bear'));
 
 async function render() {
-  $('ver').textContent = `v${chrome.runtime.getManifest?.().version ?? '?'}`;
+  $('ver').textContent = `v${ports.env?.version?.() ?? '?'}`;
 
   const shelf = await buildBookshelf();
   $('shelf-empty').hidden = shelf.length > 0;

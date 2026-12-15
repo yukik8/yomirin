@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: node --test "tests/extension/*.test.mjs"
+      - run: node --test "tests/extension/*.test.mjs" "tests/apps/*.test.mjs"
 
   server:
     runs-on: ubuntu-latest
@@ -62,3 +62,18 @@ jobs:
         with:
           node-version: 24
       - run: node tools/ci/version.mjs pr "$BASE"
+
+  # Mac アプリの Swift(#74)。SQL の口・前の窓の見分け・操作の秒・核を JSContext で動かす。画面の許可が要るものは回さない
+  mac:
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7 # 核を JSContext 用にまとめる(tools/apps/bundle.mjs)のテストで使う
+        with:
+          node-version: 24
+      - run: swift --version
+      - run: swift build
+      - run: swift test
