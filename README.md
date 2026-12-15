@@ -37,6 +37,9 @@ extension/            Chrome 拡張(MV3・ビルド不要の ES モジュール)
   src/onboarding/     初回の診断・目標・外へ送るかどうかの同意
   src/dashboard/      本棚・帯・推移・データ管理
   src/shared/         画面の土台の見た目(paper.css)
+apps/shared/           アプリ(Mac・Android)の殻が共有する JS: 殻とつなぐ所(app-shell.js)・SQLite の記録の表(sqlite-ports.js)・WebView と JSContext の差し込み口(shell/)・本の上の絵(overlay/)・拡張の記録の取り込み(import.js)
+mac/                  Mac アプリ(Swift・App Sandbox・メニューバー)。組むのは mac/scripts/build-app.sh(#74)
+tools/apps/           核を JSContext 用に1つのスクリプトにまとめる(bundle.mjs)
 server/               よみりんのサーバ(FastAPI・Vercel)。うんちくの単語の候補・クイズと問いの本文(本人がオンのときだけ)・使われ方の要約(Postgres)を受ける
 docs/                 設計ドキュメント(古い版は docs/archive/)
 ```

@@ -59,6 +59,19 @@
 - **ビルド工程なし。** ES モジュールをそのまま読む。ストア版かどうかは manifest の `update_url` の有無で見分ける(`IS_STORE_BUILD`・`src/shell/build.js`)
 - **核(`src/core/`・v0.32.4・#73):** 端末に依らない計算(セッションの状態機械・θ・S・制御器・階段法・記録の形・要約・記憶・本棚・サーバとの通信・設定の値)。chrome・IndexedDB・ページの DOM に触らず、端末で替わるもの(記録の表 `db`・小さな値の置き場 `kv`・本の窓の操作 `host`・拡大 `zoom`・殻の素性 `env`)は口(`core/ports.js`)を通す。Web の標準の機能(fetch・setTimeout・URL・crypto)は核からそのまま使う。拡張の殻は `src/shell/`(`kv`・`env`・`db` の差し込みと `IS_STORE_BUILD`。アプリは同じ道に自分の版のファイルを置いて差し替える)と `background/session.js`(タブの見分け・loader の差し込み・見張りの alarm とバッジ・タブの出来事を離脱・戻り・めくり・終わりに直す。核と同じ1本の列に並べる)。画面と本の上の絵からの頼みごと(θ・目標・最初の設定・クイズ・問い・うんちく・全消去 …)の中身は `core/handlers.js`(v0.32.5)で、Service Worker は送り元を見分けて(拡張のページか・どのタブか・「計測しますか?」の確かな送り元か)渡すだけ。ダッシュボードとオンボーディングも口(`db`・`kv`・`env`・画面からの頼み `ui`)だけを使う。Mac と Android のアプリ(#67・#69)は `core/` を写して同梱し、口に自分の中身を差し込む。核が chrome なしで動くことと、核の外を読み込まないことは `tests/extension/core.test.mjs` が見る
 
+### Mac アプリ(`mac/`・#74)
+
+本体は Mac アプリ(#67)。App Store に出すので、最初から App Sandbox の中で動く(権限は外への通信と、本人が選んだファイルだけ・`mac/Resources/Yomirin.entitlements`)。メニューバーに常駐する(Dock に出さない)。Swift Package と、.app を組む手順(`mac/scripts/build-app.sh`)。
+
+- **核は JavaScriptCore(JSContext)で動かす。** 組むときに `tools/apps/bundle.mjs` が `apps/shared/shell/host.js` から読み込みをたどって1つのスクリプトにまとめ、素の JSContext に無いもの(setTimeout・crypto・TextEncoder・AbortController)は前置き(`apps/shared/shell/jsc-prelude.js`)で足す。Swift と JS のやりとりは JSON の文字列だけ。見えない WKWebView と測り比べて決めた(起動 5 ms 対 150〜250 ms・メモリ 45 MB 対 157 MB・隠しても時計が遅れない。#74)
+- **殻(Swift)がするのは、出来事を核へ渡すことと、頼まれたことを返すことだけ。** 決めるのは核。殻とつなぐ所は `apps/shared/app-shell.js`(拡張の `background/session.js` と Service Worker にあたる。Android も同じものを使う): 前の窓の知らせを離脱・戻り・終わりと「計測しますか?」に直し、鼓動の見回り(20 秒ごと)は、計測中で本の窓が前にあるときだけ殻に「最後の操作からの秒」をたずねる(Play ブックスと同じ 90 秒の定義)
+- **口の中身:** 記録の表 `db` と設定 `kv` は SQLite(`apps/shared/sqlite-ports.js`。表・鍵・索引の並びは IndexedDB と同じ。本の鍵の列は `page_id` のまま、値は SHA-256(アプリ:正規化した書名))。サーバへの通信は殻の URLSession から(`apps/shared/shell/fetch.js` → `ServerFetch.swift`。送り先はよみりんのサーバだけ。WebView から直に送るとサーバの CORS で断られる)。拡大 `zoom` は無し
+- **前の窓を見る:** 前のアプリが替わった通知と 1 秒ごとの CGWindowList。本のアプリ(Kindle・Apple Books・Chrome で題が「- Google Play ブックス」・プレビューの PDF)の窓だけ、題から書名を切り出す(`ReadingApps.swift`)。ほかのアプリの題は読まない。題を読むには画面収録の許可が要る。ほかのアプリの中身をアクセシビリティで読まない
+- **画面:** ダッシュボードと「はじめに」は、拡張の画面のファイルをそのまま WKWebView で `yomirin://app/` から開く(コードはダウンロードしない)。拡張の `src/shell/` を、組むときにアプリの版(`apps/shared/shell/`)を読む1行に差し替える。頼みごとの中身は核の `core/handlers.js` で、殻は送り元(画面か・本の上の絵か)を分けて渡すだけ
+- **本の上の絵:** 本の窓と同じ位置の、透明でクリックを下へ通す板(`OverlayPanel.swift`)に、拡張の演出の部品(`content/overlay.js`)をそのまま載せる。いまは終わりの「N 分読んだ」だけ。めくりと本文は段3(#75)
+- **拡張の記録の取り込み:** ダッシュボードの書き出し(JSON)を、アプリに読書の記録がまだ無いときだけ、鍵のまま入れる(`apps/shared/import.js`)。同意などの設定は入っていない(アプリの「はじめに」で選び直す)
+- **不変条件との関係:** 1 読書アプリには何もしない(描くのは重ねた板だけ)。2 セッションの外で見るのは前の窓が本か・書名だけで、操作の秒はたずねない(`tests/apps/app-shell.test.mjs`)。始まりは本人の操作だけ(「計測しますか?」の「はい」か、メニューの「読む」)。3・7・8 は核が同じなので変わらない。殻はよみりんのサーバ以外へ送らない
+
 ### 論理パイプライン
 
 ```mermaid
