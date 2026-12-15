@@ -6,7 +6,8 @@ import '../shell/ports.js';
 import '../shell/db.js';
 import { Msg } from '../core/events.js';
 import { GOALS, DIAGNOSIS, readTextChoice, readTelemetryChoice } from '../core/config.js';
-import { getState } from '../background/store.js';
+import { getState } from '../core/db.js';
+import { ports } from '../core/ports.js';
 import { showBear } from '../content/bear.js';
 
 const $ = (id) => document.getElementById(id);
@@ -142,7 +143,7 @@ $('finish').addEventListener('click', async () => {
   $('finish-error').hidden = true;
   let res = null;
   try {
-    res = await chrome.runtime.sendMessage({
+    res = await ports.ui.send({
       type: Msg.COMPLETE_ONBOARDING,
       answers,
       goal: selectedGoal,
