@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { quizOdds } from '../../extension/src/content/draw.js';
-import { EventType, DRAW_WHY, drawDetail } from '../../extension/src/shared/events.js';
-import { PAGE_EVENTS, RETENTION, THETA_MAX } from '../../extension/src/shared/config.js';
+import { EventType, DRAW_WHY, drawDetail } from '../../extension/src/core/events.js';
+import { PAGE_EVENTS, RETENTION, THETA_MAX } from '../../extension/src/core/config.js';
 
 const q = PAGE_EVENTS.quiz;
 const base = {

@@ -21,7 +21,7 @@ before(async () => {
   ({ readerBookId, offeredBook, markAsked, forgetAsked, isPromptSender } = await import(
     '../../extension/src/background/prompt.js'
   ));
-  ({ readStartPrompt, writeStartPrompt } = await import('../../extension/src/shared/config.js'));
+  ({ readStartPrompt, writeStartPrompt } = await import('../../extension/src/core/config.js'));
   delete globalThis.chrome;
 });
 

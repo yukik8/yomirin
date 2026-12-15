@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planTurn, particleAt, frameAt, drawTurn, widenCut, mixPalette, MOODS, MOTIFS, PLAIN, BODY_MS, PARTICLE_MS, END_MS } from '../../extension/src/content/turnfx.js';
-import { effectDetail } from '../../extension/src/shared/events.js';
-import { turnFxMode } from '../../extension/src/shared/config.js';
+import { effectDetail } from '../../extension/src/core/events.js';
+import { turnFxMode } from '../../extension/src/core/config.js';
 
 test('どの雰囲気・粒でも本文上は360ms未満、粒は720ms未満、1800msで何も残らない', () => {
   for (const mood of Object.keys(MOODS)) for (const motif of Object.keys(MOTIFS)) {

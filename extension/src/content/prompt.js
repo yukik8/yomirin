@@ -83,7 +83,7 @@
     yes.disabled = no.disabled = true;
     let res = null;
     try {
-      // Msg.START_PROMPTED(shared/events.js)
+      // Msg.START_PROMPTED(core/events.js)
       res = await chrome.runtime.sendMessage({ type: 'start_prompted' });
     } catch {
       /* 拡張が更新・再読み込みされた */

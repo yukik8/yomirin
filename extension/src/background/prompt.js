@@ -6,7 +6,7 @@
 // Play ブックスのタブだけ)の最上位のフレームに、カード(content/prompt.js)を入れる。
 // 書くのは「このタブでこの本をたずねた」の印(storage.session)だけ。events にも IndexedDB にも書かない。
 
-import { readStartPrompt } from '../shared/config.js';
+import { readStartPrompt } from '../core/config.js';
 import { getState } from './store.js';
 import { getCurrent } from './session.js';
 

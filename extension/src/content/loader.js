@@ -69,7 +69,7 @@
   }
   chrome.runtime.onMessage.addListener(onMessage);
   addEventListener('pagehide', giveUp, { once: true });
-  Promise.all([load('src/content/book-text.js'), load('src/shared/config.js')]).then(
+  Promise.all([load('src/content/book-text.js'), load('src/core/config.js')]).then(
     ([{ enoughBookText }, { SESSION }]) => {
       if (gaveUp) return;
       enough = () => enoughBookText(SESSION);

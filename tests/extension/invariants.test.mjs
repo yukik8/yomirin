@@ -80,9 +80,9 @@ describe('不変条件 §11-1・§11-2: 1ページの長さ(#33)は、ブラウ�
 
 describe('不変条件 §11-7・§11-8: 端末の外へ出る経路は、よみりんのサーバへの1本だけ(うんちく・クイズと問い・使われ方の要約)', () => {
   const NETWORK = /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\b|\bWebSocket\b|\bEventSource\b|\bconnectNative\b|\bsendNativeMessage\b/;
-  const SERVER_JS = join('src', 'background', 'server.js');
+  const SERVER_JS = join('src', 'core', 'server.js');
 
-  test('通信の API を使うのは background/server.js だけ', () => {
+  test('通信の API を使うのは core/server.js だけ', () => {
     assert.deepEqual(hits(ofType('.js').filter((s) => s.path !== SERVER_JS), NETWORK), []);
   });
 
@@ -113,15 +113,15 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
   test('ストア版も開発版も本番の https を呼ぶ(§11-10。開発版の要約の行は build=dev)', async (t) => {
     t.after(() => delete globalThis.chrome);
     delete globalThis.chrome;
-    const dev = await import('../../extension/src/shared/config.js?dev');
-    assert.equal(dev.IS_STORE_BUILD, false);
+    const dev = await import('../../extension/src/core/config.js?dev');
+    assert.equal((await import('../../extension/src/shell/build.js?dev')).IS_STORE_BUILD, false);
     assert.equal(dev.SERVER.base, 'https://reading-scaffold.vercel.app', 'うんちく・クイズ・問いは開発版も本番へ(v0.30)');
     assert.equal(dev.SERVER.telemetryBase, 'https://reading-scaffold.vercel.app', '使われ方の要約は開発版も本番へ(build=dev で分かる)');
 
     // ストアから入れた拡張の manifest には update_url が付く
     globalThis.chrome = { runtime: { getManifest: () => ({ ...manifest, update_url: 'https://clients2.google.com/service/update2/crx' }) } };
-    const store = await import('../../extension/src/shared/config.js?store');
-    assert.equal(store.IS_STORE_BUILD, true);
+    const store = await import('../../extension/src/core/config.js?store');
+    assert.equal((await import('../../extension/src/shell/build.js?store')).IS_STORE_BUILD, true);
     assert.equal(store.SERVER.base, 'https://reading-scaffold.vercel.app');
     assert.equal(store.SERVER.telemetryBase, 'https://reading-scaffold.vercel.app');
   });
@@ -138,8 +138,8 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
       globalThis.fetch = realFetch;
       delete globalThis.chrome;
     });
-    const { SERVER } = await import('../../extension/src/shared/config.js');
-    const { serverTrivia } = await import('../../extension/src/background/server.js');
+    const { SERVER } = await import('../../extension/src/core/config.js');
+    const { serverTrivia } = await import('../../extension/src/core/server.js');
 
     const long = 'あ'.repeat(SERVER.maxTermChars + 1);
     const terms = ['活動写真館', long, ...Array.from({ length: 12 }, (_, i) => `語${i}`)];
@@ -170,7 +170,7 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
       globalThis.fetch = realFetch;
       delete globalThis.chrome;
     });
-    const { serverTrivia } = await import('../../extension/src/background/server.js');
+    const { serverTrivia } = await import('../../extension/src/core/server.js');
     assert.equal(await serverTrivia([]), null);
     assert.equal(called, 0);
     assert.equal(await serverTrivia(['活動写真館']), null);
@@ -183,8 +183,8 @@ describe('本文をサーバへ送るのは、本人が「本文を AI のサー
   const ASK = { question: '係りは?', selection: '活動写真館', context: [{ i: 2, text: PARA }], judge: false };
 
   async function load() {
-    const server = await import('../../extension/src/background/server.js');
-    const config = await import('../../extension/src/shared/config.js');
+    const server = await import('../../extension/src/core/server.js');
+    const config = await import('../../extension/src/core/config.js');
     return { ...server, ...config };
   }
 
@@ -294,8 +294,8 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
 
   /** 文字列の値は、決まった語・版の番号・UUID・日付だけ(本文や書名が入る形の項目が無い) */
   async function assertNoFreeText(row) {
-    const { CONTROLLER_REASONS, END_REASONS } = await import('../../extension/src/background/telemetry.js');
-    const { GOALS } = await import('../../extension/src/shared/config.js');
+    const { CONTROLLER_REASONS, END_REASONS } = await import('../../extension/src/core/telemetry.js');
+    const { GOALS } = await import('../../extension/src/core/config.js');
     const allowed = {
       kind: (v) => ['session', 'hello'].includes(v),
       ext: (v) => /^\d{1,4}(\.\d{1,4}){0,3}$/.test(v),
@@ -317,7 +317,7 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
   }
 
   test('セッションの行は表(見本)の項目だけで、値は数・真偽・決まった語だけ', async () => {
-    const { sessionRow, SESSION_FIELDS } = await import('../../extension/src/background/telemetry.js');
+    const { sessionRow, SESSION_FIELDS } = await import('../../extension/src/core/telemetry.js');
     const row = sessionRow(record, extra);
     assert.deepEqual(Object.keys(row), SESSION_FIELDS);
     assert.deepEqual([...SESSION_FIELDS].sort(), Object.keys(fixture.session).sort(), 'tests/fixtures/telemetry.json(サーバのテストも読む)と同じ項目');
@@ -329,7 +329,7 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
   });
 
   test('環境の行(hello)も表の項目だけ。UA の全文ではなく Chrome のメジャー版だけ', async () => {
-    const { helloRow, HELLO_FIELDS } = await import('../../extension/src/background/telemetry.js');
+    const { helloRow, HELLO_FIELDS } = await import('../../extension/src/core/telemetry.js');
     const row = helloRow({ ...RECORD, ext: '0.27', store: false, userAgent: RECORD.user_agent, theta0: 6, goal: 'level1', trivia: false });
     assert.deepEqual(Object.keys(row), HELLO_FIELDS);
     assert.deepEqual([...HELLO_FIELDS].sort(), Object.keys(fixture.hello).sort());
@@ -338,7 +338,7 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
   });
 
   test('決まった語に無いもの・範囲の外の値は、決まった語か範囲の中に丸める', async () => {
-    const { sessionRow, helloRow } = await import('../../extension/src/background/telemetry.js');
+    const { sessionRow, helloRow } = await import('../../extension/src/core/telemetry.js');
     const row = sessionRow(
       { ...record, reason: '本文の段落', theta: 99, read_ms: 9e12, completion_pct: -3, stability: 'とても', pace_wpm: NaN },
       { ...extra, controller_reason: '本文の段落', quiz_answered: '3', userAgent: 'Firefox/130' },
@@ -364,8 +364,8 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
   });
 
   test('同意がオフ(まだ選んでいないときも)なら、積まない・送らない', async (t) => {
-    const { sessionRow } = await import('../../extension/src/background/telemetry.js');
-    const { queueTelemetry, flushTelemetry } = await import('../../extension/src/background/server.js');
+    const { sessionRow } = await import('../../extension/src/core/telemetry.js');
+    const { queueTelemetry, flushTelemetry } = await import('../../extension/src/core/server.js');
     const net = fakeFetch();
     for (const consent of [undefined, false]) {
       const chrome = fakeChrome(consent === undefined ? {} : { telemetry_consent: consent });
@@ -378,9 +378,9 @@ describe('使われ方の要約で送るもの(§11-7・§11-8・#28)', () => {
   });
 
   test('送るのは SERVER.telemetryBase/telemetry への POST だけ。ヘッダは content-type と X-RS-Telemetry(うんちくの ID とは別)・本文は rows だけ', async (t) => {
-    const { SERVER } = await import('../../extension/src/shared/config.js');
-    const { sessionRow } = await import('../../extension/src/background/telemetry.js');
-    const { queueTelemetry, flushTelemetry } = await import('../../extension/src/background/server.js');
+    const { SERVER } = await import('../../extension/src/core/config.js');
+    const { sessionRow } = await import('../../extension/src/core/telemetry.js');
+    const { queueTelemetry, flushTelemetry } = await import('../../extension/src/core/server.js');
     const install_id = '11111111-2222-4333-8444-555555555555';
     const chrome = fakeChrome({ telemetry_consent: true, install_id });
     const net = fakeFetch();

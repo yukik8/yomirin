@@ -10,7 +10,7 @@
 // 本物の人間がこの形で動く保証はない。ここでの比較は「このモデルの読者に対して
 // 制御器がどう振る舞うか」であって、本物のデータでの検証(replay --export)の代わりではない。
 
-import { THETA_MAX } from '../../../extension/src/shared/config.js';
+import { THETA_MAX } from '../../../extension/src/core/config.js';
 
 const DAY = 86_400_000;
 

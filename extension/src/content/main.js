@@ -13,7 +13,10 @@
 const v = new URL(import.meta.url).search;
 const mod = (path) => import(chrome.runtime.getURL(path) + v);
 
-const { Msg, EventType, SessionState } = await mod('src/shared/events.js');
+// 核の設定の読み書き(kv の口)に chrome.storage を差し込む(#73)
+await mod('src/shell/ports.js');
+const { IS_STORE_BUILD } = await mod('src/shell/build.js');
+const { Msg, EventType, SessionState } = await mod('src/core/events.js');
 const {
   SESSION,
   AMBIENT,
@@ -28,12 +31,11 @@ const {
   PAGE_CURL,
   DIFFICULTY,
   PACE,
-  IS_STORE_BUILD,
   readDemoFlag,
   readTurnFxMode,
   turnFxMode,
   TURN_FX_MODE_KEY,
-} = await mod('src/shared/config.js');
+} = await mod('src/core/config.js');
 const { difficultyOf, weightedSample } = await mod('src/content/difficulty.js');
 const { quizOdds } = await mod('src/content/draw.js');
 const { createPageSampler } = await mod('src/content/page-sample.js');
