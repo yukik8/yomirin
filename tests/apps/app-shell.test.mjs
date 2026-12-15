@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createAppShell } from '../../apps/shared/app-shell.js';
 import { EventType, EndReason, Msg } from '../../extension/src/core/events.js';
+import { isBookPage, buildBookshelf, buildLibrary } from '../../extension/src/core/library.js';
 
 // 本番のサーバを呼ばない(呼んだら落とす)
 const fetched = [];
@@ -139,4 +140,20 @@ test('画面からの頼みと、本の上の絵からの頼みを分ける(絵�
   assert.equal((await app.fromPage({ type: Msg.WIPE_ALL })).ok, true);
   assert.deepEqual(await app.db.getAllSessions(), []);
   assert.deepEqual(fetched, [], 'サーバを呼んだ');
+});
+
+test('アプリの本は本棚に入り、Web の記事には入らない', async () => {
+  const app = createAppShell(fakeNative());
+  await app.onFront(kokoro);
+  await app.start();
+  await app.tick();
+  await app.end();
+  const [page] = await app.db.getAllPages();
+  assert.equal(page.url, 'books:こころ');
+  assert.equal(isBookPage(page), true);
+  assert.equal(isBookPage({ url: 'https://example.com/article' }), false);
+  assert.equal(isBookPage({ url: 'https://play.google.com/books/reader?id=abc' }), true);
+  const shelf = await buildBookshelf();
+  assert.deepEqual(shelf.map((b) => b.title), ['こころ']);
+  assert.equal((await buildLibrary(200)).filter((p) => !isBookPage(p)).length, 0);
 });

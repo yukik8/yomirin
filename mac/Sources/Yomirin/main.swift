@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       m.onIndicator = { [weak self] on in self?.setIcon(measuring: on) }
       try m.start()
       model = m
+      #if DEBUG
+      // 開発版だけ: 起動してすぐダッシュボードを開く(画面の確かめ用)
+      if CommandLine.arguments.contains("--dashboard") { m.open(.dashboard) }
+      #endif
     } catch {
       NSLog("yomirin: 起動できない: %@", String(describing: error))
     }
