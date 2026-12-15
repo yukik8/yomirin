@@ -5,10 +5,10 @@
 // セッションが無いときにするのは、Play ブックスの本を開いたタブに「計測しますか?」を出すこと
 // (prompt.js の offerStart・#32)だけ。そこでも計測はしない。
 
-import '../chrome/ports.js';
-import '../chrome/db.js';
+import '../shell/ports.js';
+import '../shell/db.js';
 import { Msg, EventType, SessionState, EndReason } from '../core/events.js';
-import { IS_STORE_BUILD } from '../chrome/build.js';
+import { IS_STORE_BUILD } from '../shell/build.js';
 import { sha256Hex } from '../core/hash.js';
 import {
   GOALS,

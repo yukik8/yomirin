@@ -2,10 +2,10 @@
 // 拡張ページはSWと同じIndexedDBを見られるので、集計は直接読む。
 // θ変更と全消去だけはSW経由(進行中セッションへの反映・後片付けがSWの仕事なので)。
 
-import '../chrome/ports.js';
-import '../chrome/db.js';
+import '../shell/ports.js';
+import '../shell/db.js';
 import { Msg } from '../core/events.js';
-import { IS_STORE_BUILD } from '../chrome/build.js';
+import { IS_STORE_BUILD } from '../shell/build.js';
 import {
   THETA_MAX,
   GOALS,

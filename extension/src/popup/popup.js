@@ -1,5 +1,5 @@
-import '../chrome/ports.js';
-import '../chrome/db.js';
+import '../shell/ports.js';
+import '../shell/db.js';
 import { Msg } from '../core/events.js';
 import { getPage } from '../background/store.js';
 import { addClaim } from '../core/memory.js';

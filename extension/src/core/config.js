@@ -72,7 +72,7 @@ export const DEMO = {
 
 const DEMO_KEY = 'demo_enabled';
 
-// ストア版かどうか(IS_STORE_BUILD)は殻の素性なので、拡張の src/chrome/build.js に置く(#73)。
+// ストア版かどうか(IS_STORE_BUILD)は殻の素性なので、拡張の src/shell/build.js に置く(#73)。
 
 // よみりんのサーバ。うんちくで受け取るのは端末で選んだ「単語の候補」だけ。本の本文を受け取るのは
 // クイズと問いへの答え(/quiz・/ask)だけで、本人が「本文を AI のサーバに送る」をオンにしたときに限る(下の readTextConsent)。

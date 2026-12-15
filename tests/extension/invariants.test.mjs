@@ -114,14 +114,14 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
     t.after(() => delete globalThis.chrome);
     delete globalThis.chrome;
     const dev = await import('../../extension/src/core/config.js?dev');
-    assert.equal((await import('../../extension/src/chrome/build.js?dev')).IS_STORE_BUILD, false);
+    assert.equal((await import('../../extension/src/shell/build.js?dev')).IS_STORE_BUILD, false);
     assert.equal(dev.SERVER.base, 'https://reading-scaffold.vercel.app', 'うんちく・クイズ・問いは開発版も本番へ(v0.30)');
     assert.equal(dev.SERVER.telemetryBase, 'https://reading-scaffold.vercel.app', '使われ方の要約は開発版も本番へ(build=dev で分かる)');
 
     // ストアから入れた拡張の manifest には update_url が付く
     globalThis.chrome = { runtime: { getManifest: () => ({ ...manifest, update_url: 'https://clients2.google.com/service/update2/crx' }) } };
     const store = await import('../../extension/src/core/config.js?store');
-    assert.equal((await import('../../extension/src/chrome/build.js?store')).IS_STORE_BUILD, true);
+    assert.equal((await import('../../extension/src/shell/build.js?store')).IS_STORE_BUILD, true);
     assert.equal(store.SERVER.base, 'https://reading-scaffold.vercel.app');
     assert.equal(store.SERVER.telemetryBase, 'https://reading-scaffold.vercel.app');
   });

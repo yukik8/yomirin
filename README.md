@@ -31,7 +31,7 @@ extension/            Chrome 拡張(MV3・ビルド不要の ES モジュール)
   manifest.json       権限は scripting / storage / alarms と Play ブックスの2ホストだけ
   src/core/           核(#73): セッション状態機械・制御器・生成の検め(ai.js)・サーバとの通信(server.js・telemetry.js)・設定(config.js)とイベント型。chrome に触らず口(ports.js)を通す。Mac・Android のアプリも同じものを同梱する
   src/background/     Service Worker: タブの出来事と差し込み(session.js)・IndexedDB(store.js)・倍率(zoom.js)・「計測しますか?」(prompt.js)
-  src/chrome/         拡張の殻: 核の口に chrome.storage と IndexedDB を差し込む・ストア版か(build.js)
+  src/shell/         端末の殻の差し込み口: 拡張では核の口に chrome.storage と IndexedDB を差し込む・ストア版か(build.js)。アプリは同じ道に自分の版を置く
   src/content/        セッション中だけ注入される content script(計測・余白の演出・くま・突然クイズ・読了フィナーレ)
   src/popup/          「読む」ボタンと今週の様子
   src/onboarding/     初回の診断・目標・外へ送るかどうかの同意
@@ -46,7 +46,7 @@ docs/                 設計ドキュメント(古い版は docs/archive/)
 ビルド工程は意図的に置いていない。`chrome://extensions` → デベロッパーモード → 「パッケージ化されていない拡張機能を読み込む」で `extension/` を選べばそのまま動く。
 
 - 開発中の拡張も、本番のサーバを呼ぶ(うんちく・クイズ・問い・使われ方の要約。要約の行は `build = 'dev'` で分かる)。手元のサーバで試すときは `extension/src/core/config.js` の `SERVER.base` を `http://127.0.0.1:8787` にする(起動は [server/README.md](server/README.md))。
-- ストア版(manifest に `update_url` が付く)は本番のサーバを呼び、開発用の機能(θの手動上書き・デモ・デモデータ投入・開始通知のθ表示)を出さない。切り替えは `extension/src/chrome/build.js` の `IS_STORE_BUILD`。
+- ストア版(manifest に `update_url` が付く)は本番のサーバを呼び、開発用の機能(θの手動上書き・デモ・デモデータ投入・開始通知のθ表示)を出さない。切り替えは `extension/src/shell/build.js` の `IS_STORE_BUILD`。
 - クイズと問いは、「本文を AI のサーバに送る」がオンのときに出る(最初の設定・ダッシュボードの「データ」)。v0.30 で端末内の Gemini Nano はやめた(空きディスク 22GB 以上などが要り、使える人と使えない人に分かれた)。
 
 ## ストアに出す

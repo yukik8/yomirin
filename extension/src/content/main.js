@@ -14,8 +14,8 @@ const v = new URL(import.meta.url).search;
 const mod = (path) => import(chrome.runtime.getURL(path) + v);
 
 // 核の設定の読み書き(kv の口)に chrome.storage を差し込む(#73)
-await mod('src/chrome/ports.js');
-const { IS_STORE_BUILD } = await mod('src/chrome/build.js');
+await mod('src/shell/ports.js');
+const { IS_STORE_BUILD } = await mod('src/shell/build.js');
 const { Msg, EventType, SessionState } = await mod('src/core/events.js');
 const {
   SESSION,

@@ -1,5 +1,5 @@
 // 核が外に触る口(#73)。核(このフォルダ)は chrome・IndexedDB・ページの DOM に触らず、端末で替わるものは
-// ここに差し込まれた口だけを通して使う。差し込むのは端末ごとの殻 — 拡張は src/chrome/ports.js と
+// ここに差し込まれた口だけを通して使う。差し込むのは端末ごとの殻 — 拡張は src/shell/ports.js と
 // background/session.js、Mac・Android のアプリはブリッジ。口はすべて async(ブリッジの向こうでも同じ形で動く)。
 //
 // 口に入れないもの: Web の標準の機能(fetch・setTimeout・URL・crypto・TextEncoder・structuredClone)は核から

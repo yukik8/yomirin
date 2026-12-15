@@ -5,8 +5,8 @@
 // タブの出来事も核と同じ1本の列(serial)に並べる(currentSession を古い写しで上書きし合わないように)。
 // Service Worker の入口(service-worker.js)は、いままでどおりこのファイルから読む。
 
-import '../chrome/ports.js';
-import '../chrome/db.js';
+import '../shell/ports.js';
+import '../shell/db.js';
 import { EndReason, SessionState } from '../core/events.js';
 import { SESSION } from '../core/config.js';
 import { installPorts } from '../core/ports.js';

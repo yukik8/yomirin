@@ -21,7 +21,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["src/content/*.js", "src/core/*.js", "src/chrome/ports.js", "src/chrome/build.js", "assets/bear/*", "assets/story/*"],
+      "resources": ["src/content/*.js", "src/core/*.js", "src/shell/ports.js", "src/shell/build.js", "assets/bear/*", "assets/story/*"],
       "matches": ["https://play.google.com/*", "https://books.googleusercontent.com/*"]
     }
   ]

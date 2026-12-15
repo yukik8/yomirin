@@ -56,8 +56,8 @@
 紫の太線 ①〜⑤ が中核の流れ(読む → 開始 → 注入 → 計測 → 終了時に θ を更新)。橙の線が端末の外へ出る唯一の経路(よみりんのサーバ)で、通るのは3つだけ(§9): 本人が「本文を AI のサーバに送る」をオンにしたときの、クイズと問いのための本文の一部(読み終えたページ・書いた問い)と、端末で選んだ単語の候補(最大8語)と、オフにしていなければ、閉じたセッションの要約(数・真偽・決まった語だけ。本・本文は含まない)。黄色の箱は動くが残りがあるもの。図はまだ端末内の Gemini Nano を描いている(v0.30 でやめた。§9)。図の元は [overview.svg](overview.svg)(素の SVG。直したら PNG を書き出し直す)。考え方だけを字を大きく描いたプレゼン用の一枚は [concept.png](concept.png)(元は [concept.svg](concept.svg)・16:9)。C4 の図(文脈・コンテナ・コンポーネント・配置)は [c4/](c4/)(PNG と、元の SVG)。
 
 - **Play ブックスのフレーム:** 最上位は `play.google.com/books/reader`、本文とページ表示は `books.googleusercontent.com` のフレームの中。ローダーは全フレームに入り、本体(main.js)は本文のあるフレームでだけ動く
-- **ビルド工程なし。** ES モジュールをそのまま読む。ストア版かどうかは manifest の `update_url` の有無で見分ける(`IS_STORE_BUILD`・`src/chrome/build.js`)
-- **核(`src/core/`・v0.32.4・#73):** 端末に依らない計算(セッションの状態機械・θ・S・制御器・階段法・記録の形・要約・記憶・本棚・サーバとの通信・設定の値)。chrome・IndexedDB・ページの DOM に触らず、端末で替わるもの(記録の表 `db`・小さな値の置き場 `kv`・本の窓の操作 `host`・拡大 `zoom`・殻の素性 `env`)は口(`core/ports.js`)を通す。Web の標準の機能(fetch・setTimeout・URL・crypto)は核からそのまま使う。拡張の殻は `src/chrome/`(`kv`・`env`・`db` の差し込みと `IS_STORE_BUILD`)と `background/session.js`(タブの見分け・loader の差し込み・見張りの alarm とバッジ・タブの出来事を離脱・戻り・めくり・終わりに直す。核と同じ1本の列に並べる)。Mac と Android のアプリ(#67・#69)は `core/` を写して同梱し、口に自分の中身を差し込む。核が chrome なしで動くことと、核の外を読み込まないことは `tests/extension/core.test.mjs` が見る
+- **ビルド工程なし。** ES モジュールをそのまま読む。ストア版かどうかは manifest の `update_url` の有無で見分ける(`IS_STORE_BUILD`・`src/shell/build.js`)
+- **核(`src/core/`・v0.32.4・#73):** 端末に依らない計算(セッションの状態機械・θ・S・制御器・階段法・記録の形・要約・記憶・本棚・サーバとの通信・設定の値)。chrome・IndexedDB・ページの DOM に触らず、端末で替わるもの(記録の表 `db`・小さな値の置き場 `kv`・本の窓の操作 `host`・拡大 `zoom`・殻の素性 `env`)は口(`core/ports.js`)を通す。Web の標準の機能(fetch・setTimeout・URL・crypto)は核からそのまま使う。拡張の殻は `src/shell/`(`kv`・`env`・`db` の差し込みと `IS_STORE_BUILD`。アプリは同じ道に自分の版のファイルを置いて差し替える)と `background/session.js`(タブの見分け・loader の差し込み・見張りの alarm とバッジ・タブの出来事を離脱・戻り・めくり・終わりに直す。核と同じ1本の列に並べる)。Mac と Android のアプリ(#67・#69)は `core/` を写して同梱し、口に自分の中身を差し込む。核が chrome なしで動くことと、核の外を読み込まないことは `tests/extension/core.test.mjs` が見る
 
 ### 論理パイプライン
 

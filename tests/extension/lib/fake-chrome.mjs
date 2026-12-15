@@ -1,8 +1,8 @@
 // テスト用の chrome(storage.local・storage.session と runtime、タブの倍率)と fetch。拡張のコードは呼ぶたびに globalThis の
 // chrome・fetch を読むので、テストごとに置き換えられる。核(core/)は口を通して読むので、拡張の殻と同じく
-// chrome の口(src/chrome/ports.js)を差し込んでおく(#73)。
+// chrome の口(src/shell/ports.js)を差し込んでおく(#73)。
 
-import '../../../extension/src/chrome/ports.js';
+import '../../../extension/src/shell/ports.js';
 
 /** Map で持つ storage の1つの場所(local・session)。 */
 function fakeArea(data) {
