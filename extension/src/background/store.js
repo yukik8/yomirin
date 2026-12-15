@@ -8,7 +8,7 @@
 //   記憶層(v5): marks(本人が残した主張) / memory_items(思い出す項目と FSRS の状態) /
 //           recalls(想起の記録・append-only)
 
-import { THETA_MAX } from '../core/config.js';
+import { STATE_KEY, withDefaults } from '../core/state.js';
 
 const DB_NAME = 'reading-scaffold';
 const DB_VERSION = 5;
@@ -175,29 +175,9 @@ export function getEventsBySession(sessionId) {
 
 // ---- 制御層 ---------------------------------------------------------------
 
-const STATE_KEY = 'singleton';
-
-const DEFAULT_STATE = {
-  key: STATE_KEY,
-  theta: THETA_MAX, // 連続値[0, THETA_MAX]。Levelは廃止(2026-08-16)
-  success_streak: 0,
-  fail_streak: 0,
-  day: null, // 1日の総変化上限の判定用
-  day_start_theta: null,
-  diag_answers: null,
-  theta0: null, // 診断で置いた θ の初期値(使われ方の要約の hello に載せるだけ。制御器は読まない)
-  goal: null, // 週次目標のキー(GOALS)。評価レイヤー専用 — 制御器は読まない
-  onboarded_at: null, // 初回診断+目標選択の完了時刻。nullの間はpopupがオンボーディングへ誘導
-  updated_at: null,
-};
-
-/** state(単一レコード)。無ければ初期値を返す。 */
+/** state(単一レコード)。無ければ初期値を返す(形と初期値は core/state.js)。 */
 export function getState() {
-  return run('state', 'readonly', (s) => s.get(STATE_KEY)).then((row) => {
-    if (!row) return { ...DEFAULT_STATE };
-    // v1(Level制)からの移行: thetaはそのまま生かし、levelは無視する
-    return { ...DEFAULT_STATE, ...row };
-  });
+  return run('state', 'readonly', (s) => s.get(STATE_KEY)).then(withDefaults);
 }
 
 export function putState(state) {
