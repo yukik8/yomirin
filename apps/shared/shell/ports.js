@@ -6,7 +6,7 @@ import { installPorts } from '../../../extension/src/core/ports.js';
 import { call, env, sqlite } from './native.js';
 
 installPorts({
-  kv: sqlite.kv,
+  kv: sqlite().kv,
   env: {
     version: () => env().version ?? '0.0.0',
     userAgent: () => env().userAgent ?? 'yomirin-app',

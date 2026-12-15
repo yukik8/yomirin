@@ -12,5 +12,7 @@ export const call = (method, ...args) => {
 
 export const env = () => globalThis.__yomirin ?? {};
 
-// 記録の表と設定の置き場は、殻の SQLite を SQL の口で直に使う(核を動かしている所と同じファイル)
-export const sqlite = sqlitePorts((statement, params, mode) => call('sql', statement, params, mode));
+// 記録の表と設定の置き場は、殻の SQLite を SQL の口で直に使う(核を動かしている所と同じファイル)。
+// 使う画面(ダッシュボード・オンボーディング)で初めて作る(核を動かす所は app-shell.js が自分で作る)
+let shared = null;
+export const sqlite = () => (shared ??= sqlitePorts((statement, params, mode) => call('sql', statement, params, mode)));

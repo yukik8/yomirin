@@ -6,6 +6,10 @@
 import { createAppShell } from '../app-shell.js';
 import { SESSION } from '../../../extension/src/core/config.js';
 import { call, env } from './native.js';
+import { nativeFetch } from './fetch.js';
+
+// サーバへの通信は殻から送る(WebView から直に送ると CORS で断られる。殻はよみりんのサーバ以外へ送らない)
+globalThis.fetch = nativeFetch;
 
 const app = createAppShell({
   sql: (statement, params, mode) => call('sql', statement, params, mode),

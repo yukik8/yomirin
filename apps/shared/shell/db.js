@@ -3,4 +3,4 @@
 import { installPorts } from '../../../extension/src/core/ports.js';
 import { sqlite } from './native.js';
 
-installPorts({ db: sqlite.db });
+installPorts({ db: sqlite().db });
