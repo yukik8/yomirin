@@ -26,7 +26,7 @@ test('__native.call だけで、前の窓 → 開始 → 鼓動 → 閉じる �
   };
   await import('../../apps/shared/shell/host.js');
   const app = globalThis.yomirin;
-  assert.equal(app.tickMs, 20_000);
+  assert.deepEqual(await app.boot(), { tickMs: 20_000 });
   const book = { window_id: 7, site: 'kindle', title: '羅生門', key: 'kindle:羅生門' };
   assert.equal((await app.onFront(book)).prompt.title, '羅生門');
   await app.start();

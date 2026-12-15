@@ -18,6 +18,7 @@ struct ServerFetchTests {
   }
 
   @Test("許していない先は、送る前に断る")
+  @MainActor
   func refused() async {
     await #expect(throws: ServerFetch.Refused.self) {
       _ = try await ServerFetch.perform(["url": "https://example.com/", "method": "POST", "body": "本文"])

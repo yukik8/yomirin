@@ -30,6 +30,10 @@ public final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     globalThis.__native = Object.freeze({
       call: (method, ...args) => window.webkit.messageHandlers.\(name).postMessage({ method, args: JSON.parse(JSON.stringify(args)) }),
     });
+    // 画面の JS のエラーを殻の記録(log)へ。文言だけ(本文や記録は渡さない)
+    const __report = (m) => globalThis.__native.call('log', String(m).slice(0, 300)).catch(() => {});
+    addEventListener('error', (e) => __report(e.message + ' @ ' + (e.filename || '').split('/').slice(-2).join('/') + ':' + e.lineno));
+    addEventListener('unhandledrejection', (e) => __report('unhandled: ' + (e.reason?.message ?? e.reason)));
     """
   }
 

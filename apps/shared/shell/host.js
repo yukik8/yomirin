@@ -1,4 +1,5 @@
-// 核を動かす所の入口(#74)。殻(Swift・Kotlin)が、核を動かす JS の場所(隠した WebView か JSContext)で最初に読み込む。
+// 核を動かす所の入口(#74)。Mac は JavaScriptCore(JSContext)で動かす: 作るときに tools/apps/bundle.mjs が、ここから
+// 読み込みをたどって1つのスクリプトにまとめ、殻が前置き(jsc-prelude.js)のあとで読む。
 // 殻の __native.call を、apps/shared/app-shell.js の native にそろえ、できたものを globalThis.yomirin に置く。
 // 殻は yomirin.onFront(book)・tick()・onClosed(id)・fromPage(msg)・fromOverlay(msg, id)・fromPrompt(id)・start()・
 // end()・onWatchdog()・recover() を呼び、返る Promise の値を受け取る。
@@ -26,7 +27,11 @@ const app = createAppShell({
   store: env().store,
 });
 
-// 殻が鼓動の見回り(tick)を呼ぶ間隔
-app.tickMs = SESSION.dwellTickMs;
+// 殻が最初に1回呼ぶ: 表を作り、前に閉じたときに残っていたセッションを最後の記録の時点で閉じ、
+// 鼓動の見回り(tick)を呼ぶ間隔を返す
+app.boot = async () => {
+  await app.ready;
+  await app.recover();
+  return { tickMs: SESSION.dwellTickMs };
+};
 globalThis.yomirin = app;
-export default app;

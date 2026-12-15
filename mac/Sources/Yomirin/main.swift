@@ -1,3 +1,90 @@
-// よみりんの Mac アプリの入口(#74)。骨組みを作っている途中。
+// よみりんの Mac アプリの入口(#74)。メニューバーに常駐する(Dock には出さない)。
+// 「読む」「終える」・ダッシュボード・窓の題を読む許可(画面収録)・終了。
+
+import AppKit
 import YomirinKit
-print("yomirin")
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+  private var model: AppModel?
+  private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+  private let menu = NSMenu()
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    setIcon(measuring: false)
+    menu.delegate = self
+    item.menu = menu
+    do {
+      let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+      let web = Bundle.main.resourceURL!.appending(path: "web")
+      let info = Bundle.main.infoDictionary ?? [:]
+      let version = info["CFBundleShortVersionString"] as? String ?? "0.0.0"
+      let env: [String: Any] = [
+        "version": version,
+        "store": Bundle.main.appStoreReceiptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
+        "userAgent": "Yomirin/\(version) macOS/\(ProcessInfo.processInfo.operatingSystemVersionString)",
+      ]
+      let m = try AppModel(webRoot: web, database: support.appending(path: "Yomirin/yomirin.sqlite"), env: env)
+      m.onIndicator = { [weak self] on in self?.setIcon(measuring: on) }
+      try m.start()
+      model = m
+    } catch {
+      NSLog("yomirin: 起動できない: %@", String(describing: error))
+    }
+  }
+
+  private func setIcon(measuring: Bool) {
+    let name = measuring ? "book.fill" : "book"
+    let image = NSImage(systemSymbolName: name, accessibilityDescription: measuring ? "よみりん(計測中)" : "よみりん")
+    image?.isTemplate = true
+    item.button?.image = image
+  }
+
+  // 開くたびに作り直す(前の窓が本か・計測中か・許可があるかで替わる)
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    guard let model else {
+      menu.addItem(withTitle: "起動できませんでした", action: nil, keyEquivalent: "")
+      menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      return
+    }
+    if model.measuring {
+      menu.addItem(withTitle: "終える", action: #selector(end), keyEquivalent: "").target = self
+    } else if let book = model.front {
+      menu.addItem(withTitle: "「\(book.title)」を読む", action: #selector(read), keyEquivalent: "").target = self
+    } else {
+      let i = menu.addItem(withTitle: "読む(本を前に出してから)", action: nil, keyEquivalent: "")
+      i.isEnabled = false
+    }
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
+    if !CGPreflightScreenCaptureAccess() {
+      // 窓の題(書名)を読むのに要る。撮るのは段3から
+      menu.addItem(withTitle: "本の題を読む許可(画面収録)…", action: #selector(askScreen), keyEquivalent: "").target = self
+    }
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "よみりんを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+  }
+
+  @objc private func read() {
+    Task { try? await model?.read() }
+  }
+
+  @objc private func end() {
+    Task { await model?.end() }
+  }
+
+  @objc private func dashboard() {
+    model?.open(.dashboard)
+  }
+
+  @objc private func askScreen() {
+    _ = CGRequestScreenCaptureAccess()
+  }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

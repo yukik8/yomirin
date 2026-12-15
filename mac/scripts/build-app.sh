@@ -3,8 +3,9 @@
 #   1. Swift をビルドする
 #   2. 核と画面の JS(extension/src)・絵(extension/assets)・アプリの殻の共有の JS(apps/shared)を web/ に写す
 #      (コードはダウンロードしない。同梱したものだけを yomirin://app/ で読む)
-#   3. 拡張の殻の差し込み口(extension/src/shell/)を、アプリの版(apps/shared/shell/)を読み込むだけの1行に替える
-#   4. サンドボックスの権限を付けて署名する
+#   3. 核を JSContext 用に1つのスクリプトにまとめる(tools/apps/bundle.mjs)
+#   4. 拡張の殻の差し込み口(extension/src/shell/)を、アプリの版(apps/shared/shell/)を読み込むだけの1行に替える
+#   5. サンドボックスの権限を付けて署名する
 #
 # 使い方: mac/scripts/build-app.sh            手元で動かす(debug・その場の署名)
 #         CONFIG=release SIGN_ID="..." mac/scripts/build-app.sh   出す版(署名の名前は環境変数で渡す。repo に書かない)
@@ -40,6 +41,9 @@ printf "export { IS_STORE_BUILD } from '../../../apps/shared/shell/build.js';\n"
 
 # 写した JS が web/ の外や拡張だけのものを読み込んでいないか
 node "$mac/scripts/check-web.mjs" "$web"
+
+# 核を JSContext で動かすために、1つのスクリプトにまとめる(apps/shared/shell/host.js から読み込みをたどる)
+node "$repo/tools/apps/bundle.mjs" "$repo/apps/shared/shell/host.js" "$web/core-bundle.js"
 
 codesign --force --options runtime --timestamp=none \
   --entitlements "$mac/Resources/Yomirin.entitlements" \

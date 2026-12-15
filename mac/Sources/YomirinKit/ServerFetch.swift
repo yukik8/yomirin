@@ -19,6 +19,7 @@ public enum ServerFetch {
   }
 
   /// { url, method, headers, body } → { status, headers, body }
+  @MainActor
   public static func perform(_ req: [String: Any], session: URLSession = .shared) async throws -> [String: Any] {
     let raw = req["url"] as? String ?? ""
     guard let url = URL(string: raw), allowed(url), url.user == nil, url.password == nil else { throw Refused(url: raw) }
