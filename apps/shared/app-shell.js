@@ -21,9 +21,10 @@ import { EventType, EndReason, SessionState, Msg } from '../../extension/src/cor
 import { createHandlers } from '../../extension/src/core/handlers.js';
 import { SESSION, readStartPrompt } from '../../extension/src/core/config.js';
 import { sqlitePorts } from './sqlite-ports.js';
+import { importExtensionExport } from './import.js';
 
 export function createAppShell(native) {
-  const { db, kv, ready } = sqlitePorts(native.sql);
+  const { db, kv, ready, restore } = sqlitePorts(native.sql);
   const books = new Map(); // 窓 id → 本(このアプリの起動の間だけ。題は端末の外へ出ない)
   const asked = new Set(); // 「計測しますか?」をたずねた本(起動ごとに1回。拡張の storage.session と同じ)
   let front = null; // 前にある本の窓 id(本でなければ null)
@@ -117,6 +118,11 @@ export function createAppShell(native) {
     onWatchdog: () => core.onWatchdog(),
     recover: () => core.recoverSession(),
     getCurrent: () => core.getCurrent(),
+    /** 拡張の書き出しを取り込む(計測中は断る。アプリに記録があれば断る)。 */
+    importExport: async (data) => {
+      if (await core.getCurrent()) return { ok: false, error: 'measuring' };
+      return importExtensionExport({ db, restore }, data);
+    },
     setTheta: (value) => core.setTheta(value),
     db,
     kv,

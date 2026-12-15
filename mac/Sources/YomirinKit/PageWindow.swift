@@ -2,10 +2,11 @@
 // chrome.runtime.sendMessage の代わりに口(ui.send)で核へ頼む。
 
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
-public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate {
+public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
   public enum Page: String, CaseIterable {
     case dashboard, onboarding
     var path: String { "/extension/src/\(rawValue)/\(rawValue).html" }
@@ -27,6 +28,7 @@ public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate {
     )
     super.init()
     view.uiDelegate = self
+    view.navigationDelegate = self
     window.title = page.title
     window.contentView = view
     window.isReleasedWhenClosed = false
@@ -52,5 +54,32 @@ public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate {
   // ページの window.close()(オンボーディングの「閉じる」)
   public func webViewDidClose(_ webView: WKWebView) {
     window.close()
+  }
+
+  // 書き出し(ダッシュボードの「書き出す」は <a download> で保存する)。本人が選んだ場所にだけ書く
+  public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+    if navigationAction.shouldPerformDownload { return .download }
+    // 画面の中の移動は yomirin://app の中だけ。https のリンク(説明のページなど)はふだんのブラウザで開く
+    guard let url = navigationAction.request.url else { return .cancel }
+    if url.scheme == WebAssets.scheme { return .allow }
+    if url.scheme == "https" { NSWorkspace.shared.open(url) }
+    return .cancel
+  }
+
+  // target="_blank" のリンク: 窓を増やさず、https ならふだんのブラウザで開く
+  public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = navigationAction.request.url, url.scheme == "https" { NSWorkspace.shared.open(url) }
+    return nil
+  }
+
+  public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedFilename
+    panel.allowedContentTypes = [.json]
+    return await panel.beginSheetModal(for: window) == .OK ? panel.url : nil
   }
 }

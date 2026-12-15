@@ -47,7 +47,8 @@ export function schema() {
 
 /**
  * @param {(statement: string, params: unknown[], mode: 'all' | 'run') => Promise<any>} sql - 殻の SQL の口
- * @returns {{ db: object, kv: object, ready: Promise<void> }} installPorts にそのまま渡せる db と kv
+ * @returns {{ db: object, kv: object, ready: Promise<void>, restore: Function }} installPorts にそのまま渡せる db と kv。
+ *   restore(表, 行の配列) は行の鍵のまま入れる(拡張の書き出しの取り込み・apps/shared/import.js)
  */
 export function sqlitePorts(sql) {
   let ready = null;
@@ -198,5 +199,19 @@ export function sqlitePorts(sql) {
     clear: () => run(`DELETE FROM "${KV_TABLE}"`),
   };
 
-  return { db, kv, ready: init() };
+  /** 行の鍵のまま、まとめて入れる(同じ鍵は置き換える)。1つの transaction で。入れた数を返す。 */
+  async function restore(name, rows) {
+    if (!STORES[name] || name === 'state') throw new Error(`入れられない表: ${name}`);
+    await run('BEGIN');
+    try {
+      for (const row of rows) await put(name, row);
+      await run('COMMIT');
+    } catch (err) {
+      await run('ROLLBACK').catch(() => {});
+      throw err;
+    }
+    return rows.length;
+  }
+
+  return { db, kv, ready: init(), restore };
 }

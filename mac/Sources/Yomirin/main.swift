@@ -2,6 +2,7 @@
 // 「読む」「終える」・ダッシュボード・窓の題を読む許可(画面収録)・終了。
 
 import AppKit
+import UniformTypeIdentifiers
 import YomirinKit
 
 @MainActor
@@ -63,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     menu.addItem(.separator())
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
     if !CGPreflightScreenCaptureAccess() {
       // 窓の題(書名)を読むのに要る。撮るのは段3から
       menu.addItem(withTitle: "本の題を読む許可(画面収録)…", action: #selector(askScreen), keyEquivalent: "").target = self
@@ -81,6 +83,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func dashboard() {
     model?.open(.dashboard)
+  }
+
+  @objc private func importExport() {
+    NSApp.activate()
+    let panel = NSOpenPanel()
+    panel.message = "拡張のダッシュボードの「書き出す」で保存した JSON を選んでください"
+    panel.allowedContentTypes = [.json]
+    panel.allowsMultipleSelection = false
+    guard panel.runModal() == .OK, let url = panel.url, let model else { return }
+    Task {
+      let message = await model.importExport(from: url)
+      let alert = NSAlert()
+      alert.messageText = message
+      alert.runModal()
+    }
   }
 
   @objc private func askScreen() {

@@ -121,6 +121,25 @@ public final class AppModel {
     w.show()
   }
 
+  /// 拡張の書き出し(JSON)を取り込む。本人が選んだファイルだけを読む(サンドボックスの user-selected)。
+  /// 返すのは本人に見せる一言。
+  public func importExport(from url: URL) async -> String {
+    guard let data = try? Data(contentsOf: url),
+          let json = try? JSONSerialization.jsonObject(with: data) else { return "読めないファイルでした" }
+    let r = (try? await core.invoke("importExport", [json])) as? [String: Any]
+    if r?["ok"] as? Bool == true {
+      let n = ((r?["counts"] as? [String: Any])?["sessions"] as? NSNumber)?.intValue ?? 0
+      pages[.dashboard]?.reload()
+      return "取り込みました(読書 \(n) 回分)"
+    }
+    switch r?["error"] as? String {
+    case "not-export": return "よみりんの拡張の書き出しではありませんでした"
+    case "not-empty": return "このアプリにはもう読書の記録があるので、取り込みませんでした(混ざると記録がぶつかるため)"
+    case "measuring": return "計測中は取り込めません。終えてからもう一度どうぞ"
+    default: return "取り込めませんでした"
+    }
+  }
+
   public func onboarded() async -> Bool {
     let r = try? await core.invoke("fromPage", [["type": "rs_get_status"]]) as? [String: Any]
     return ((r?["state"] as? [String: Any])?["onboarded_at"] as? NSNumber) != nil
