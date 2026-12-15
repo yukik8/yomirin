@@ -1,0 +1,96 @@
+// アプリの殻が共有する JS(apps/shared/app-shell.js・#74)。前の窓の知らせを、核の離脱・戻り・鼓動・終わりと
+// 「計測しますか?」に直す。セッションの外では操作からの秒をたずねない(不変条件 2)。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createAppShell } from '../../apps/shared/app-shell.js';
+import { EventType, EndReason } from '../../extension/src/core/events.js';
+
+function fakeNative() {
+  const db = new DatabaseSync(':memory:');
+  const calls = [];
+  const n = {
+    calls,
+    idle: 5,
+    alive: true,
+    sql: async (statement, params, mode) => (mode === 'all' ? db.prepare(statement).all(...params) : db.prepare(statement).run(...params)),
+    overlay: {
+      attach: async (w, sid) => void calls.push(['attach', w, typeof sid]),
+      send: async (w, msg) => void calls.push(['send', w, msg.type]),
+    },
+    windowAlive: async () => n.alive,
+    watchdog: async (on) => void calls.push(['watchdog', on]),
+    indicator: async (on) => void calls.push(['indicator', on]),
+    idleSeconds: async () => {
+      calls.push(['idle']);
+      return n.idle;
+    },
+    version: () => '0.99.0',
+    userAgent: () => 'yomirin-mac-test',
+  };
+  return n;
+}
+
+const kokoro = { window_id: 11, site: 'books', title: 'こころ', key: 'books:こころ' };
+const rashomon = { window_id: 12, site: 'kindle', title: '羅生門', key: 'kindle:羅生門' };
+
+test('本の窓が初めて前に来たら1回だけたずね、セッションの外では操作の秒を聞かない', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.ready;
+  assert.deepEqual(await app.onFront(kokoro), { prompt: { window_id: 11, title: 'こころ' } });
+  assert.equal(await app.onFront(null), null);
+  assert.equal(await app.onFront(kokoro), null, '同じ本は2回たずねない');
+  assert.deepEqual((await app.onFront(rashomon)).prompt.title, '羅生門');
+  assert.equal(await app.tick(), false);
+  assert.ok(!native.calls.some((c) => c[0] === 'idle'), 'セッションの外で操作の秒を聞いた');
+  // たずねない設定なら出さない
+  const off = createAppShell(fakeNative());
+  await off.kv.set({ start_prompt: false });
+  assert.equal(await off.onFront(kokoro), null);
+});
+
+test('始める → 鼓動 → 離れる → 戻る → 窓を閉じると終わる', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.onFront(kokoro);
+  const s = await app.start();
+  assert.equal(s.tab_id, 11);
+  assert.equal(s.site, 'books');
+  assert.deepEqual(native.calls.slice(0, 3), [['attach', 11, 'string'], ['watchdog', true], ['indicator', true]]);
+
+  assert.equal(await app.tick(), true); // 前にあり、5 秒前に操作
+  native.idle = 120; // 2 分操作なし(90 秒を超える)
+  assert.equal(await app.tick(), false);
+  native.idle = 1;
+
+  await app.onFront(null); // ほかのアプリへ
+  assert.equal(await app.tick(), false, '離れている間は数えない');
+  assert.equal((await app.getCurrent()).state, 'escaped');
+  await app.onFront(kokoro); // 戻る
+  assert.equal((await app.getCurrent()).state, 'active');
+  assert.equal(await app.tick(), true);
+
+  await app.onClosed(11);
+  assert.equal(await app.getCurrent(), null);
+  const [rec] = await app.db.getAllSessions();
+  assert.equal(rec.reason, EndReason.CLOSE);
+  assert.equal(rec.read_ms, 2 * 20_000);
+  assert.equal(rec.escapes, 1);
+  const types = (await app.db.getEventsBySession(s.session_id)).map((e) => e.type);
+  assert.ok(types.includes(EventType.TAB_ESCAPE) && types.includes(EventType.TAB_RETURN));
+});
+
+test('前が本でなければ「読む」は始めない。見張りで窓が消えていたら最後の記録の時点で閉じる', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.onFront(null);
+  await assert.rejects(app.start(), /本を前に出して/);
+  await app.onFront(rashomon);
+  await app.start();
+  native.alive = false;
+  await app.onWatchdog();
+  assert.equal(await app.getCurrent(), null);
+  assert.equal((await app.db.getAllSessions())[0].reason, EndReason.CLOSE);
+});
