@@ -6,7 +6,7 @@ import Testing
 @MainActor
 @Suite("核を JSContext で動かす")
 struct JSCoreHostTests {
-  static let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  static let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
   static func bundle() throws -> String {
     let out = FileManager.default.temporaryDirectory.appending(path: "yomirin-core-\(UUID().uuidString).js")

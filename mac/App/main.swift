@@ -22,7 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let version = info["CFBundleShortVersionString"] as? String ?? "0.0.0"
       let env: [String: Any] = [
         "version": version,
-        "store": Bundle.main.appStoreReceiptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
+        // 出す版か(開発用の機能を隠す)。開発版のビルドだけ false。手元で組んだ Release も出す版と同じに扱う(安全な側)
+        "store": !Self.debugBuild,
         "userAgent": "Yomirin/\(version) macOS/\(ProcessInfo.processInfo.operatingSystemVersionString)",
       ]
       let m = try AppModel(webRoot: web, database: support.appending(path: "Yomirin/yomirin.sqlite"), env: env)
@@ -38,6 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       NSLog("yomirin: 起動できない: %@", String(describing: error))
     }
   }
+
+  #if DEBUG
+  static let debugBuild = true
+  #else
+  static let debugBuild = false
+  #endif
 
   private func setIcon(measuring: Bool) {
     let name = measuring ? "book.fill" : "book"

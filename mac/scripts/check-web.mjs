@@ -1,5 +1,5 @@
-// 組んだ .app の web/ の JS が、web/ の中だけを読み込み、拡張だけのもの(Service Worker・ポップアップ・chrome の殻)を
-// 読み込まないかを見る(#74・build-app.sh から呼ぶ)。読み込みの道を静的にたどるだけで、実行はしない。
+// .app の web/ に写した JS が、web/ の中だけを読み込み、拡張だけのもの(Service Worker・ポップアップ・chrome の殻)を
+// 読み込まないかを見る(#74・copy-web.sh から呼ぶ)。読み込みの道を静的にたどるだけで、実行はしない。
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
 

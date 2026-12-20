@@ -63,17 +63,20 @@ jobs:
           node-version: 24
       - run: node tools/ci/version.mjs pr "$BASE"
 
-  # Mac アプリの Swift(#74)。SQL の口・前の窓の見分け・操作の秒・核を JSContext で動かす。画面の許可が要るものは回さない
+  # Mac アプリ(#74)。殻の部品のテスト(SQL の口・前の窓の見分け・操作の秒・核を JSContext で動かす)と、
+  # Xcode のプロジェクト(project.yml から作る)でアプリが組めるか。画面の許可が要るものは回さない
   mac:
     runs-on: macos-26
-    defaults:
-      run:
-        working-directory: mac
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7 # 核を JSContext 用にまとめる(tools/apps/bundle.mjs)のテストで使う
+      - uses: actions/setup-node@v7 # 核を JSContext 用にまとめる(tools/apps/bundle.mjs)
         with:
           node-version: 24
-      - run: swift --version
-      - run: swift build
+      - run: swift --version && xcodebuild -version
       - run: swift test
+        working-directory: mac/YomirinKit
+      - run: brew install xcodegen
+      - run: xcodegen generate
+        working-directory: mac
+      - run: xcodebuild -project Yomirin.xcodeproj -scheme Yomirin -configuration Debug -derivedDataPath build/DerivedData build
+        working-directory: mac

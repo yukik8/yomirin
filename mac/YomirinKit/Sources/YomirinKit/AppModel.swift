@@ -40,7 +40,7 @@ public final class AppModel {
   }
 
   public func start() throws {
-    // 核は JSContext で動かす(組むときに1つにまとめたもの・scripts/build-app.sh)
+    // 核は JSContext で動かす(組むときに1つにまとめたもの・mac/scripts/copy-web.sh)
     let prelude = try String(contentsOf: webRoot.appending(path: "apps/shared/shell/jsc-prelude.js"), encoding: .utf8)
     let bundle = try String(contentsOf: webRoot.appending(path: "core-bundle.js"), encoding: .utf8)
     core = try JSCoreHost(prelude: prelude, bundle: bundle, env: env) { [weak self] method, args in

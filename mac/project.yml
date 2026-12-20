@@ -1,0 +1,53 @@
+# よみりんの Mac アプリの Xcode のプロジェクト(#74)。Yomirin.xcodeproj はここから作る(mac/ で xcodegen)。
+# 設定を変えるときは、Xcode の画面ではなくこのファイルを直す(作り直すと画面での変更は消える)。
+# 殻の部品とテストは Swift Package(YomirinKit/)。アプリにあるのは入口・Info.plist・権限だけ。
+name: Yomirin
+options:
+  bundleIdPrefix: io.github.yukik8
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: ja
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  YomirinKit:
+    path: YomirinKit
+targets:
+  Yomirin:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - Yomirin.entitlements
+    dependencies:
+      - package: YomirinKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.yukik8.yomirin
+        PRODUCT_NAME: Yomirin
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        # App Store に出すので、最初からサンドボックスの中で動かす(権限は App/Yomirin.entitlements)
+        CODE_SIGN_ENTITLEMENTS: App/Yomirin.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        # Apple Developer の登録までは、その場の署名で動かす(登録したら DEVELOPMENT_TEAM を足し、Automatic にする)
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        # 下の段は extension/ と apps/shared/ をまるごと読むので、スクリプトの砂場を外す
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postCompileScripts:
+      - name: 核と画面の JS を写す
+        script: |
+          "$SRCROOT/scripts/copy-web.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/web"
+        basedOnDependencyAnalysis: false
+    scheme:
+      commandLineArguments:
+        # 開発版だけ効く起動の引数(AppModel・main.swift)。使うときは Xcode の Scheme で印を付ける
+        "--dashboard": false
+        "--overlay-demo": false

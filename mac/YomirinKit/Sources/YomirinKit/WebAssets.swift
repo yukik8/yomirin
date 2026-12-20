@@ -1,5 +1,5 @@
 // yomirin://app/<道> を、.app の中の web/ から返す(#74)。拡張と同じ ES モジュールを、写したまま読む
-// (コードはダウンロードしない。web/ は組むときに extension/ と apps/shared/ を写したもの・scripts/build-app.sh)。
+// (コードはダウンロードしない。web/ は組むときに extension/ と apps/shared/ を写したもの・mac/scripts/copy-web.sh)。
 
 import Foundation
 import WebKit

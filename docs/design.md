@@ -61,7 +61,7 @@
 
 ### Mac アプリ(`mac/`・#74)
 
-本体は Mac アプリ(#67)。App Store に出すので、最初から App Sandbox の中で動く(権限は外への通信と、本人が選んだファイルだけ・`mac/Resources/Yomirin.entitlements`)。メニューバーに常駐する(Dock に出さない)。Swift Package と、.app を組む手順(`mac/scripts/build-app.sh`)。
+本体は Mac アプリ(#67)。App Store に出すので、最初から App Sandbox の中で動く(権限は外への通信と、本人が選んだファイルだけ・`mac/App/Yomirin.entitlements`)。メニューバーに常駐する(Dock に出さない)。Xcode のプロジェクト(`mac/project.yml` から XcodeGen で作る。`.xcodeproj` は repo に入れない)に、アプリの入口・Info.plist・権限だけを置き、殻の部品とテストは Swift Package(`mac/YomirinKit/`)。核と画面の JS は、ビルドの1段(`mac/scripts/copy-web.sh`)が .app の中へ写す。
 
 - **核は JavaScriptCore(JSContext)で動かす。** 組むときに `tools/apps/bundle.mjs` が `apps/shared/shell/host.js` から読み込みをたどって1つのスクリプトにまとめ、素の JSContext に無いもの(setTimeout・crypto・TextEncoder・AbortController)は前置き(`apps/shared/shell/jsc-prelude.js`)で足す。Swift と JS のやりとりは JSON の文字列だけ。見えない WKWebView と測り比べて決めた(起動 5 ms 対 150〜250 ms・メモリ 45 MB 対 157 MB・隠しても時計が遅れない。#74)
 - **殻(Swift)がするのは、出来事を核へ渡すことと、頼まれたことを返すことだけ。** 決めるのは核。殻とつなぐ所は `apps/shared/app-shell.js`(拡張の `background/session.js` と Service Worker にあたる。Android も同じものを使う): 前の窓の知らせを離脱・戻り・終わりと「計測しますか?」に直し、鼓動の見回り(20 秒ごと)は、計測中で本の窓が前にあるときだけ殻に「最後の操作からの秒」をたずねる(Play ブックスと同じ 90 秒の定義)

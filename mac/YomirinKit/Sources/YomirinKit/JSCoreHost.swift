@@ -98,7 +98,7 @@ public final class JSCoreHost {
       MainActor.assumeIsolated { self?.native(method, argsJSON, reply) }
     }
     for (name, block) in [("setTimer", setTimer as Any), ("clearTimer", clearTimer), ("uuid", uuid), ("sha256", sha256), ("call", call)] {
-      host.setObject(unsafeBitCast(block as AnyObject, to: AnyObject.self), forKeyedSubscript: name as NSString)
+      host.setObject(block as AnyObject, forKeyedSubscript: name as NSString)
     }
     context.setObject(host, forKeyedSubscript: "__host" as NSString)
     context.setObject(env, forKeyedSubscript: "__yomirin" as NSString)
