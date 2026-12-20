@@ -263,13 +263,13 @@ public final class AppModel {
   }
 
   #if DEBUG
-  /// 開発版だけ: 画面の真ん中に重ねる窓を出し、終わりの演出を1回出す(重ねた絵の JS が動くかの確かめ)。
+  /// 開発版だけ: 画面の真ん中に重ねる窓を出し、終わりの合図を1回送る(重ねた絵の JS が動き、畳む合図が戻るかの確かめ)。
   public func overlayDemo() {
     guard let screen = NSScreen.screens.first else { return }
     let r = CGRect(x: screen.frame.midX - 400, y: screen.frame.midY - 300, width: 800, height: 600)
     overlayPanel().attach(windowID: -1, bounds: r)
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-      MainActor.assumeIsolated { self?.overlay?.send(["type": "rs_stop", "celebrate": true, "read_min": 12]) }
+      MainActor.assumeIsolated { self?.overlay?.send(["type": "rs_stop", "celebrate": true, "read_min": 0]) }
     }
   }
   #endif

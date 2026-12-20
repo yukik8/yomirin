@@ -1,6 +1,7 @@
 // 本の窓に重ねる窓(#74・アーキテクチャの ㉑㉒)。本の窓と同じ位置・大きさの、透明で前のアプリを奪わない板。
 // クリックは下の本へ通す(板の ignoresMouseEvents。カードの所だけ受けるのは、クイズを出す段3(#75)から)。
 // 中は SwiftUI の WebView(WebPage)で apps/shared/overlay/overlay.html を開き、核からの合図を __overlay(msg) で渡す。
+// いまは何も描かない(演出は本文の枠の位置が分かる段3(#75)から)。
 // 背景を透かすのは公開の webViewContentBackground(.hidden)(macOS 26)。前は WKWebView の非公開の drawsBackground だった。
 // 読書アプリには何もしない(不変条件 1)。
 
