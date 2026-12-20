@@ -57,7 +57,7 @@ let headingSeen = false; // この本で見出しを見つけたか(見つから
 let chapterTitle = ''; // いまの章の見出し(短ければ「〇〇 読了!!」に使う)
 
 // ---- 読んだ本文(殻から) ----
-let page = null; // いまのページ(parsePage の形)。めくった直後は、次の rs_page が来るまで前のページ
+let page = null; // いまのページ(parsePage の形)。めくった直後から次の rs_page が来るまでは null
 let pageTurns = 0; // このセッションのめくりの回数
 let pageStartedAt = Date.now(); // いまのページを開いた時刻(前のめくり)
 let pageHidden = false; // いまのページの間に本の窓が前から外れたか(離脱を挟んだページは標本にしない)
@@ -195,16 +195,18 @@ function samplePage(now) {
   pageStartedAt = now;
   const hidden = pageHidden;
   pageHidden = false;
-  if (!page) return;
-  readPages.unshift(page);
+  const left = page;
+  page = null; // 新しいページの本文が来るまで(読めなかったページを、前のページの字で数えない)
+  if (!left) return;
+  readPages.unshift(left);
   readPages.length = Math.min(readPages.length, 6);
-  if (hidden || page.words <= 0) return;
+  if (hidden || left.words <= 0) return;
   readMs += ms;
-  const d = Math.round(difficultyOf(page.text) * 100) / 100;
-  report(EventType.PAGE_READ, { words: page.words, ms, d, turn });
+  const d = Math.round(difficultyOf(left.text) * 100) / 100;
+  report(EventType.PAGE_READ, { words: left.words, ms, d, turn });
   // 速さの推定にも同じ標本を(核と同じ条件で絞る)
-  if (ms >= PACE.minPageMs && ms <= PACE.maxPageMs && page.words >= PACE.minPageWords) {
-    paceLocal.push({ words: page.words, ms });
+  if (ms >= PACE.minPageMs && ms <= PACE.maxPageMs && left.words >= PACE.minPageWords) {
+    paceLocal.push({ words: left.words, ms });
     if (paceLocal.length > PACE.maxSamples) paceLocal.shift();
   }
 }
