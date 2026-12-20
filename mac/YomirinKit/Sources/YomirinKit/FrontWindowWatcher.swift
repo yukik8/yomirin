@@ -12,6 +12,8 @@ public final class FrontWindowWatcher {
   public var onChange: ((BookWindow?) -> Void)?
   /// 見ていた本の窓が消えた(閉じた)。
   public var onClosed: ((Int) -> Void)?
+  /// 帯を読んだ(窓 id と、読めたページ表示)。最後のページに着いたかを見る(読了フィナーレ)
+  public var onBands: ((Int, BookBands.Info) -> Void)?
 
   private var timer: Timer?
   private var observer: NSObjectProtocol?
@@ -92,6 +94,7 @@ public final class FrontWindowWatcher {
       let info = try? await self.reader.read(windowID: id, withTitle: withTitle)
       let before = self.tracker.title
       self.tracker.update(windowID: id, info: info)
+      if let info { self.onBands?(id, info) }
       if self.tracker.title != before {
         AppModel.debug("帯: \(self.tracker.title.map { "本の窓(書名 \($0.count) 字)" } ?? (info == nil ? "撮れない" : "本ではない"))")
       }

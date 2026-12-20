@@ -112,5 +112,9 @@ struct PageWatcherTests {
     #expect(!PageFrames.isPage(Self.vertical(), insets: insets, vertical: true, last: page))
     // 横書きの本なら横書きの画面はページ
     #expect(PageFrames.isPage(Self.horizontal(), insets: insets, vertical: false, last: page))
+    // 本を暗く覆う画面(地が 250 → 128)は、後ろの字が縦書きのままでもページにしない
+    let dim = GrayFrame(width: page.width, height: page.height, pixels: Self.vertical(columns: 0..<6).pixels.map { $0 == 250 ? 128 : $0 }, scale: 0.5)
+    #expect(!PageFrames.isPage(dim, insets: insets, vertical: true, background: 250, last: page))
+    #expect(PageFrames.isPage(Self.vertical(columns: 0..<6), insets: insets, vertical: true, background: 250, last: page))
   }
 }

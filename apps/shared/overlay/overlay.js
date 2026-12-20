@@ -513,6 +513,32 @@ const hitTimer = setInterval(() => {
   call('overlay.hit', areas).catch(() => {});
 }, 250);
 
+// ---- 読了フィナーレ(1セッション1回・拡張と同じ) ----
+let finalePending = false;
+let finaleShown = false;
+
+/** よみりんの話がオチて、余白の飾りと縁の光が吸い込まれてから、フィーバーへ。大きさは θ のまま。 */
+async function showBookFinale() {
+  if (stopped || finaleShown || theta <= 0) return;
+  finaleShown = true;
+  lastHintAt = Date.now();
+  lastBearAt = Date.now();
+  macroUntil = Date.now() + 3_000;
+  report(EventType.EFFECT_SHOWN, { effect_id: 'book_finale' });
+  fxLog('読了');
+  stage.dismissCorner();
+  const [{ aside = null } = {}] = await Promise.all([story?.ending(), margin.collapse()]);
+  if (stopped || stage.modalOpen) return;
+  stage.finale({
+    intensity: theta / THETA_MAX,
+    words: PAGE_EVENTS.words,
+    glyphs: glyphsFromReading(),
+    bear: !aside,
+    aside,
+    onClose: () => {},
+  });
+}
+
 /** ことば吹雪の文字: 読み終えたページから漢字を中心に拾う(小書きのかな・記号は除く。拡張と同じ)。 */
 function glyphsFromReading() {
   const text = readPages.map((p) => p.text).join('');
@@ -557,6 +583,16 @@ globalThis.__overlay = (msg) => {
     case 'rs_page':
       onPage(msg.page);
       break;
+    case 'rs_book_end':
+      // 最後のページに着いた。フィナーレは次の「読み終えた」画面に進んでから(最後のページを読んでいる途中には出さない)
+      finalePending = true;
+      break;
+    case 'rs_book_end_screen':
+      if (finalePending) {
+        finalePending = false;
+        showBookFinale();
+      }
+      break;
     case 'rs_page_turn':
       noteFlip();
       break;
@@ -576,6 +612,8 @@ globalThis.__overlay = (msg) => {
         showTrivia(item);
       } else if (msg.show === 'peek') {
         showPeek();
+      } else if (msg.show === 'finale') {
+        showBookFinale();
       }
       fxLog('試し', msg.show);
       break;

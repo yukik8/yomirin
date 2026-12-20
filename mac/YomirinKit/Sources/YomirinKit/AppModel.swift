@@ -54,9 +54,15 @@ public final class AppModel {
     }
     watcher.onChange = { [weak self] book in self?.frontChanged(book) }
     watcher.onClosed = { [weak self] id in self?.windowClosed(id) }
+    watcher.onBands = { [weak self] id, info in self?.bandsRead(id, info) }
     pageWatcher.onText = { [weak self] id, rect in
       guard let self, self.overlay?.windowID == id else { return }
       self.overlay?.send(["type": "rs_text", "rect": rect.dict])
+    }
+    pageWatcher.onOther = { [weak self] id in
+      guard let self, self.overlay?.windowID == id, self.atLastPage else { return }
+      Self.debug("最後のページのあと、本のページでない画面に替わった")
+      self.overlay?.send(["type": "rs_book_end_screen"])
     }
     pageWatcher.onPage = { [weak self] id, rect in self?.readPage(id, rect) }
     pageWatcher.onTurn = { [weak self] id in
@@ -108,6 +114,21 @@ public final class AppModel {
           if (r?["ok"] as? Bool) != true, !(await self.onboarded()) { self.open(.onboarding) }
         }
       }
+    }
+  }
+
+  /// 計測中の本の、最後のページに着いたか(下の帯のページ表示で。Kindle「N ページ中の N ページ目」)
+  private var atLastPage = false
+
+  /// 帯を読んだ。最後のページに着いたら、本の上の絵に知らせる(フィナーレは次の「読み終えた」画面で)。
+  private func bandsRead(_ id: Int, _ info: BookBands.Info) {
+    guard measuring, overlay?.windowID == id, info.isBook, let page = info.page, let total = info.total else { return }
+    let last = page >= total
+    guard last != atLastPage else { return }
+    atLastPage = last
+    if last {
+      Self.debug("最後のページに着いた")
+      overlay?.send(["type": "rs_book_end"])
     }
   }
 
@@ -222,6 +243,7 @@ public final class AppModel {
     case "overlay.attach":
       let id = Self.int(args, 0)
       overlayPanel().attach(windowID: id, bounds: front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+      atLastPage = false
       startFollowing()
       let insets = books[id].flatMap { b in ReadingApps.all.first { $0.site == b.site } }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0)
       pageWatcher.start(windowID: id, insets: insets) { [weak self] in self?.front?.windowID == id }

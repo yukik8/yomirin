@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func listenDebug(_ m: AppModel) {
     let center = DistributedNotificationCenter.default()
     let prefix = "io.github.yukik8.yomirin.debug."
-    let names = ["read", "end", "show.quiz", "show.trivia", "show.peek"] + (0...8).map { "theta.\($0)" }
+    let names = ["read", "end", "show.quiz", "show.trivia", "show.peek", "show.finale"] + (0...8).map { "theta.\($0)" }
     for name in names {
       center.addObserver(forName: Notification.Name(prefix + name), object: nil, queue: .main) { [weak m] _ in
         MainActor.assumeIsolated {

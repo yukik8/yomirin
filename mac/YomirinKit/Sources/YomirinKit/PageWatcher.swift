@@ -57,11 +57,16 @@ public struct BodyInsets: Equatable, Sendable {
 }
 
 public enum PageFrames {
-  /// 落ち着いたコマが、新しい本のページか。本の書き方(縦書きか)と違う向きの字の画面(Kindle のページの一覧・
-  /// 読み終えた画面など)と、前に読ませたページと同じコマ(そこから戻った)は、ページにしない。
+  /// 本のページとみなす地の明るさの違い(0〜255)。Kindle の読み終えた画面は白い地を 128 ほどに暗くする
+  static let backgroundShift = 40
+
+  /// 落ち着いたコマが、新しい本のページか。本の書き方(縦書きか)と違う向きの字の画面(Kindle のページの一覧)・
+  /// 地の明るさが本と違う画面(読み終えた画面)と、前に読ませたページと同じコマ(そこから戻った)は、ページにしない。
   /// 字の見つからない画面(挿絵だけのページなど)はページにする。
-  public static func isPage(_ frame: GrayFrame, insets: BodyInsets, vertical: Bool?, last: GrayFrame?) -> Bool {
+  public static func isPage(_ frame: GrayFrame, insets: BodyInsets, vertical: Bool?, background: Int? = nil, last: GrayFrame?) -> Bool {
     if samePage(last, frame, insets: insets) { return false }
+    // 地の明るさが本と違う(読み終えた画面は本を暗く覆う。後ろの字が透けて、向きでは分からない)
+    if let bg = background, abs(PageReader.background(frame) - bg) > backgroundShift { return false }
     if let v = vertical, let r = textRect(frame, insets: insets), r.vertical != v { return false }
     return true
   }
@@ -192,6 +197,8 @@ public final class PageWatcher {
   public var onText: ((Int, TextRect) -> Void)?
   /// 新しいページが落ち着いた(初めのコマ・めくった後)。本文を読むのはここから(PageReader)
   public var onPage: ((Int, TextRect) -> Void)?
+  /// 本のページでない画面に替わった(読み終えた画面・ページの一覧など)。読了フィナーレの合図に使う
+  public var onOther: ((Int) -> Void)?
 
   /// 撮る間隔(秒)。めくりの動きを挟んで「変わった → 落ち着いた」を見るので、めくりから 1 秒以内に知らせる
   static let interval: TimeInterval = 0.4
@@ -205,8 +212,11 @@ public final class PageWatcher {
   private var prev: GrayFrame?
   /// 最後に本文を読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
   private var pageFrame: GrayFrame?
-  /// この本の書き方(縦書きか)。最初のページで決める
+  /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
   private var vertical: Bool?
+  private var background: Int?
+  /// 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)
+  private var odd: (background: Int, count: Int)?
   private var detector = TurnDetector()
   private var busy = false
   private var lastRect: TextRect?
@@ -235,6 +245,8 @@ public final class PageWatcher {
     prev = nil
     pageFrame = nil
     vertical = nil
+    background = nil
+    odd = nil
     lastRect = nil
     detector.reset()
   }
@@ -266,22 +278,45 @@ public final class PageWatcher {
     guard let p = prev, p.width == frame.width, p.height == frame.height else {
       // 初めのコマ・窓の大きさが変わった: 枠だけ測り直す(めくりには数えない)
       detector.reset()
-      guard PageFrames.isPage(frame, insets: insets, vertical: vertical, last: pageFrame) else { return }
+      guard isPage(frame) else { return }
       noteText(frame, id: id)
       newPage(frame, id: id)
       return
     }
-    if detector.feed(PageFrames.change(p, frame, insets: insets), at: Date()) {
+    let moved = PageFrames.change(p, frame, insets: insets)
+    if moved >= TurnDetector.moved { AppModel.debug(String(format: "コマ: 動いた %.3f", moved)) }
+    if detector.feed(moved, at: Date()) {
+      let r = PageFrames.textRect(frame, insets: insets)
+      AppModel.debug("コマ: 落ち着いた 同じページ \(PageFrames.samePage(pageFrame, frame, insets: insets)) 縦書き \(r.map { "\($0.vertical)" } ?? "-")(本は \(vertical.map { "\($0)" } ?? "-"))")
       // 読書アプリの一覧や読み終えた画面に替わった・そこから同じページに戻った、はめくりに数えない
-      guard PageFrames.isPage(frame, insets: insets, vertical: vertical, last: pageFrame) else { return }
+      guard isPage(frame) else {
+        if !PageFrames.samePage(pageFrame, frame, insets: insets) { onOther?(id) }
+        return
+      }
       noteText(frame, id: id)
       onTurn?(id)
       newPage(frame, id: id)
     }
   }
 
+  /// 落ち着いたコマが新しいページか(PageFrames.isPage)。地の明るさの違う画面が3回続いたら、地の色を替えたとみなして受ける。
+  private func isPage(_ frame: GrayFrame) -> Bool {
+    let bg = PageReader.background(frame)
+    if let usual = background, abs(bg - usual) > PageFrames.backgroundShift {
+      if let o = odd, abs(o.background - bg) <= 10 { odd = (bg, o.count + 1) } else { odd = (bg, 1) }
+      if let o = odd, o.count >= 3 {
+        background = bg
+        odd = nil
+      }
+    } else {
+      odd = nil
+    }
+    return PageFrames.isPage(frame, insets: insets, vertical: vertical, background: background, last: pageFrame)
+  }
+
   private func newPage(_ frame: GrayFrame, id: Int) {
     if vertical == nil, let r = lastRect { vertical = r.vertical }
+    if background == nil { background = PageReader.background(frame) }
     pageFrame = frame
     if let r = lastRect { onPage?(id, r) }
   }
