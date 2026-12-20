@@ -57,7 +57,20 @@
 
 - **Play ブックスのフレーム:** 最上位は `play.google.com/books/reader`、本文とページ表示は `books.googleusercontent.com` のフレームの中。ローダーは全フレームに入り、本体(main.js)は本文のあるフレームでだけ動く
 - **ビルド工程なし。** ES モジュールをそのまま読む。ストア版かどうかは manifest の `update_url` の有無で見分ける(`IS_STORE_BUILD`・`src/shell/build.js`)
-- **核(`src/core/`・v0.32.4・#73):** 端末に依らない計算(セッションの状態機械・θ・S・制御器・階段法・記録の形・要約・記憶・本棚・サーバとの通信・設定の値)。chrome・IndexedDB・ページの DOM に触らず、端末で替わるもの(記録の表 `db`・小さな値の置き場 `kv`・本の窓の操作 `host`・拡大 `zoom`・殻の素性 `env`)は口(`core/ports.js`)を通す。Web の標準の機能(fetch・setTimeout・URL・crypto)は核からそのまま使う。拡張の殻は `src/shell/`(`kv`・`env`・`db` の差し込みと `IS_STORE_BUILD`。アプリは同じ道に自分の版のファイルを置いて差し替える)と `background/session.js`(タブの見分け・loader の差し込み・見張りの alarm とバッジ・タブの出来事を離脱・戻り・めくり・終わりに直す。核と同じ1本の列に並べる)。Mac と Android のアプリ(#67・#69)は `core/` を写して同梱し、口に自分の中身を差し込む。核が chrome なしで動くことと、核の外を読み込まないことは `tests/extension/core.test.mjs` が見る
+- **核(`src/core/`・v0.32.4・#73):** 端末に依らない計算(セッションの状態機械・θ・S・制御器・階段法・記録の形・要約・記憶・本棚・サーバとの通信・設定の値)。chrome・IndexedDB・ページの DOM に触らず、端末で替わるもの(記録の表 `db`・小さな値の置き場 `kv`・本の窓の操作 `host`・拡大 `zoom`・殻の素性 `env`)は口(`core/ports.js`)を通す。Web の標準の機能(fetch・setTimeout・URL・crypto)は核からそのまま使う。拡張の殻は `src/shell/`(`kv`・`env`・`db` の差し込みと `IS_STORE_BUILD`。アプリは同じ道に自分の版のファイルを置いて差し替える)と `background/session.js`(タブの見分け・loader の差し込み・見張りの alarm とバッジ・タブの出来事を離脱・戻り・めくり・終わりに直す。核と同じ1本の列に並べる)。画面と本の上の絵からの頼みごと(θ・目標・最初の設定・クイズ・問い・うんちく・全消去 …)の中身は `core/handlers.js`(v0.32.5)で、Service Worker は送り元を見分けて(拡張のページか・どのタブか・「計測しますか?」の確かな送り元か)渡すだけ。ダッシュボードとオンボーディングも口(`db`・`kv`・`env`・画面からの頼み `ui`)だけを使う。Mac と Android のアプリ(#67・#69)は `core/` を写して同梱し、口に自分の中身を差し込む。核が chrome なしで動くことと、核の外を読み込まないことは `tests/extension/core.test.mjs` が見る
+
+### Mac アプリ(`mac/`・#74)
+
+本体は Mac アプリ(#67)。App Store に出すので、最初から App Sandbox の中で動く(権限は外への通信と、本人が選んだファイルだけ・`mac/App/Yomirin.entitlements`)。メニューバーに常駐する(Dock に出さない)。Xcode のプロジェクト(`mac/project.yml` から XcodeGen で作る。`.xcodeproj` は repo に入れない)に、アプリの入口・Info.plist・権限だけを置き、殻の部品とテストは Swift Package(`mac/YomirinKit/`)。核と画面の JS は、ビルドの1段(`mac/scripts/copy-web.sh`)が .app の中へ写す。
+
+- **核は JavaScriptCore(JSContext)で動かす。** 組むときに `tools/apps/bundle.mjs` が `apps/shared/shell/host.js` から読み込みをたどって1つのスクリプトにまとめ、素の JSContext に無いもの(setTimeout・crypto・TextEncoder・AbortController)は前置き(`apps/shared/shell/jsc-prelude.js`)で足す。Swift と JS のやりとりは JSON の文字列だけ。見えない WKWebView と測り比べて決めた(起動 5 ms 対 150〜250 ms・メモリ 45 MB 対 157 MB・隠しても時計が遅れない。#74)
+- **殻(Swift)がするのは、出来事を核へ渡すことと、頼まれたことを返すことだけ。** 決めるのは核。殻とつなぐ所は `apps/shared/app-shell.js`(拡張の `background/session.js` と Service Worker にあたる。Android も同じものを使う): 前の窓の知らせを離脱・戻り・終わりと「計測しますか?」に直し、鼓動の見回り(20 秒ごと)は、計測中で本の窓が前にあるときだけ殻に「最後の操作からの秒」をたずねる(Play ブックスと同じ 90 秒の定義)
+- **口の中身:** 記録の表 `db` と設定 `kv` は SQLite(`apps/shared/sqlite-ports.js`。表・鍵・索引の並びは IndexedDB と同じ。本の鍵の列は `page_id` のまま、値は SHA-256(アプリ:正規化した書名))。サーバへの通信は殻の URLSession から(`apps/shared/shell/fetch.js` → `ServerFetch.swift`。送り先はよみりんのサーバだけ。WebView から直に送るとサーバの CORS で断られる)。拡大 `zoom` は無し
+- **前の窓を見る:** 前のアプリが替わった通知と 1 秒ごとの CGWindowList。本のアプリ(Kindle・Apple Books・Chrome で題が「- Google Play ブックス」・プレビューの PDF)の窓だけ、題から書名を切り出す(`ReadingApps.swift`)。ほかのアプリの題は読まない。題を読むには画面収録の許可が要る。Kindle は本を開いても窓の題が「Kindle」のままなので、前にある間だけ 2 秒ごとに、窓の上と下の細い帯(上 120pt・下 50pt)だけを ScreenCaptureKit で撮り、端末の中の文字認識(Vision)で読む(`BookBands.swift`)。下の帯にページ・位置・% があれば本の窓で、書名は上の帯の真ん中にあり、下と同じ小さい字の行(柱)。撮った絵と読んだ文字はその場で捨て、残すのは書名だけ(帯にかかった本文の切れ端は使わない)。下の帯の絵が前と同じなら読み直さない(撮るだけで 0.03 秒ほど)。書名の読み違い(編集距離が 1/4 以下)は前の書名のまま、本の形が 3 回続けて読めなければ本を離れたとみなす。ほかのアプリの中身をアクセシビリティで読まない
+- **画面:** ダッシュボードと「はじめに」は、拡張の画面のファイルをそのまま WKWebView で `yomirin://app/` から開く(コードはダウンロードしない)。拡張の `src/shell/` を、組むときにアプリの版(`apps/shared/shell/`)を読む1行に差し替える。頼みごとの中身は核の `core/handlers.js` で、殻は送り元(画面か・本の上の絵か)を分けて渡すだけ
+- **本の上の絵:** 本の窓と同じ位置の、透明でクリックを下へ通す板(`OverlayPanel.swift`。SwiftUI の `WebView` を公開の `webViewContentBackground(.hidden)` で透かす)。いまは何も描かず、核からの合図を受けて畳むだけ。いまの演出(余白にだけ描く・§6・docs/style.md §7)は本文の枠の位置が要るので、段3(#75)で拡張の `margin.js` を載せる
+- **拡張の記録の取り込み:** ダッシュボードの書き出し(JSON)を、アプリに読書の記録がまだ無いときだけ、鍵のまま入れる(`apps/shared/import.js`)。同意などの設定は入っていない(アプリの「はじめに」で選び直す)
+- **不変条件との関係:** 1 読書アプリには何もしない(描くのは重ねた板だけ)。2 セッションの外で見るのは前の窓が本か・書名だけで、操作の秒はたずねない(`tests/apps/app-shell.test.mjs`)。始まりは本人の操作だけ(「計測しますか?」の「はい」か、メニューの「読む」)。3・7・8 は核が同じなので変わらない。殻はよみりんのサーバ以外へ送らない
 
 ### 論理パイプライン
 
@@ -598,6 +611,7 @@ recalls       想起の記録(追記のみ) { recall_id, item_id, kind, page_id,
 | 12/06 | v0.32.1 | 突然クイズの答えの記録(`quiz_attempts`・`quiz_answered`)に、問いを作ったページ(`source_turn`: セッションで何ページ目か)と、何ページ前に読んだか(`turns_ago`)を足した。問いはストックから最大6めくり後に出るので、直前のページの問いではない。`page_read` にもセッションで何ページ目か(`turn`)を足し、作ったページと結べるようにした(#60)。記録はローカルだけで、外へ送るものは変えない |
 | 12/06 | v0.32.2 | めくるたびの突然クイズの抽選を `quiz_draw` に残すようにした: そのめくりの番号・実際に使った確率・0 のときの理由(θ=0・ほかの演出中・めくりが少ない・問いが無い・2分空いていない)・当たったか(#60)。180日で消す細かい計測に入れる。固定則のあいだも、階段法の事後分布を、実際に掛けた θ で並走して更新するようにした(θ は動かさない・#3)。記録はローカルだけで、外へ送るもの・出し方・θ の動きは変えない |
 | 12/15 | v0.32.4 | 端末に依らない計算を核(`src/core/`)に切り出した(#73・Mac と Android のアプリで同じものを動かすため)。純粋なモジュール(controller・staircase・ai・book-scale・kpi・library・memory・mirror・telemetry・server・config・events・fsrs・time)と state の初期値(`core/state.js`)を移し、session.js を核(状態機械・記録・制御)と拡張の殻(`background/session.js`: タブ・差し込み・alarm・バッジ・タブの出来事)に割った。核は口(`core/ports.js`: db・kv・host・zoom・env)だけを通して外に触る。動きは変えない(replay の表・記録の形・外へ送るもの・θ はそのまま。全テストが通り、核だけを chrome の無い Node で1セッション回すテストを足した) |
+| 12/15 | v0.32.5 | 画面と本の上の絵からの頼みごとの中身を、Service Worker から核(`core/handlers.js`)に移した(#74・アプリでも同じものを使うため)。送り元の見分け(拡張のページか・どのタブか)は殻に残す。ダッシュボードとオンボーディングは口(`db`・`kv`・`env`・`ui`)だけを使う。本棚の「本か」(`isBookPage`)は、アプリの本の鍵(`kindle:`・`books:`・`play_books:`・`pdf:` + 書名)も本と見る。拡張の動きは同じ。開始を断るときの文言だけ「ほかのタブで計測しています」→「ほかの本で計測しています」 |
 | 12/06 | v0.32.3 | 本物の Play ブックスで、読む速さの標本(`page_read`)が一つも記録されていなかったのを直した(#65)。ページ送りの合図(`rs_page_turn`)はタブの URL の変化から来るので、新しいページが出たあとに届くことがあり、その瞬間に見えている段落で語数を数えていたため 0 語になって送っていなかった。見えている段落が変わるたびに控えておき、そのページでいちばん長く見えていた段落の語数を使う(`content/page-sample.js`)。開発版は、めくるたびにコンソールへ `ページの標本` を出し、6 回めくっても標本が 0 なら警告する。記録の形・外へ送るもの・θ は変えない。直すと `pages_read`・`pace_wpm`・`state.pace`・S の steady 項・速さに合わせたくまの出し方(v0.24)に値が入り始める |
 
 ### これから
