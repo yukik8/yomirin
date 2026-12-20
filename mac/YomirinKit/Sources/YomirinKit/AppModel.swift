@@ -19,6 +19,7 @@ public final class AppModel {
   let webRoot: URL
   let watcher = FrontWindowWatcher()
   let prompt = PromptPanel()
+  let pageWatcher = PageWatcher()
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
@@ -49,6 +50,14 @@ public final class AppModel {
     }
     watcher.onChange = { [weak self] book in self?.frontChanged(book) }
     watcher.onClosed = { [weak self] id in self?.windowClosed(id) }
+    pageWatcher.onText = { [weak self] id, rect in
+      guard let self, self.overlay?.windowID == id else { return }
+      self.overlay?.send(["type": "rs_text", "rect": rect.dict])
+    }
+    pageWatcher.onTurn = { [weak self] id in
+      Self.debug("めくり")
+      Task { _ = try? await self?.core.invoke("onTurn", [id]) }
+    }
     Task { [weak self] in
       guard let self else { return }
       await self.core.whenReady()
@@ -164,11 +173,15 @@ public final class AppModel {
     case "indicator":
       measuring = args.first as? Bool ?? false
       onIndicator?(measuring)
+      // 撮るのは計測中だけ(不変条件 2)。始まりは overlay.attach、終わりはここ
+      if !measuring { pageWatcher.stop() }
       return nil
     case "overlay.attach":
       let id = Self.int(args, 0)
       overlayPanel().attach(windowID: id, bounds: front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       startFollowing()
+      let insets = books[id].flatMap { b in ReadingApps.all.first { $0.site == b.site } }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0)
+      pageWatcher.start(windowID: id, insets: insets) { [weak self] in self?.front?.windowID == id }
       return nil
     case "overlay.send":
       if let msg = args.count > 1 ? args[1] as? [String: Any] : nil, overlay?.windowID == Self.int(args, 0) {
@@ -208,6 +221,7 @@ public final class AppModel {
     switch method {
     case "overlay.done":
       Self.debug("重ねた絵: 畳んだ")
+      pageWatcher.stop()
       overlay?.detach()
       followTimer?.invalidate()
       followTimer = nil
@@ -215,6 +229,11 @@ public final class AppModel {
     case "ui.send":
       guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
       return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id])
+    case "settings":
+      // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
+      var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
+      if let text = pageWatcher.text { r["text"] = text.dict }
+      return r
     case "log":
       NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
       return nil

@@ -1,7 +1,7 @@
 // 本の窓に重ねる窓(#74・アーキテクチャの ㉑㉒)。本の窓と同じ位置・大きさの、透明で前のアプリを奪わない板。
 // クリックは下の本へ通す(板の ignoresMouseEvents。カードの所だけ受けるのは、クイズを出す段3(#75)から)。
 // 中は SwiftUI の WebView(WebPage)で apps/shared/overlay/overlay.html を開き、核からの合図を __overlay(msg) で渡す。
-// いまは何も描かない(演出は本文の枠の位置が分かる段3(#75)から)。
+// 描くのは読書中の演出(overlay.js)。セッションごとに開き直す(拡張で content script をセッションごとに入れるのと同じ)。
 // 背景を透かすのは公開の webViewContentBackground(.hidden)(macOS 26)。前は WKWebView の非公開の drawsBackground だった。
 // 読書アプリには何もしない(不変条件 1)。
 
@@ -35,12 +35,14 @@ public final class OverlayPanel {
     let host = NSHostingView(rootView: WebView(page).webViewContentBackground(.hidden))
     host.layer?.backgroundColor = .clear
     panel.contentView = host
-    page.load(URLRequest(url: URL(string: "\(WebAssets.origin)/apps/shared/overlay/overlay.html")!))
   }
 
-  /// セッションの本の窓に重ねる。
+  static let url = URL(string: "\(WebAssets.origin)/apps/shared/overlay/overlay.html")!
+
+  /// セッションの本の窓に重ねる。絵は開き直す(前のセッションの演出を持ち越さない)。
   public func attach(windowID: Int, bounds: CGRect?) {
     self.windowID = windowID
+    page.load(URLRequest(url: Self.url))
     follow(bounds)
   }
 
@@ -54,10 +56,11 @@ public final class OverlayPanel {
     panel.orderFrontRegardless()
   }
 
-  /// 畳む(終わりの演出のあと)。
+  /// 畳む(終わりの演出のあと)。絵も空にする。
   public func detach() {
     windowID = nil
     panel.orderOut(nil)
+    page.load(URLRequest(url: URL(string: "about:blank")!))
   }
 
   /// 核からの合図を重ねた絵へ。

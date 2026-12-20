@@ -6,6 +6,8 @@
 //   ① onFront(book)       前の窓が替わった。book は本の窓 { window_id, site, title, key } か null(本でない。題は渡さない)
 //   ⑭ 鼓動の見回り        計測中で本の窓が前のときだけ、殻に「最後の操作からの秒」をたずねる(セッションの外では聞かない)
 //      onClosed(window_id) 本の窓が閉じた
+//      onTurn(window_id)   本の窓でめくった(殻が撮ったコマで見つけた・#75)。計測中の窓なら、記録してから本の上の絵に知らせる
+//      overlaySettings()   本の上の絵が始めにたずねる、θ 以外の設定(デモ・めくりの演出の置き場所)
 //      start(window_id)    メニューの「読む」/ fromPrompt(window_id) 「計測しますか?」の「はい」
 //      fromPage(msg)       画面(ダッシュボード・オンボーディング)からの頼み / fromOverlay(msg, window_id) 本の上の絵から
 //
@@ -19,7 +21,7 @@ import { installPorts } from '../../extension/src/core/ports.js';
 import * as core from '../../extension/src/core/session.js';
 import { EventType, EndReason, SessionState, Msg } from '../../extension/src/core/events.js';
 import { createHandlers } from '../../extension/src/core/handlers.js';
-import { SESSION, readStartPrompt } from '../../extension/src/core/config.js';
+import { SESSION, readStartPrompt, readDemoFlag, readTurnFxMode } from '../../extension/src/core/config.js';
 import { sqlitePorts } from './sqlite-ports.js';
 import { importExtensionExport } from './import.js';
 
@@ -96,11 +98,24 @@ export function createAppShell(native) {
     if (s && s.state !== SessionState.ENDED && s.tab_id === windowId) await core.inner.endSession(EndReason.CLOSE);
   });
 
+  /**
+   * めくった(#75)。拡張で Play ブックスのページ送りを見たときと同じく、無操作の判定を延ばして記録し、
+   * 本の上の絵に rs_page_turn を送る。計測中の窓が前にあるときだけ(離脱中のめくりは数えない)。
+   */
+  const onTurn = core.serial(async (windowId) => {
+    const s = await core.inner.getCurrent();
+    if (!s || s.state !== SessionState.ACTIVE || s.tab_id !== windowId || front !== windowId) return false;
+    await core.inner.pageTurn(s);
+    return true;
+  });
+
   return {
     ready,
     onFront,
     tick,
     onClosed,
+    onTurn,
+    overlaySettings: async () => ({ demo: await readDemoFlag(), turn_mode: await readTurnFxMode() }),
     /** メニューの「読む」(前の本の窓で始める。前が本でなければ投げる)。 */
     start: async (windowId = front) => {
       if (windowId == null) throw new Error('本を前に出してから始めてください');
