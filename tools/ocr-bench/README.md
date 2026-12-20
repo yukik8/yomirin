@@ -80,3 +80,9 @@ python3 tools/ocr-bench/bench.py --work /tmp/ocr-work 画像...
 - 縦書きだけ。横書きのページでは列を見つけられない(行を横の筋で数える作りが要る)
 - 本文の範囲(上下 7%)と明るさのしきい値は、Kindle の Mac アプリ・Apple Books の窓を撮った画像で決めた。別のアプリでは表の「列に入らない行」と列の数を目で確かめる
 - `read.swift` は `-parse-as-library` を付けてコンパイルする(エディタが `@main` に出す指摘はそのため)
+
+## Mac アプリに移したもの(#75)
+
+列の見つけ方・ふりがなの塗りつぶし・列への振り分け・読み直しは、Mac アプリの `mac/YomirinKit/Sources/YomirinKit/PageReader.swift` に移した。
+同じ画像を Swift で読むには `cd mac/YomirinKit && swift run -c release yomirin-frames --out 道 画像...`(読んだ本文を1ページ1ファイルで書く)。
+2026-12-21、同じ本の Kindle の4ページ(白い背景)で、bench.py の誤り率 0.36%(3,027字中11字)に対して Swift は 0.26%(3,026字中8字)。

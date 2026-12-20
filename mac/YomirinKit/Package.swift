@@ -13,5 +13,7 @@ let package = Package(
   targets: [
     .target(name: "YomirinKit", linkerSettings: [.linkedLibrary("sqlite3")]),
     .testTarget(name: "YomirinKitTests", dependencies: ["YomirinKit"]),
+    // 開発用: 録ったコマを流して、めくり・本文の枠・列・読みを確かめる(アプリには入らない)
+    .executableTarget(name: "yomirin-frames", dependencies: ["YomirinKit"]),
   ]
 )

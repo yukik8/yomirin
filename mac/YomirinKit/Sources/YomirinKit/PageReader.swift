@@ -163,12 +163,19 @@ public enum PageReader {
     config.height = Int(rect.height * scale)
     config.showsCursor = false
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    guard var frame = PageFrames.gray(image, scale: scale) else { return ReadPage(vertical: text.vertical, lines: []) }
-    var page = text.vertical ? try await readVertical(&frame) : try await readHorizontal(frame)
-    // 箱を窓の pt に直す
+    var page = try await read(image: image, scale: scale, vertical: text.vertical, origin: rect.origin)
+    page.ms = Int(Date().timeIntervalSince(t0) * 1000)
+    return page
+  }
+
+  /// 本文の枠を撮った絵を読む(撮る所と、録ったコマを流す道具で同じ)。箱は origin を足した pt。
+  public static func read(image: CGImage, scale: CGFloat, vertical: Bool, origin: CGPoint = .zero) async throws -> ReadPage {
+    let t0 = Date()
+    guard var frame = PageFrames.gray(image, scale: scale) else { return ReadPage(vertical: vertical, lines: []) }
+    var page = vertical ? try await readVertical(&frame) : try await readHorizontal(frame)
     page.lines = page.lines.map { l in
       var l = l
-      l.box = CGRect(x: rect.minX + l.box.minX / scale, y: rect.minY + l.box.minY / scale, width: l.box.width / scale, height: l.box.height / scale)
+      l.box = CGRect(x: origin.x + l.box.minX / scale, y: origin.y + l.box.minY / scale, width: l.box.width / scale, height: l.box.height / scale)
       return l
     }
     page.ms = Int(Date().timeIntervalSince(t0) * 1000)
