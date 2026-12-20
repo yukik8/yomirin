@@ -37,6 +37,8 @@ public enum BookBands {
 
   /// 撮る帯の高さ(pt)。上は窓の題と柱、下はページと %(本文の下の端にかからない高さ)。
   static let topHeight: CGFloat = 120
+  /// 柱(書名)が出る帯の下の端(pt)。ここより下は本文(ReadingApps の本文の上の余白と同じ)
+  static let headerBottom: CGFloat = 90
   static let bottomHeight: CGFloat = 50
 
   /// 本の窓を見るたびに読む。文字認識は重い(帯1本で 0.2 秒ほど)ので、下の帯の絵が前と同じ(ページも画面も
@@ -95,12 +97,15 @@ public enum BookBands {
     info.isBook = !chrome.isEmpty
     if info.isBook { info.chromeHeight = chrome.reduce(0, +) / CGFloat(chrome.count) }
     guard let h = info.chromeHeight ?? chromeHeight else { return info }
+    // 書名(柱)は、本文より上の帯(headerBottom まで)の真ん中の行。字はページの行より少し大きいことがある
+    // (字の大きさの設定で 1.2〜1.5 倍)。大きすぎる行(章の見出し)と小さすぎる行(ふりがな)は外す
     info.title = top
       .filter { line in
         let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !t.isEmpty && t.lowercased() != "kindle"
           && abs(line.box.midX - width / 2) <= width * 0.06
-          && abs(line.box.height - h) <= h * 0.3
+          && line.box.maxY <= headerBottom
+          && line.box.height >= h * 0.7 && line.box.height <= h * 2
       }
       .min { $0.box.minY < $1.box.minY }
       .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }

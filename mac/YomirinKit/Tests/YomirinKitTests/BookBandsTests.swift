@@ -43,12 +43,25 @@ struct BookBandsTests {
     #expect(!BookBands.parse(top: [], bottom: [L("売上 30% 増", pages.box)], width: width).isBook)
   }
 
-  @Test("真ん中に無い行・字の大きさが違う行は書名にしない。候補が2つなら上のもの")
+  @Test("字の大きさを上げた本: 柱はページの行より大きくても書名。本文の上の端の行は書名にしない")
+  func titleLarger() {
+    // 字の大きさを上げた窓(1173×842pt)で読めた大きさ
+    let head = L("みどりの舟", CGRect(x: 525, y: 58, width: 120, height: 13.7))
+    let body = L("あいうえお", CGRect(x: 560, y: 103, width: 90, height: 13.6))
+    let pages = L("23ページ中の3ページ目", CGRect(x: 144, y: 807, width: 108, height: 10.0))
+    let percent = L("7%", CGRect(x: 1010, y: 807, width: 18, height: 8.5))
+    #expect(BookBands.parse(top: [body, head], bottom: [pages, percent], width: 1173).title == "みどりの舟")
+    #expect(BookBands.parse(top: [body], bottom: [pages, percent], width: 1173).title == nil)
+  }
+
+  @Test("真ん中に無い行・字の大きさが違う行・本文の行は書名にしない。候補が2つなら上のもの")
   func titlePick() {
     let left = L("みどりの舟", CGRect(x: 40, y: 61, width: 93, height: 11.5))
     #expect(BookBands.parse(top: [left], bottom: [pages], width: width).title == nil)
-    let second = L("第一章", CGRect(x: 525, y: 80, width: 60, height: 11.5))
+    let second = L("第一章", CGRect(x: 525, y: 70, width: 60, height: 11.5))
     #expect(BookBands.parse(top: [second, head], bottom: [pages], width: width).title == "みどりの舟")
+    let big = L("みどりの舟", CGRect(x: 480, y: 40, width: 150, height: 30))
+    #expect(BookBands.parse(top: [big], bottom: [pages], width: width).title == nil)
     // 上の帯だけを後から読むとき(字の高さは下の帯で読んだもの)
     #expect(BookBands.parse(top: [titleBar, head], bottom: [], width: width, chromeHeight: 11.5).title == "みどりの舟")
   }
