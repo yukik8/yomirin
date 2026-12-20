@@ -53,6 +53,7 @@ public final class AppModel {
       guard let self else { return }
       await self.core.whenReady()
       Self.debug("核が動いた(鼓動の見回り \(Int(self.core.tickMs)) ms)")
+      Self.debug("画面収録の許可: \(CGPreflightScreenCaptureAccess() ? "あり" : "なし")")
       self.watcher.start()
       self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.tick() }

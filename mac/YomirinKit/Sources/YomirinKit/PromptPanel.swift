@@ -17,9 +17,14 @@ public final class PromptPanel {
     close()
     self.onAnswer = onAnswer
     isShowingFor = windowID
-    let label = NSTextField(wrappingLabelWithString: "「\(title)」を計測しますか?")
+    let label = NSTextField(wrappingLabelWithString: "「\(Self.short(title))」を計測しますか?")
     label.font = .systemFont(ofSize: 13)
-    label.preferredMaxLayoutWidth = 260
+    // 文の幅に合わせる(長ければ折り返す)。幅を決めないと、板が狭くなって両端が切れる
+    let fit = label.sizeThatFits(NSSize(width: Self.maxTextWidth, height: .greatestFiniteMagnitude))
+    let width = ceil(min(fit.width, Self.maxTextWidth))
+    label.preferredMaxLayoutWidth = width
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.widthAnchor.constraint(equalToConstant: width).isActive = true
     let yes = NSButton(title: "はい", target: self, action: #selector(answerYes))
     yes.keyEquivalent = "\r"
     let no = NSButton(title: "いいえ", target: self, action: #selector(answerNo))
@@ -29,9 +34,18 @@ public final class PromptPanel {
     stack.orientation = .vertical
     stack.alignment = .trailing
     stack.spacing = 10
-    stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+    // 余白は外の箱で取る(NSStackView の edgeInsets は、右寄せのとき左の余白が効かず、文が切れる)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    let box = NSView()
+    box.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
+      stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -14),
+    ])
 
-    let size = stack.fittingSize
+    let size = box.fittingSize
     let p = NSPanel(
       contentRect: NSRect(origin: .zero, size: size),
       styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
@@ -44,7 +58,7 @@ public final class PromptPanel {
     p.hidesOnDeactivate = false
     p.becomesKeyOnlyIfNeeded = true
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    p.contentView = stack
+    p.contentView = box
     p.setFrameOrigin(Self.origin(for: size, near: bounds))
     p.orderFrontRegardless()
     panel = p
@@ -55,6 +69,13 @@ public final class PromptPanel {
     panel = nil
     onAnswer = nil
     isShowingFor = nil
+  }
+
+  static let maxTextWidth: CGFloat = 280
+
+  /// 長い書名は後ろを省く(板が本を覆わないように)。
+  static func short(_ title: String) -> String {
+    title.count > 40 ? String(title.prefix(39)) + "…" : title
   }
 
   /// 本の窓の右上(少し内側)。CG の座標(左上が原点)を AppKit の座標(左下が原点)に直す。

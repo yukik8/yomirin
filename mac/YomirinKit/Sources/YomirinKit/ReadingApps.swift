@@ -5,7 +5,8 @@
 //   - Chrome: いま開いているタブの題がそのまま窓の題。Play ブックスは「書名 - Google Play ブックス」
 //   - プレビュー: ファイル名
 //   - Apple Books: ライブラリの窓の題は左の欄の名前(「検索」など)。本の窓は書名(と見込む)
-//   - Kindle(com.amazon.Lassen): ライブラリの窓は「Kindle」。本の窓は書名(と見込む)
+//   - Kindle(com.amazon.Lassen): 本を開いても窓の題は「Kindle」のまま(2026-12-20 に本物で確かめた)。
+//     本の窓かどうかと書名は、窓の上と下の帯を読んで見分ける(BookBands)
 
 import CoreGraphics
 import Foundation
@@ -16,6 +17,9 @@ public struct ReadingApp: Sendable, Equatable {
   public let bundleIDs: Set<String>
   /// 窓の題から書名を切り出す。本の窓でなければ nil。
   let parse: @Sendable (String) -> String?
+
+  /// 窓の題に書名が出ないので、窓の帯を読んで見分ける(Kindle)。
+  public var readsBands: Bool { site == "kindle" }
 
   public static func == (a: ReadingApp, b: ReadingApp) -> Bool { a.site == b.site }
 }

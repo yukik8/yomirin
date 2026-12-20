@@ -1,6 +1,7 @@
 // 前の窓を見張る(#74・アーキテクチャの ①)。前のアプリが替わった通知と、1 秒ごとの見回りで、前の窓が本か、
 // どの本かを知らせる。本のアプリの窓でなければ、窓の題は読まない(題を読むのは本のアプリのときだけ)。
 // 窓の題を読むには「画面収録」の許可が要る(無ければ題は空で、本とは見分けられない)。
+// 窓の題に書名が出ない Kindle は、前にある間だけ 2 秒ごとに窓の上と下の帯を読んで見分ける(BookBands)。
 
 import AppKit
 import CoreGraphics
@@ -16,6 +17,13 @@ public final class FrontWindowWatcher {
   private var observer: NSObjectProtocol?
   private var last: BookWindow??
   private var known: Set<Int> = []
+
+  // 帯を読む本のアプリ(Kindle)
+  private let reader = BookBands.Reader()
+  private var tracker = BookBands.Tracker()
+  private var reading = false
+  private var lastRead = Date.distantPast
+  static let bandInterval: TimeInterval = 2
 
   public init() {}
 
@@ -38,21 +46,59 @@ public final class FrontWindowWatcher {
     observer = nil
   }
 
-  /// いま前にある本の窓(無ければ nil)。
-  public static func frontBook() -> BookWindow? {
-    guard let app = NSWorkspace.shared.frontmostApplication,
-          ReadingApps.app(bundleID: app.bundleIdentifier) != nil else { return nil }
+  struct Front {
+    let app: ReadingApp
+    let bundleID: String?
+    let title: String?
+    let id: Int
+    let bounds: CGRect
+  }
+
+  /// いま前にある本のアプリの窓(本のアプリでなければ nil。題はまだ見分けない)。
+  static func frontWindow() -> Front? {
+    guard let running = NSWorkspace.shared.frontmostApplication,
+          let app = ReadingApps.app(bundleID: running.bundleIdentifier) else { return nil }
     // 画面の上の窓は手前から順に並ぶ。前のアプリのいちばん手前のふつうの窓(layer 0)を見る
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     guard let w = list.first(where: {
-      ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
+      ($0[kCGWindowOwnerPID as String] as? pid_t) == running.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
     }) else { return nil }
-    return ReadingApps.book(
-      bundleID: app.bundleIdentifier,
-      windowTitle: w[kCGWindowName as String] as? String,
-      windowID: w[kCGWindowNumber as String] as? Int ?? 0,
+    return Front(
+      app: app,
+      bundleID: running.bundleIdentifier,
+      title: w[kCGWindowName as String] as? String,
+      id: w[kCGWindowNumber as String] as? Int ?? 0,
       bounds: bounds(of: w)
     )
+  }
+
+  /// いま前にある本の窓(無ければ nil)。帯を読むアプリは、読んだ結果(少し遅れる)で答える。
+  func frontBook() -> BookWindow? {
+    guard let w = Self.frontWindow() else { return nil }
+    if let book = ReadingApps.book(bundleID: w.bundleID, windowTitle: w.title, windowID: w.id, bounds: w.bounds) { return book }
+    guard w.app.readsBands else { return nil }
+    readBandsIfDue(w.id)
+    guard tracker.windowID == w.id, let title = tracker.title else { return nil }
+    return BookWindow(site: w.app.site, title: title, windowID: w.id, bounds: w.bounds)
+  }
+
+  /// 帯を読む(2 秒ごと。知らない窓ならすぐ)。読み終えたら見回りをもう1回する。
+  private func readBandsIfDue(_ id: Int) {
+    guard !reading, tracker.windowID != id || Date().timeIntervalSince(lastRead) >= Self.bandInterval else { return }
+    reading = true
+    let withTitle = tracker.wantsTitle(windowID: id)
+    Task { [weak self] in
+      guard let self else { return }
+      let info = try? await self.reader.read(windowID: id, withTitle: withTitle)
+      let before = self.tracker.title
+      self.tracker.update(windowID: id, info: info)
+      if self.tracker.title != before {
+        AppModel.debug("帯: \(self.tracker.title.map { "本の窓(書名 \($0.count) 字)" } ?? (info == nil ? "撮れない" : "本ではない"))")
+      }
+      self.lastRead = Date()
+      self.reading = false
+      self.poll()
+    }
   }
 
   /// その窓がまだあるか(画面に出ていなくても、閉じていなければ true)。
@@ -73,7 +119,7 @@ public final class FrontWindowWatcher {
   }
 
   private func poll() {
-    let book = Self.frontBook()
+    let book = frontBook()
     if let book { known.insert(book.windowID) }
     for id in known where id != book?.windowID && !Self.windowExists(id) {
       known.remove(id)
