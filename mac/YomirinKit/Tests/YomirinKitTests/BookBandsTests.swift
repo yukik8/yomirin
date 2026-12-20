@@ -56,7 +56,7 @@ struct BookBandsTests {
   @Test("書名の読み違いは同じ本、大きく違えば別の本")
   func similar() {
     #expect(BookBands.similar("みどりの舟", "みどりの舟"))
-    #expect(BookBands.similar("ゴーシュの朝", "ゴ一シュの朝"))
+    #expect(BookBands.similar("ローマの朝", "ロ一マの朝"))
     #expect(BookBands.similar("Moby Dick", "moby  dick"))
     #expect(!BookBands.similar("みどりの舟", "あおい鳥"))
     #expect(!BookBands.similar("", "あおい鳥"))
@@ -67,19 +67,19 @@ struct BookBandsTests {
     var t = BookBands.Tracker()
     let book = { (title: String?) in BookBands.Info(isBook: true, title: title) }
     #expect(t.wantsTitle(windowID: 7))
-    t.update(windowID: 7, info: book("ゴーシュの朝"))
-    #expect(t.title == "ゴーシュの朝")
+    t.update(windowID: 7, info: book("ローマの朝"))
+    #expect(t.title == "ローマの朝")
     #expect(!t.wantsTitle(windowID: 7))
-    t.update(windowID: 7, info: book("ゴ一シュの朝"))
-    #expect(t.title == "ゴーシュの朝")
+    t.update(windowID: 7, info: book("ロ一マの朝"))
+    #expect(t.title == "ローマの朝")
     // 下の帯が隠れた(2回)→ まだ本。次は書名も読み直す
     t.update(windowID: 7, info: BookBands.Info())
     t.update(windowID: 7, info: nil)
-    #expect(t.title == "ゴーシュの朝")
+    #expect(t.title == "ローマの朝")
     #expect(t.wantsTitle(windowID: 7))
     // 書名が読めない本の形 → 前の書名のまま
     t.update(windowID: 7, info: book(nil))
-    #expect(t.title == "ゴーシュの朝")
+    #expect(t.title == "ローマの朝")
     // ライブラリへ戻った(3回続けて本でない)→ 本を離れた
     for _ in 0..<3 { t.update(windowID: 7, info: BookBands.Info()) }
     #expect(t.title == nil)
