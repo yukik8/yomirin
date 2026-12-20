@@ -18,9 +18,14 @@ public final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
   /// WebView の設定に、yomirin:// の読み込み口と __native を差し込む。
   public static func configure(_ config: WKWebViewConfiguration, assets: WebAssets, env: [String: Any], handler: @escaping Handler) {
     config.setURLSchemeHandler(assets, forURLScheme: WebAssets.scheme)
+    install(on: config.userContentController, env: env, handler: handler)
+  }
+
+  /// __native と __yomirin だけを差し込む(読み込み口は別に置くとき。SwiftUI の WebPage)。
+  public static func install(on controller: WKUserContentController, env: [String: Any], handler: @escaping Handler) {
     let bridge = NativeBridge(handler: handler)
-    config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: name)
-    config.userContentController.addUserScript(WKUserScript(source: bootstrap(env: env), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    controller.addScriptMessageHandler(bridge, contentWorld: .page, name: name)
+    controller.addUserScript(WKUserScript(source: bootstrap(env: env), injectionTime: .atDocumentStart, forMainFrameOnly: true))
   }
 
   static func bootstrap(env: [String: Any]) -> String {
