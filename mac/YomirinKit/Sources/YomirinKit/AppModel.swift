@@ -31,6 +31,10 @@ public final class AppModel {
 
   /// 計測中の印が替わった(メニューバーの絵を替える)。
   public var onIndicator: ((Bool) -> Void)?
+  #if DEBUG
+  /// 開発版だけ: 試しの記録(本人の記録と別のファイル)。最初の設定を自動で済ませ、「計測しますか?」に自動で「はい」と答える
+  public var testProfile = false
+  #endif
 
   public init(webRoot: URL, database: URL, env: [String: Any]) throws {
     try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -54,6 +58,7 @@ public final class AppModel {
       guard let self, self.overlay?.windowID == id else { return }
       self.overlay?.send(["type": "rs_text", "rect": rect.dict])
     }
+    pageWatcher.onPage = { [weak self] id, rect in self?.readPage(id, rect) }
     pageWatcher.onTurn = { [weak self] id in
       Self.debug("めくり")
       Task { _ = try? await self?.core.invoke("onTurn", [id]) }
@@ -67,6 +72,12 @@ public final class AppModel {
       self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.tick() }
       }
+      #if DEBUG
+      if self.testProfile {
+        await self.debugOnboard()
+        return
+      }
+      #endif
       if !(await self.onboarded()) { self.open(.onboarding) }
     }
   }
@@ -82,6 +93,13 @@ public final class AppModel {
       let res = try? await self.core.invoke("onFront", [book.map(Self.dict) ?? NSNull()]) as? [String: Any]
       guard let p = res?["prompt"] as? [String: Any], let id = (p["window_id"] as? NSNumber)?.intValue,
             let b = self.books[id], self.front?.windowID == id else { return }
+      #if DEBUG
+      if self.testProfile {
+        Self.debug("試し: 「計測しますか?」に「はい」")
+        _ = try? await self.core.invoke("fromPrompt", [id])
+        return
+      }
+      #endif
       self.prompt.show(title: b.title, near: b.bounds, for: id) { [weak self] yes in
         guard yes, let self else { return }
         Task { [weak self] in
@@ -89,6 +107,31 @@ public final class AppModel {
           let r = try? await self.core.invoke("fromPrompt", [id]) as? [String: Any]
           if (r?["ok"] as? Bool) != true, !(await self.onboarded()) { self.open(.onboarding) }
         }
+      }
+    }
+  }
+
+  private var pageReading = false
+  private var pendingPage: (Int, TextRect)?
+
+  /// 新しいページの本文を読んで、本の上の絵へ渡す(#75)。読んでいる間に次のめくりが来たら、終わってから最後の分だけ読む。
+  private func readPage(_ id: Int, _ rect: TextRect) {
+    if pageReading {
+      pendingPage = (id, rect)
+      return
+    }
+    pageReading = true
+    Task { [weak self] in
+      let page = try? await PageReader.read(windowID: id, text: rect)
+      guard let self else { return }
+      self.pageReading = false
+      if let page, self.measuring, self.overlay?.windowID == id {
+        Self.debug("ページを読んだ: 列 \(page.columns)・ふりがな \(page.ruby)・列に入らない行 \(page.missed)・読み直し \(page.reread)・\(page.lines.count) 行・\(page.ms) ms")
+        self.overlay?.send(["type": "rs_page", "page": page.dict])
+      }
+      if let next = self.pendingPage {
+        self.pendingPage = nil
+        self.readPage(next.0, next.1)
       }
     }
   }
@@ -229,6 +272,13 @@ public final class AppModel {
     case "ui.send":
       guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
       return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id])
+    case "overlay.hit":
+      let rects = (args.first as? [[String: Any]] ?? []).compactMap { d -> CGRect? in
+        guard let x = d["x"] as? Double, let y = d["y"] as? Double, let w = d["w"] as? Double, let h = d["h"] as? Double else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+      }
+      overlay?.setHits(rects)
+      return nil
     case "settings":
       // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
       var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
@@ -252,13 +302,20 @@ public final class AppModel {
     return o
   }
 
-  /// 重ねている間、本の窓が前にあれば位置に合わせ、前に無ければ隠す(0.5 秒ごと)。
+  /// 重ねている間、本の窓が前にあれば位置に合わせ、前に無ければ隠す(0.5 秒ごと)。前から外れたら絵に知らせる
+  /// (離脱を挟んだページは読む速さの標本にしない)。
   private func startFollowing() {
     followTimer?.invalidate()
+    var shown = true
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        overlay.follow(self.front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+        let front = self.front?.windowID == id
+        overlay.follow(front ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+        if front != shown {
+          shown = front
+          overlay.send(["type": "rs_visible", "on": front])
+        }
       }
     }
   }
@@ -283,6 +340,25 @@ public final class AppModel {
   }
 
   #if DEBUG
+  /// 試しの記録の最初の設定(診断は全問 0 点 = θ がいちばん高い。本文を手元のサーバに送る・使われ方の要約は送らない)。
+  func debugOnboard() async {
+    guard !(await onboarded()) else { return }
+    _ = try? await core.invoke("fromPage", [[
+      "type": "complete_onboarding", "answers": [0, 0, 0, 0], "text": true, "trivia": true, "telemetry": false,
+    ] as [String: Any]])
+    Self.debug("試し: 最初の設定を済ませた")
+  }
+
+  /// 開発版だけ: θ を手で置く(核の SET_THETA。ストア版では核が断る)。
+  /// 開発版だけ: 重ねた絵に、作ってあるクイズ・うんちく・くまを抽選なしで出させる。
+  public func debugShow(_ what: String) {
+    overlay?.send(["type": "rs_debug", "show": what])
+  }
+
+  public func debugTheta(_ value: Double) async {
+    _ = try? await core.invoke("fromPage", [["type": "set_theta", "theta": value] as [String: Any]])
+  }
+
   /// 開発版だけ: 画面の真ん中に重ねる窓を出し、終わりの合図を1回送る(重ねた絵の JS が動き、畳む合図が戻るかの確かめ)。
   public func overlayDemo() {
     guard let screen = NSScreen.screens.first else { return }

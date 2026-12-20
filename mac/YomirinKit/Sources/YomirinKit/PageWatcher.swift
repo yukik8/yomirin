@@ -57,6 +57,21 @@ public struct BodyInsets: Equatable, Sendable {
 }
 
 public enum PageFrames {
+  /// 落ち着いたコマが、新しい本のページか。本の書き方(縦書きか)と違う向きの字の画面(Kindle のページの一覧・
+  /// 読み終えた画面など)と、前に読ませたページと同じコマ(そこから戻った)は、ページにしない。
+  /// 字の見つからない画面(挿絵だけのページなど)はページにする。
+  public static func isPage(_ frame: GrayFrame, insets: BodyInsets, vertical: Bool?, last: GrayFrame?) -> Bool {
+    if samePage(last, frame, insets: insets) { return false }
+    if let v = vertical, let r = textRect(frame, insets: insets), r.vertical != v { return false }
+    return true
+  }
+
+  /// 2つのコマが同じページか(大きさが同じで、本文の所がほとんど変わっていない)。
+  public static func samePage(_ a: GrayFrame?, _ b: GrayFrame, insets: BodyInsets) -> Bool {
+    guard let a, a.width == b.width, a.height == b.height else { return false }
+    return change(a, b, insets: insets) < TurnDetector.settled
+  }
+
   /// 画素が「はっきり変わった」とみなす明るさの差(0〜255)
   static let changeLevel = 24
   /// 字(地の色とはっきり違う)とみなす明るさの差
@@ -175,6 +190,8 @@ public final class PageWatcher {
   public var onTurn: ((Int) -> Void)?
   /// 本文の枠が変わった(初めのコマ・窓の大きさが変わった・めくった)
   public var onText: ((Int, TextRect) -> Void)?
+  /// 新しいページが落ち着いた(初めのコマ・めくった後)。本文を読むのはここから(PageReader)
+  public var onPage: ((Int, TextRect) -> Void)?
 
   /// 撮る間隔(秒)。めくりの動きを挟んで「変わった → 落ち着いた」を見るので、めくりから 1 秒以内に知らせる
   static let interval: TimeInterval = 0.4
@@ -186,6 +203,10 @@ public final class PageWatcher {
   private var insets = BodyInsets(top: 32, bottom: 0)
   private var isFront: (() -> Bool)?
   private var prev: GrayFrame?
+  /// 最後に本文を読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
+  private var pageFrame: GrayFrame?
+  /// この本の書き方(縦書きか)。最初のページで決める
+  private var vertical: Bool?
   private var detector = TurnDetector()
   private var busy = false
   private var lastRect: TextRect?
@@ -212,6 +233,8 @@ public final class PageWatcher {
     windowID = nil
     isFront = nil
     prev = nil
+    pageFrame = nil
+    vertical = nil
     lastRect = nil
     detector.reset()
   }
@@ -243,19 +266,32 @@ public final class PageWatcher {
     guard let p = prev, p.width == frame.width, p.height == frame.height else {
       // 初めのコマ・窓の大きさが変わった: 枠だけ測り直す(めくりには数えない)
       detector.reset()
+      guard PageFrames.isPage(frame, insets: insets, vertical: vertical, last: pageFrame) else { return }
       noteText(frame, id: id)
+      newPage(frame, id: id)
       return
     }
     if detector.feed(PageFrames.change(p, frame, insets: insets), at: Date()) {
+      // 読書アプリの一覧や読み終えた画面に替わった・そこから同じページに戻った、はめくりに数えない
+      guard PageFrames.isPage(frame, insets: insets, vertical: vertical, last: pageFrame) else { return }
       noteText(frame, id: id)
       onTurn?(id)
+      newPage(frame, id: id)
     }
   }
 
+  private func newPage(_ frame: GrayFrame, id: Int) {
+    if vertical == nil, let r = lastRect { vertical = r.vertical }
+    pageFrame = frame
+    if let r = lastRect { onPage?(id, r) }
+  }
+
   private func noteText(_ frame: GrayFrame, id: Int) {
-    guard let r = PageFrames.textRect(frame, insets: insets), !r.near(lastRect) else { return }
+    guard let r = PageFrames.textRect(frame, insets: insets) else { return }
+    // 枠はめくるたびに少し替わる(字の少ないページ)。本文を読むのは新しい枠で、絵に知らせるのは大きく替わったときだけ
+    let changed = !r.near(lastRect)
     lastRect = r
-    onText?(id, r)
+    if changed { onText?(id, r) }
   }
 
   /// 本の窓1枚だけを、小さく撮る(カーソルなし・ほかの窓は写らない)。

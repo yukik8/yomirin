@@ -93,4 +93,24 @@ struct PageWatcherTests {
       #expect(got == expected, "\(i) 番目")
     }
   }
+
+  @Test("同じページか: 前から外れて戻っても、同じページなら読み直さない。めくった先・窓の大きさが違えば別")
+  func samePage() {
+    let a = Self.vertical()
+    #expect(PageFrames.samePage(a, Self.vertical(), insets: insets))
+    #expect(!PageFrames.samePage(a, Self.vertical(columns: 0..<6), insets: insets))
+    #expect(!PageFrames.samePage(nil, a, insets: insets))
+    #expect(!PageFrames.samePage(GrayFrame(width: 10, height: 10, pixels: [UInt8](repeating: 250, count: 100), scale: 0.5), a, insets: insets))
+  }
+
+  @Test("新しいページか: 縦書きの本で横書きの画面(一覧・読み終えた画面)はページにしない。同じページに戻ったのも")
+  func isPage() {
+    let page = Self.vertical()
+    #expect(PageFrames.isPage(page, insets: insets, vertical: nil, last: nil))
+    #expect(PageFrames.isPage(Self.vertical(columns: 0..<6), insets: insets, vertical: true, last: page))
+    #expect(!PageFrames.isPage(Self.horizontal(), insets: insets, vertical: true, last: page))
+    #expect(!PageFrames.isPage(Self.vertical(), insets: insets, vertical: true, last: page))
+    // 横書きの本なら横書きの画面はページ
+    #expect(PageFrames.isPage(Self.horizontal(), insets: insets, vertical: false, last: page))
+  }
 }
