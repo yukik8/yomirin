@@ -1,8 +1,8 @@
 // 核を動かす所の入口(#74)。Mac は JavaScriptCore(JSContext)で動かす: 作るときに tools/apps/bundle.mjs が、ここから
 // 読み込みをたどって1つのスクリプトにまとめ、殻が前置き(jsc-prelude.js)のあとで読む。
 // 殻の __native.call を、apps/shared/app-shell.js の native にそろえ、できたものを globalThis.yomirin に置く。
-// 殻は yomirin.onFront(book)・tick()・onClosed(id)・fromPage(msg)・fromOverlay(msg, id)・fromPrompt(id)・start()・
-// end()・onWatchdog()・recover() を呼び、返る Promise の値を受け取る。
+// 殻は yomirin.onFront(book)・tick()・onClosed(id)・onTurn(id)・fromPage(msg)・fromOverlay(msg, id)・fromPrompt(id)・
+// start()・end()・onWatchdog()・recover()・overlaySettings() を呼び、返る Promise の値を受け取る。
 
 import { createAppShell } from '../app-shell.js';
 import { SESSION } from '../../../extension/src/core/config.js';
