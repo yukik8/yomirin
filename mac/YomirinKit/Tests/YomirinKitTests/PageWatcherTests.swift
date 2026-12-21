@@ -117,4 +117,68 @@ struct PageWatcherTests {
     #expect(!PageFrames.isPage(dim, insets: insets, vertical: true, background: 250, last: page))
     #expect(PageFrames.isPage(Self.vertical(columns: 0..<6), insets: insets, vertical: true, background: 250, last: page))
   }
+  @Test("本文の枠: 窓の幅いっぱいの帯(Kindle のツールバーの下の帯)は字に入れない")
+  func bar() throws {
+    var px = Self.vertical().pixels
+    for y in (Self.h - 28)..<(Self.h - 25) { for x in 0..<Self.w { px[y * Self.w + x] = 40 } } // 下の帯より 6pt 上まで出た暗い帯
+    let withBar = GrayFrame(width: Self.w, height: Self.h, pixels: px, scale: 0.5)
+    #expect(PageFrames.textRect(withBar, insets: insets) == PageFrames.textRect(Self.vertical(), insets: insets))
+  }
+
+  /// コマを順に入れて、出来事を返す((コマ, 秒) → 出来事)
+  func run(_ steps: [(GrayFrame?, TimeInterval)], into t: inout PageTracker) -> [[PageTracker.Event]] {
+    let t0 = Date(timeIntervalSince1970: 1_000)
+    return steps.map { t.feed($0.0, at: t0 + $0.1) }
+  }
+
+  func kinds(_ e: [PageTracker.Event]) -> [String] {
+    e.map {
+      switch $0 {
+      case .text: "text"
+      case .turn: "turn"
+      case .page: "page"
+      case .other: "other"
+      }
+    }
+  }
+
+  @Test("始め: 2枚続けて同じコマになってから枠とページを知らせる(めくりではない)。動いている途中は読まない")
+  func trackerStart() {
+    var t = PageTracker(insets: insets)
+    let a = Self.vertical(), b = Self.vertical(columns: 2..<9)
+    let got = run([(a, 0), (b, 0.4), (b, 0.8), (b, 1.2)], into: &t).map(kinds)
+    #expect(got == [[], [], ["text", "page"], []])
+  }
+
+  @Test("比べ直して 2 秒の間に落ち着いた大きな変化は、描き直しとして読み直す(めくりに数えない)。そのあとはめくり")
+  func trackerGrace() {
+    var t = PageTracker(insets: insets)
+    let a = Self.vertical(), b = Self.vertical(columns: 3..<8), c = Self.vertical(columns: 0..<6)
+    let got = run([
+      (a, 0), (a, 0.4), // 始め
+      (b, 1.0), (b, 1.4), // 1.4 秒: 描き直し
+      (c, 3.0), (c, 3.4), // 3.4 秒: めくり
+    ], into: &t).map(kinds)
+    #expect(got == [[], ["text", "page"], [], ["text", "page"], [], ["text", "turn", "page"]])
+  }
+
+  @Test("前から外れて同じページに戻ったら、読み直さない。戻ってすぐの描き直しもめくりにしない")
+  func trackerReturn() {
+    var t = PageTracker(insets: insets)
+    let a = Self.vertical(), b = Self.vertical(columns: 3..<8)
+    var got = run([(a, 0), (a, 0.4)], into: &t).map(kinds)
+    #expect(got == [[], ["text", "page"]])
+    t.lost()
+    got = run([(a, 10), (a, 10.4), (b, 11.0), (b, 11.4), (a, 14.0), (a, 14.4)], into: &t).map(kinds)
+    #expect(got == [[], [], [], ["text", "page"], [], ["text", "turn", "page"]])
+  }
+
+  @Test("縦書きの本で、落ち着いた先が横書きの画面(一覧・読み終えた画面)なら other。撮れなかったコマのあとは比べ直す")
+  func trackerOther() {
+    var t = PageTracker(insets: insets)
+    let a = Self.vertical(), h = Self.horizontal()
+    let got = run([(a, 0), (a, 0.4), (h, 3.0), (h, 3.4), (nil, 4.0), (a, 4.4), (a, 4.8)], into: &t).map(kinds)
+    #expect(got == [[], ["text", "page"], [], ["other"], [], [], []])
+  }
 }
+

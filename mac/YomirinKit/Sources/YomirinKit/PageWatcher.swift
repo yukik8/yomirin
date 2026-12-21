@@ -126,13 +126,16 @@ public enum PageFrames {
     var hist = [Int](repeating: 0, count: 256)
     for y in ys { for x in 0..<f.width { hist[Int(f.at(x, y))] += 1 } }
     let bg = hist.indices.max { hist[$0] < hist[$1] } ?? 255
-    var cols = [Int](repeating: 0, count: f.width)
     var rowInk = [Int](repeating: 0, count: f.height)
     for y in ys {
-      for x in 0..<f.width where abs(Int(f.at(x, y)) - bg) > inkLevel {
-        cols[x] += 1
-        rowInk[y] += 1
-      }
+      for x in 0..<f.width where abs(Int(f.at(x, y)) - bg) > inkLevel { rowInk[y] += 1 }
+    }
+    // 窓の幅いっぱいの帯(Kindle のツールバーの下の帯が、下の帯の外まで出てくる)は字ではない
+    let bar = f.width * 19 / 20
+    for y in ys where rowInk[y] >= bar { rowInk[y] = 0 }
+    var cols = [Int](repeating: 0, count: f.width)
+    for y in ys where rowInk[y] > 0 {
+      for x in 0..<f.width where abs(Int(f.at(x, y)) - bg) > inkLevel { cols[x] += 1 }
     }
     // 窓の縁の線や小さな印を拾わないよう、字の画素が 2 つ以上ある列・行だけを数える
     guard let x0 = cols.firstIndex(where: { $0 >= 2 }), let x1 = cols.lastIndex(where: { $0 >= 2 }),
@@ -188,6 +191,111 @@ public struct TurnDetector: Sendable {
   public mutating func reset() { moving = false }
 }
 
+/// 撮ったコマを順に受けて、本文の枠・めくり・新しいページを決める(撮り方と時計から切り離して試せるように)。
+///
+/// 比べ直し(初めのコマ・本の窓が前に戻った・窓の大きさが変わった)のあとは:
+/// - 2枚続けて同じコマになるまで読まない(窓が動いている途中・描きかけのコマを読まない)
+/// - 2 秒の間に落ち着いた大きな変化は、描き直しとして読み直し、めくりに数えない
+///   (本の上の絵・拡張の「開いた直後はめくりではない」と同じ。Kindle は前に出た直後にページを描き直すことがある)
+public struct PageTracker: Sendable {
+  public enum Event: Equatable, Sendable {
+    /// 本文の枠が変わった
+    case text(TextRect)
+    /// めくった(text のあと、page の前に来る)
+    case turn
+    /// 新しいページが落ち着いた。本文を読むのはここから
+    case page(TextRect)
+    /// 本のページでない画面に替わった(読み終えた画面・ページの一覧など)
+    case other
+  }
+
+  static let grace: TimeInterval = 2.0
+
+  let insets: BodyInsets
+  private var prev: GrayFrame?
+  /// 最後に読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
+  private var pageFrame: GrayFrame?
+  /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
+  private var vertical: Bool?
+  private var background: Int?
+  /// 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)
+  private var odd: (background: Int, count: Int)?
+  private var detector = TurnDetector()
+  /// いまの本文の枠(まだ測っていなければ nil)
+  public private(set) var rect: TextRect?
+  /// 比べ直した時刻と、まだ2枚続けて同じコマが来ていないか
+  private var since: Date?
+  private var unsettled = false
+
+  public init(insets: BodyInsets) {
+    self.insets = insets
+  }
+
+  /// 本の窓が前に無くなった。戻ったら、そのときのコマから比べ直す
+  public mutating func lost() {
+    prev = nil
+    detector.reset()
+  }
+
+  public mutating func feed(_ frame: GrayFrame?, at now: Date) -> [Event] {
+    guard let frame else {
+      lost()
+      return []
+    }
+    defer { prev = frame }
+    guard let p = prev, p.width == frame.width, p.height == frame.height else {
+      detector.reset()
+      since = now
+      unsettled = true
+      return []
+    }
+    let moved = PageFrames.change(p, frame, insets: insets)
+    if unsettled {
+      guard moved < TurnDetector.settled else { return [] }
+      unsettled = false
+      return accept(frame, turn: false)
+    }
+    guard detector.feed(moved, at: now) else { return [] }
+    if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
+    return accept(frame, turn: true)
+  }
+
+  /// 落ち着いたコマを受ける。新しいページなら枠と(めくりなら)めくりとページを、ページでない画面に替わったなら other を返す
+  private mutating func accept(_ frame: GrayFrame, turn: Bool) -> [Event] {
+    guard isPage(frame) else {
+      // 読書アプリの一覧や読み終えた画面に替わった(そこから同じページに戻ったのは数えない)
+      return turn && !PageFrames.samePage(pageFrame, frame, insets: insets) ? [.other] : []
+    }
+    var out: [Event] = []
+    if let r = PageFrames.textRect(frame, insets: insets) {
+      // 枠はめくるたびに少し替わる(字の少ないページ)。知らせるのは大きく替わったときだけ
+      if !r.near(rect) { out.append(.text(r)) }
+      rect = r
+    }
+    if turn { out.append(.turn) }
+    if vertical == nil, let r = rect { vertical = r.vertical }
+    if background == nil { background = PageReader.background(frame) }
+    pageFrame = frame
+    if let r = rect { out.append(.page(r)) }
+    return out
+  }
+
+  /// 落ち着いたコマが新しいページか(PageFrames.isPage)。地の明るさの違う画面が3回続いたら、地の色を替えたとみなして受ける。
+  private mutating func isPage(_ frame: GrayFrame) -> Bool {
+    let bg = PageReader.background(frame)
+    if let usual = background, abs(bg - usual) > PageFrames.backgroundShift {
+      if let o = odd, abs(o.background - bg) <= 10 { odd = (bg, o.count + 1) } else { odd = (bg, 1) }
+      if let o = odd, o.count >= 3 {
+        background = bg
+        odd = nil
+      }
+    } else {
+      odd = nil
+    }
+    return PageFrames.isPage(frame, insets: insets, vertical: vertical, background: background, last: pageFrame)
+  }
+}
+
 /// 計測中の本の窓を撮り続けて、めくりと本文の枠を知らせる。
 @MainActor
 public final class PageWatcher {
@@ -207,31 +315,21 @@ public final class PageWatcher {
 
   private var timer: Timer?
   private var windowID: Int?
-  private var insets = BodyInsets(top: 32, bottom: 0)
   private var isFront: (() -> Bool)?
-  private var prev: GrayFrame?
-  /// 最後に本文を読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
-  private var pageFrame: GrayFrame?
-  /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
-  private var vertical: Bool?
-  private var background: Int?
-  /// 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)
-  private var odd: (background: Int, count: Int)?
-  private var detector = TurnDetector()
+  private var tracker: PageTracker?
   private var busy = false
-  private var lastRect: TextRect?
 
   public init() {}
 
   public var watching: Int? { windowID }
   /// いまの本文の枠(まだ測っていなければ nil)
-  public var text: TextRect? { lastRect }
+  public var text: TextRect? { tracker?.rect }
 
   public func start(windowID: Int, insets: BodyInsets, isFront: @escaping () -> Bool) {
     stop()
     self.windowID = windowID
-    self.insets = insets
     self.isFront = isFront
+    tracker = PageTracker(insets: insets)
     timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.step() }
     }
@@ -242,21 +340,14 @@ public final class PageWatcher {
     timer = nil
     windowID = nil
     isFront = nil
-    prev = nil
-    pageFrame = nil
-    vertical = nil
-    background = nil
-    odd = nil
-    lastRect = nil
-    detector.reset()
+    tracker = nil
   }
 
   private func step() {
     guard !busy, let id = windowID else { return }
     // 本の窓が前に無い間は撮らない。戻ったら、そのときのコマから比べ直す
     guard isFront?() == true else {
-      prev = nil
-      detector.reset()
+      tracker?.lost()
       return
     }
     busy = true
@@ -270,63 +361,16 @@ public final class PageWatcher {
   }
 
   private func take(_ frame: GrayFrame?, id: Int) {
-    guard let frame else {
-      prev = nil
-      return
-    }
-    defer { prev = frame }
-    guard let p = prev, p.width == frame.width, p.height == frame.height else {
-      // 初めのコマ・窓の大きさが変わった: 枠だけ測り直す(めくりには数えない)
-      detector.reset()
-      guard isPage(frame) else { return }
-      noteText(frame, id: id)
-      newPage(frame, id: id)
-      return
-    }
-    let moved = PageFrames.change(p, frame, insets: insets)
-    if moved >= TurnDetector.moved { AppModel.debug(String(format: "コマ: 動いた %.3f", moved)) }
-    if detector.feed(moved, at: Date()) {
-      let r = PageFrames.textRect(frame, insets: insets)
-      AppModel.debug("コマ: 落ち着いた 同じページ \(PageFrames.samePage(pageFrame, frame, insets: insets)) 縦書き \(r.map { "\($0.vertical)" } ?? "-")(本は \(vertical.map { "\($0)" } ?? "-"))")
-      // 読書アプリの一覧や読み終えた画面に替わった・そこから同じページに戻った、はめくりに数えない
-      guard isPage(frame) else {
-        if !PageFrames.samePage(pageFrame, frame, insets: insets) { onOther?(id) }
-        return
+    let events = tracker?.feed(frame, at: Date()) ?? []
+    if !events.isEmpty, !events.contains(.turn), !events.contains(.other) { AppModel.debug("コマ: ページを受けた(めくりではない)") }
+    for e in events {
+      switch e {
+      case .text(let r): onText?(id, r)
+      case .turn: onTurn?(id)
+      case .page(let r): onPage?(id, r)
+      case .other: onOther?(id)
       }
-      noteText(frame, id: id)
-      onTurn?(id)
-      newPage(frame, id: id)
     }
-  }
-
-  /// 落ち着いたコマが新しいページか(PageFrames.isPage)。地の明るさの違う画面が3回続いたら、地の色を替えたとみなして受ける。
-  private func isPage(_ frame: GrayFrame) -> Bool {
-    let bg = PageReader.background(frame)
-    if let usual = background, abs(bg - usual) > PageFrames.backgroundShift {
-      if let o = odd, abs(o.background - bg) <= 10 { odd = (bg, o.count + 1) } else { odd = (bg, 1) }
-      if let o = odd, o.count >= 3 {
-        background = bg
-        odd = nil
-      }
-    } else {
-      odd = nil
-    }
-    return PageFrames.isPage(frame, insets: insets, vertical: vertical, background: background, last: pageFrame)
-  }
-
-  private func newPage(_ frame: GrayFrame, id: Int) {
-    if vertical == nil, let r = lastRect { vertical = r.vertical }
-    if background == nil { background = PageReader.background(frame) }
-    pageFrame = frame
-    if let r = lastRect { onPage?(id, r) }
-  }
-
-  private func noteText(_ frame: GrayFrame, id: Int) {
-    guard let r = PageFrames.textRect(frame, insets: insets) else { return }
-    // 枠はめくるたびに少し替わる(字の少ないページ)。本文を読むのは新しい枠で、絵に知らせるのは大きく替わったときだけ
-    let changed = !r.near(lastRect)
-    lastRect = r
-    if changed { onText?(id, r) }
   }
 
   /// 本の窓1枚だけを、小さく撮る(カーソルなし・ほかの窓は写らない)。
