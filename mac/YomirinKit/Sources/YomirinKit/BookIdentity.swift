@@ -53,13 +53,8 @@ public struct BookIdentity: Sendable {
     return doubted
   }
 
-  /// 2つの書名が同じ本だと言い切れるか。無視するのは、文字認識でよく揺れ、別の本を分けることのない2つだけ:
-  /// 空白の有無と、形が同じ「一」と「ー」。ほかは1字でも違えば言い切らない。
-  public static func sameBook(_ a: String, _ b: String) -> Bool { letters(a) == letters(b) }
-
-  private static func letters(_ title: String) -> [Character] {
-    ReadingApps.normalize(title).filter { !$0.isWhitespace }.map { $0 == "一" ? "ー" : $0 }
-  }
+  /// 2つの書名が同じ本だと言い切れるか(本の鍵と同じ正規化)。空白の有無と「一」「ー」のほかは、1字でも違えば言い切らない。
+  public static func sameBook(_ a: String, _ b: String) -> Bool { ReadingApps.readLetters(a) == ReadingApps.readLetters(b) }
 
   /// 違う書名が、同じ本の読み違いかもしれないか(編集距離が近く、巻の印が同じ)。巻の印(数字・上中下・前後)が違えば別の本。
   static func mayBeMisread(_ a: String, _ b: String) -> Bool { BookBands.similar(a, b) && volumeMarks(a) == volumeMarks(b) }
