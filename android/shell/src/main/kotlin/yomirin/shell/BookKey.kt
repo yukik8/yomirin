@@ -12,7 +12,7 @@ import java.util.Locale
 object BookKey {
   /** 鍵の元。書名が無い・空白だけなら null(呼ぶ側は、核に本として渡さない)。 */
   fun of(app: ReadingApp, title: String?): String? {
-    val t = normalize(title ?: return null)
+    val t = if (app.site == KINDLE) readLetters(title ?: return null) else normalize(title ?: return null)
     return if (t.isEmpty()) null else "${app.site}:$t"
   }
 
@@ -43,6 +43,14 @@ object BookKey {
     }
     return out.toString()
   }
+
+  /**
+   * Kindle の書名の正規化(Mac の ReadingApps.readLetters)。Mac の Kindle は画面の字を読み取った書名なので、読むたびに揺れる2つ
+   * (空白の有無・形が同じ「一」と「ー」)を無視する。ここも同じにしないと、同じ本が Mac と別の鍵になる。
+   */
+  fun readLetters(title: String): String = normalize(title).replace(" ", "").replace('一', 'ー')
+
+  private const val KINDLE = "kindle"
 
   /** Swift の正規表現の \s にあたる字(Mac の normalize に通して確かめた表が book-keys.tsv)。 */
   private fun isSpace(c: Char): Boolean = when (c) {
