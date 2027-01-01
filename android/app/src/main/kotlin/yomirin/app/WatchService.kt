@@ -11,7 +11,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,7 +22,8 @@ import kotlinx.coroutines.launch
 import yomirin.shell.SessionDriver.Start
 
 class WatchService : Service() {
-  private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  // 核が起動できなかったときに、ボタンを押しても落ちない(通知には「起動できませんでした」と出ている)
+  private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, e -> Log.e("yomirin", "通知の頼みを果たせない: ${e.javaClass.simpleName}") })
   private val screen = object : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) = shell.screenChanged()
   }
