@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -31,7 +32,8 @@ import yomirin.shell.WebFiles
 
 class PageActivity : Activity() {
   private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-  private lateinit var web: WebView
+  internal lateinit var web: WebView // テストからも見る
+    private set
   private var saving: String? = null // 書き出す中身(置き場を選んでもらう間だけ)
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -76,6 +78,13 @@ class PageActivity : Activity() {
       // 口は、画面の JS が動く前に置く(head の一番上)
       val body = if (path.endsWith(".html")) bytes.decodeToString().replaceFirst("<head>", "<head>$PHONE<script>$BOOT</script>").toByteArray() else bytes
       return WebResourceResponse(WebFiles.mime(path), "utf-8", 200, "OK", mapOf("Cache-Control" to "no-cache"), ByteArrayInputStream(body))
+    }
+
+    /** 描画のプロセスが落ちた(裏にある間のメモリ不足など)。真を返さないと、計測ごとアプリが落ちる。 */
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+      Shell.debug("画面の描画が落ちた")
+      finish()
+      return true
     }
 
     /** 画面の中の移動は同梱のページだけ。https のリンクは、ふだんのブラウザで開く。 */

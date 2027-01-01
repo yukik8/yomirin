@@ -164,6 +164,14 @@ class FlowTest {
     assertNull(current())
   }
 
+  @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
+    val page = inst.startActivitySync(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PageActivity
+    assertNotNull(ui.wait(Until.findObject(By.clazz("android.webkit.WebView").pkg(app.packageName)), 15_000))
+    ui.pressHome()
+    inst.runOnMainSync { assertTrue("描画を落とせない", page.web.webViewRenderProcess!!.terminate()) }
+    waitFor("画面だけが閉じる") { page.isDestroyed }
+  }
+
   @Test fun はじめにの画面が開く() {
     app.startActivity(PageActivity.intent(app, PageActivity.ONBOARDING).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     val begin = ui.wait(Until.findObject(By.text("はじめる").pkg(app.packageName)), 15_000)
