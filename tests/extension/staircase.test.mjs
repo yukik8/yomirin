@@ -6,7 +6,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CONTROLLER, STAIRCASE, SUCCESS, THETA_MAX } from '../../extension/src/shared/config.js';
+import { CONTROLLER, STAIRCASE, SUCCESS, THETA_MAX } from '../../extension/src/core/config.js';
 import {
   thetaGrid,
   initStaircase,
@@ -15,8 +15,8 @@ import {
   targetTheta,
   nextStateStaircase,
   shadowStaircase,
-} from '../../extension/src/background/staircase.js';
-import { nextState } from '../../extension/src/background/controller.js';
+} from '../../extension/src/core/staircase.js';
+import { nextState } from '../../extension/src/core/controller.js';
 import { makeRng } from '../../tools/replay/lib/rng.mjs';
 
 const MIN = 60_000;

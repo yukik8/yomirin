@@ -21,7 +21,7 @@
 //
 // 事後分布(τ のグリッド上の重み)を state.stair.post に持つ。グリッドは log θ の等間隔。
 
-import { THETA_MAX, CONTROLLER, STAIRCASE } from '../shared/config.js';
+import { THETA_MAX, CONTROLLER, STAIRCASE } from './config.js';
 import { outcomeOf } from './controller.js';
 
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));

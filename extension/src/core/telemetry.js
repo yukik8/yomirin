@@ -7,9 +7,9 @@
 // 値はサーバ(server/main.py の TmSession / TmHello)と同じ範囲に丸める(範囲の外れで行ごと断られないように)。
 // 項目を変えるときは、server/main.py・server/sql/・tests/fixtures/telemetry.json・PRIVACY.md もそろえる。
 
-import { TELEMETRY, THETA_MAX, GOALS } from '../shared/config.js';
-import { EventType } from '../shared/events.js';
-import { dateKey } from '../shared/time.js';
+import { TELEMETRY, THETA_MAX, GOALS } from './config.js';
+import { EventType } from './events.js';
+import { dateKey } from './time.js';
 
 // 制御器が残す理由(session.js の固定則・ホメオスタット、staircase.js の判断)
 export const CONTROLLER_REASONS = [

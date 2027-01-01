@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { scalePage, scaleRange, markTotal, remainingMinutes } from '../../extension/src/background/book-scale.js';
+import { scalePage, scaleRange, markTotal, remainingMinutes } from '../../extension/src/core/book-scale.js';
 
 test('同じ総ページ数・ページが無いときは、そのまま', () => {
   assert.equal(scalePage(50, 300, 300, 'end'), 50);

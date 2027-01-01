@@ -1,11 +1,11 @@
-// 記憶の層の間隔(shared/fsrs.js・FSRS-5)のテスト。式の性質と範囲を確かめる。
+// 記憶の層の間隔(core/fsrs.js・FSRS-5)のテスト。式の性質と範囲を確かめる。
 //
 //   node --test "tests/extension/*.test.mjs"
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FSRS_W, Grade, retrievability, intervalDays, initCard, reviewCard } from '../../extension/src/shared/fsrs.js';
+import { FSRS_W, Grade, retrievability, intervalDays, initCard, reviewCard } from '../../extension/src/core/fsrs.js';
 import { makeRng } from '../../tools/replay/lib/rng.mjs';
 
 const DAY = 86_400_000;

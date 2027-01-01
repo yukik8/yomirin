@@ -8,23 +8,24 @@
 //    送り待ちに積み、まとめて送る。届かなければ残して、次の機会に送り直す。同意が無ければ積まない・送らない。
 //    ID はうんちくの install_id とは別(あちらは「回数制限にだけ使う」と約束している)。
 
-import { SERVER, TELEMETRY, readTelemetryConsent, readTextConsent } from '../shared/config.js';
+import { ports } from './ports.js';
+import { SERVER, TELEMETRY, readTelemetryConsent, readTextConsent } from './config.js';
 import { acceptQuiz, acceptTrivia } from './ai.js';
 
 const INSTALL_KEY = 'install_id';
 
 /** インストールごとのランダムな ID(サーバの回数制限にだけ使う。個人とは結びつかない)。 */
 async function installId() {
-  const got = await chrome.storage.local.get(INSTALL_KEY);
+  const got = await ports.kv.get(INSTALL_KEY);
   if (typeof got[INSTALL_KEY] === 'string') return got[INSTALL_KEY];
   const id = crypto.randomUUID();
-  await chrome.storage.local.set({ [INSTALL_KEY]: id });
+  await ports.kv.set({ [INSTALL_KEY]: id });
   return id;
 }
 
 /** 全消去のときに ID も作り直す(以前の利用と結びつかないように)。 */
 export async function resetInstallId() {
-  await chrome.storage.local.remove(INSTALL_KEY);
+  await ports.kv.remove(INSTALL_KEY);
 }
 
 /**
@@ -115,9 +116,9 @@ const rowKey = (row) => (row?.kind === 'session' ? `session:${row.session_id}` :
 let outboxQueue = Promise.resolve();
 function editOutbox(fn) {
   const run = outboxQueue.then(async () => {
-    const got = await chrome.storage.local.get([TM_ID_KEY, TM_OUTBOX_KEY]);
+    const got = await ports.kv.get([TM_ID_KEY, TM_OUTBOX_KEY]);
     const next = fn(Array.isArray(got[TM_OUTBOX_KEY]) ? got[TM_OUTBOX_KEY] : [], got[TM_ID_KEY]);
-    if (next) await chrome.storage.local.set(next);
+    if (next) await ports.kv.set(next);
   });
   outboxQueue = run.catch(() => {});
   return run;
@@ -148,7 +149,7 @@ export async function dropTelemetryOutbox() {
 
 /** 次に送るときに、環境の行(hello)を積み直す(オンボーディングの完了で、θ の初期値と目標が決まったとき)。 */
 export async function resetTelemetryHello() {
-  await chrome.storage.local.remove(TM_HELLO_KEY);
+  await ports.kv.remove(TM_HELLO_KEY);
 }
 
 /**
@@ -176,13 +177,13 @@ async function tmFetch(method, id, body) {
 
 /** 消してほしい ID をサーバに送る(同意とは関係なく。消すのは送ることではない)。全部消せたら true。 */
 async function sendForgets() {
-  const got = await chrome.storage.local.get(TM_FORGET_KEY);
+  const got = await ports.kv.get(TM_FORGET_KEY);
   const ids = Array.isArray(got[TM_FORGET_KEY]) ? got[TM_FORGET_KEY] : [];
   if (ids.length === 0) return true;
   const left = [];
   for (const id of ids) if ((await tmFetch('DELETE', id)) === 'retry') left.push(id);
-  if (left.length > 0) await chrome.storage.local.set({ [TM_FORGET_KEY]: left });
-  else await chrome.storage.local.remove(TM_FORGET_KEY);
+  if (left.length > 0) await ports.kv.set({ [TM_FORGET_KEY]: left });
+  else await ports.kv.remove(TM_FORGET_KEY);
   return left.length === 0;
 }
 
@@ -192,13 +193,13 @@ async function flushOnce(hello) {
   if (!(await readTelemetryConsent())) return;
   if (hello) {
     const row = await hello();
-    const got = await chrome.storage.local.get(TM_HELLO_KEY);
+    const got = await ports.kv.get(TM_HELLO_KEY);
     if (row && got[TM_HELLO_KEY] !== row.ext) {
       await queueTelemetry(row);
-      await chrome.storage.local.set({ [TM_HELLO_KEY]: row.ext });
+      await ports.kv.set({ [TM_HELLO_KEY]: row.ext });
     }
   }
-  const got = await chrome.storage.local.get([TM_ID_KEY, TM_OUTBOX_KEY]);
+  const got = await ports.kv.get([TM_ID_KEY, TM_OUTBOX_KEY]);
   const rows = Array.isArray(got[TM_OUTBOX_KEY]) ? got[TM_OUTBOX_KEY].slice(0, TELEMETRY.maxOutbox) : [];
   if (typeof got[TM_ID_KEY] !== 'string' || rows.length === 0) return;
   if ((await tmFetch('POST', got[TM_ID_KEY], { rows })) === 'retry') return;
@@ -226,14 +227,14 @@ export async function forgetTelemetry(during) {
   paused = true;
   try {
     await sendQueue;
-    const got = await chrome.storage.local.get([TM_ID_KEY, TM_FORGET_KEY]);
+    const got = await ports.kv.get([TM_ID_KEY, TM_FORGET_KEY]);
     const ids = [...(Array.isArray(got[TM_FORGET_KEY]) ? got[TM_FORGET_KEY] : []), got[TM_ID_KEY]].filter(
       (id, i, all) => typeof id === 'string' && all.indexOf(id) === i,
     );
     if (during) await during();
     await outboxQueue;
-    await chrome.storage.local.remove([TM_ID_KEY, TM_OUTBOX_KEY, TM_HELLO_KEY]);
-    if (ids.length > 0) await chrome.storage.local.set({ [TM_FORGET_KEY]: ids });
+    await ports.kv.remove([TM_ID_KEY, TM_OUTBOX_KEY, TM_HELLO_KEY]);
+    if (ids.length > 0) await ports.kv.set({ [TM_FORGET_KEY]: ids });
   } finally {
     paused = false;
   }

@@ -7,8 +7,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { SERVER } from '../../extension/src/shared/config.js';
-import { acceptQuiz, acceptTrivia, looksLikeSound, pickTerms, sharesTermWith } from '../../extension/src/background/ai.js';
+import { SERVER } from '../../extension/src/core/config.js';
+import { acceptQuiz, acceptTrivia, looksLikeSound, pickTerms, sharesTermWith } from '../../extension/src/core/ai.js';
 
 const terms = JSON.parse(readFileSync(new URL('../fixtures/terms.json', import.meta.url), 'utf8'));
 

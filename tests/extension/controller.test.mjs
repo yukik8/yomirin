@@ -8,7 +8,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CONTROLLER, SUCCESS, THETA_MAX } from '../../extension/src/shared/config.js';
+import { CONTROLLER, SUCCESS, THETA_MAX } from '../../extension/src/core/config.js';
 import {
   isSuccess,
   isNeutral,
@@ -16,8 +16,8 @@ import {
   nextState,
   applyHomeostat,
   stabilityScore,
-} from '../../extension/src/background/controller.js';
-import { nextStateStaircase } from '../../extension/src/background/staircase.js';
+} from '../../extension/src/core/controller.js';
+import { nextStateStaircase } from '../../extension/src/core/staircase.js';
 import { makeRng } from '../../tools/replay/lib/rng.mjs';
 
 const MIN = 60_000;

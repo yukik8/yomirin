@@ -9,7 +9,7 @@
 // このファイルの制約: ページを改変しない(読むだけ)。セッション中だけ注入され、rs_stop で止まる。
 
 const { Msg } = await import(
-  chrome.runtime.getURL('src/shared/events.js') + new URL(import.meta.url).search
+  chrome.runtime.getURL('src/core/events.js') + new URL(import.meta.url).search
 );
 
 const PAGE_LABEL = /^\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*\/\s*(\d+)\s*$/;

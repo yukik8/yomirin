@@ -2,12 +2,14 @@
 // 拡張ページはSWと同じIndexedDBを見られるので、集計は直接読む。
 // θ変更と全消去だけはSW経由(進行中セッションへの反映・後片付けがSWの仕事なので)。
 
-import { Msg } from '../shared/events.js';
+import '../shell/ports.js';
+import '../shell/db.js';
+import { Msg } from '../core/events.js';
+import { IS_STORE_BUILD } from '../shell/build.js';
 import {
   THETA_MAX,
   GOALS,
   PASS,
-  IS_STORE_BUILD,
   readDemoFlag,
   writeDemoFlag,
   readServerConsent,
@@ -19,10 +21,10 @@ import {
   writeStartPrompt,
   readTurnFxMode,
   writeTurnFxMode,
-} from '../shared/config.js';
+} from '../core/config.js';
 import { bearImg, showBear } from '../content/bear.js';
-import { buildMirror } from '../background/mirror.js';
-import { buildKpi } from '../background/kpi.js';
+import { buildMirror } from '../core/mirror.js';
+import { buildKpi } from '../core/kpi.js';
 import {
   buildBookshelf,
   isBookPage,
@@ -31,7 +33,7 @@ import {
   buildTotals,
   buildThetaHistory,
   buildStabilityReport,
-} from '../background/library.js';
+} from '../core/library.js';
 import {
   getState,
   getAllSessions,
@@ -45,7 +47,7 @@ import {
   getAllMemoryItems,
   getAllRecalls,
 } from '../background/store.js';
-import { buildDue, recordRecall, buildRetention } from '../background/memory.js';
+import { buildDue, recordRecall, buildRetention } from '../core/memory.js';
 
 const $ = (id) => document.getElementById(id);
 

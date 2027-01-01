@@ -1,7 +1,7 @@
 // 記憶の層(docs/design.md §8)。読んだものが自分の知識として残る、の実体。
 //
 // 原則: 自分で思い出す(retrieval practice)> LLM の要約。本人が残した主張・本人が問うたこと・
-// 答えたクイズだけを「思い出す項目」にし、FSRS-5(shared/fsrs.js)の間隔で思い出す。
+// 答えたクイズだけを「思い出す項目」にし、FSRS-5(core/fsrs.js)の間隔で思い出す。
 // 記録カテゴリなので、演出なし・褒めない・催促しない。無視すれば次回まで出ない。
 //
 // 項目の3種:
@@ -11,8 +11,8 @@
 //
 // ここは SW・ダッシュボード・popup から直接呼ばれる(拡張のページは同じ IndexedDB を見る)。
 
-import { MEMORY } from '../shared/config.js';
-import { initCard, reviewCard, Grade } from '../shared/fsrs.js';
+import { MEMORY } from './config.js';
+import { initCard, reviewCard, Grade } from './fsrs.js';
 import {
   addMark,
   getAllMarks,
@@ -25,7 +25,7 @@ import {
   getAllQuestions,
   getAllQuizzes,
   getAllReadings,
-} from './store.js';
+} from './db.js';
 
 const DAY = 86_400_000;
 const opts = () => ({ desiredRetention: MEMORY.desiredRetention });

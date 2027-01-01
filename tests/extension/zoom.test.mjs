@@ -12,7 +12,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fakeChrome, fakeTabs, install } from './lib/fake-chrome.mjs';
-import { PAGE_ZOOM, THETA_MAX } from '../../extension/src/shared/config.js';
+import { PAGE_ZOOM, THETA_MAX } from '../../extension/src/core/config.js';
 import {
   zoomFor,
   zoomTarget,

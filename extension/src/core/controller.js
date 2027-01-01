@@ -9,7 +9,7 @@
 //   2. 1日の総変化は±maxDailyChangeRatioまで。
 //   3. 卒業(θ=0)後は監視のみ。再展開はホメオスタットだけが行う。再展開中も目標は0(漸減は続く)。
 
-import { THETA_MAX, CONTROLLER, SUCCESS, THETA_NOISE, STABILITY, PACE } from '../shared/config.js';
+import { THETA_MAX, CONTROLLER, SUCCESS, THETA_NOISE, STABILITY, PACE } from './config.js';
 
 export function isSuccess(session) {
   return session.read_ms >= SUCCESS.minReadMs && session.escapes <= SUCCESS.maxEscapes;

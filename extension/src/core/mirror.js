@@ -1,8 +1,8 @@
 // Mirror用の集計。sessionsストアだけを読む(生イベントには触らない)。
 
-import { MIRROR } from '../shared/config.js';
-import { recentWeeks, weekKey } from '../shared/time.js';
-import { getAllSessions } from './store.js';
+import { MIRROR } from './config.js';
+import { recentWeeks, weekKey } from './time.js';
+import { getAllSessions } from './db.js';
 
 /**
  * @returns {Promise<{
