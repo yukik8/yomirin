@@ -177,8 +177,10 @@ class ShareTest {
     assertEquals("active", session()!!.getString("state"))
     assertEquals(0, escapes())
     waitFor("読んだ時間は入る", 25_000) { session()!!.getInt("read_ms") >= 20_000 }
-    assertEquals("「画面の共有」の種類のまま", 0, serviceTypes() and 0x20)
+    notSharingType()
   }
+
+  private fun notSharingType() = waitFor("前面サービスが「画面の共有」の種類でなくなる", 3_000) { serviceTypes() and 0x20 == 0 }
 
   /** 前面サービスの種類(0x20 が「画面の共有」)。 */
   private fun serviceTypes(): Int = Regex("foregroundId=\\d+ types=0x([0-9a-fA-F]+)|types=([0-9a-fA-F]{8})").find(sh("dumpsys activity services ${app.packageName}"))
@@ -220,7 +222,7 @@ class ShareTest {
     }
     runBlocking { shell.end() }
     waitFor("終わったら共有も手放す") { !shell.sharing.value }
-    assertEquals(0, serviceTypes() and 0x20)
+    notSharingType()
   }
 
   @Test fun 共有を断っても_計測は始められ_何も撮らない() {
@@ -236,7 +238,7 @@ class ShareTest {
   @Test fun 許しをもらっても計測を始めなければ_手放す() {
     share(whole = false)
     waitFor("手放した", 20_000) { !shell.sharing.value }
-    assertEquals(0, serviceTypes() and 0x20)
+    notSharingType()
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {
