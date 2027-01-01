@@ -67,6 +67,13 @@ public final class SQLiteBridge: @unchecked Sendable {
     return mode == .all ? rows : ["changes": Int(sqlite3_changes(db))]
   }
 
+  /// まとめて書いている途中か(BEGIN から COMMIT・ROLLBACK まで)
+  var inTransaction: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return sqlite3_get_autocommit(db) == 0
+  }
+
   private var errmsg: String { db.map { String(cString: sqlite3_errmsg($0)) } ?? "?" }
 
   // SQLite に渡した文字は、呼び終わるまで持っていてもらう(SQLITE_TRANSIENT)
@@ -113,5 +120,42 @@ public final class SQLiteBridge: @unchecked Sendable {
       }
     }
     return out
+  }
+}
+
+/// 核と画面(ダッシュボードなど)は別の JS から、同じ接続に SQL を流す。核がまとめて書いている途中に画面の書き込みが挟まると、
+/// 同じ transaction に入り、核のほうが失敗したときに一緒に戻る(画面には、書けたと返したあとで)。画面の SQL は、核が書き終えるまで待たせる。
+/// まとめて書けるのは核だけ(画面に許すと、途中で窓を閉じたときに開いたまま残る)。画面からは、読む・入れる・消す・表を作る、の4種だけを通す。
+@MainActor
+final class SharedSQL {
+  struct OnlyCore: Error { let statement: String }
+
+  private let db: SQLiteBridge
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+  /// 画面の SQL の順番(来た順に流す。待っているものを、あとから来たものが追い越さない)
+  private var tickets = (next: 0, serving: 0)
+
+  init(_ db: SQLiteBridge) { self.db = db }
+
+  func core(_ statement: String, params: [Any], mode: SQLiteBridge.Mode) throws -> Any {
+    defer { if !db.inTransaction { wake() } }
+    return try db.execute(statement, params: params, mode: mode)
+  }
+
+  func page(_ statement: String, params: [Any], mode: SQLiteBridge.Mode) async throws -> Any {
+    guard statement.firstMatch(of: /(?i)^\s*(select|insert|delete|create)\b/) != nil else { throw OnlyCore(statement: statement) }
+    let ticket = tickets.next
+    tickets.next += 1
+    while db.inTransaction || tickets.serving != ticket { await withCheckedContinuation { waiting.append($0) } } // 起きるまでに、次のまとめ書きが始まっていることがある
+    defer {
+      tickets.serving += 1
+      wake()
+    }
+    return try db.execute(statement, params: params, mode: mode)
+  }
+
+  private func wake() {
+    for w in waiting { w.resume() }
+    waiting = []
   }
 }
