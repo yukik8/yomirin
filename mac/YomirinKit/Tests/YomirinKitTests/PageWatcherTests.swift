@@ -268,7 +268,7 @@ struct PageWatcherTests {
   }
 
   /// 本物の字(架空の文)を、縦書きなら n 列、横書きなら n 行だけ描いたページ。1111×875pt の窓を 0.5px/pt で撮った大きさ
-  static func drawn(_ n: Int, vertical: Bool, latin: Bool = false, seed: Int = 0, size: CGFloat = 20) -> GrayFrame {
+  static func drawn(_ n: Int, vertical: Bool, latin: Bool = false, seed: Int = 0, size: CGFloat = 20, items: Int? = nil) -> GrayFrame {
     let window = CGSize(width: 1111, height: 875), W = 555, H = 437
     let texts = latin
       ? ["The rain had stopped by noon. We walked home slowly, saying nothing. ", "He opened the door, looked around, and smiled. \"It is late,\" he said. "]
@@ -281,7 +281,9 @@ struct PageWatcherTests {
     let room = (vertical ? window.height - 190 : window.width - 130) / (size * (latin ? 0.46 : 1))
     for i in 0..<n {
       let text = String((0..<12).map { texts[($0 + seed + i) % texts.count] }.joined().dropFirst(seed * 5).prefix(Int(i == n - 1 ? room * 0.6 : room)))
-      let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+      let words = ["春の朝の庭の小鳥たち", "雨の日の長い午後に", "遠い町へ行く船の上", "白い花と川のほとり", "夜の汽車の窓の明り"]
+      let item = items.map { String(words[(i + seed) % words.count].prefix(max(1, $0 - i % 3))) } // 短い項目(長さは少しずつ違う)
+      let line = CTLineCreateWithAttributedString(NSAttributedString(string: item ?? text, attributes: [
         NSAttributedString.Key(kCTFontAttributeName as String): font,
         NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.1, alpha: 1),
         NSAttributedString.Key(kCTVerticalFormsAttributeName as String): vertical,
@@ -311,7 +313,31 @@ struct PageWatcherTests {
     }
   }
 
-  @Test("章の終わりの1〜3列(行)だけのページも、本の書き方のページとして数えて読む。一覧とは取り違えない", arguments: [1, 2, 3], [true, false])
+  /// 一覧の向きを見分けられる字の大きさと、項目の字数(レビューで、ページと取り違えた範囲)
+  static let lists: [(size: CGFloat, letters: Int)] = [(14, 2), (14, 5), (14, 8), (18, 2), (18, 5), (18, 7), (24, 2), (24, 5)]
+
+  @Test("短い項目の一覧(目次など)は、行が並んでいれば、字の間の空きが多くても横書きと言い切る。短い列の並ぶ縦書き(句集など)も同じ", arguments: lists, [5, 10, 15])
+  func shortItems(_ k: (size: CGFloat, letters: Int), _ n: Int) throws {
+    for vertical in [true, false] where !vertical || k.letters > 2 || k.size > 14 { // 小さい1〜2字の列の並びは、横1行の字と変わらない
+      for seed in 0..<3 {
+        let r = try #require(PageFrames.textRect(Self.drawn(n, vertical: vertical, seed: seed, size: k.size, items: k.letters), insets: insets))
+        #expect(r.sure && r.vertical == vertical, "縦書き \(vertical)・\(seed)")
+      }
+    }
+  }
+
+  @Test("縦書きの本で短い項目の横書きの一覧を開いても(横書きの本で短い縦の列の画面でも)、ページと数えず読まない。戻ったあとのめくりは1回", arguments: lists)
+  func shortList(_ k: (size: CGFloat, letters: Int)) {
+    for vertical in [true, false] where vertical || k.letters > 2 || k.size > 14 {
+      var t = PageTracker(insets: insets)
+      let a = Self.drawn(15, vertical: vertical), c = Self.drawn(15, vertical: vertical, seed: 4)
+      let list = Self.drawn(10, vertical: !vertical, size: k.size, items: k.letters)
+      let got = run([(a, 0), (a, 0.4), (list, 5), (list, 5.4), (c, 9), (c, 9.4)], into: &t)
+      #expect(got.map(kinds).map { $0.filter { $0 != "text" } } == [[], ["page"], [], ["other"], [], ["turn", "page"]])
+    }
+  }
+
+  @Test("章の終わりの1〜4列(行)だけのページも、本の書き方のページとして数えて読む。一覧とは取り違えない", arguments: [1, 2, 3, 4], [true, false])
   func chapterEnd(_ n: Int, _ vertical: Bool) {
     for seed in 1...3 {
       var t = PageTracker(insets: insets)

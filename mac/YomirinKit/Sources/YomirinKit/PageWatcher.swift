@@ -182,12 +182,21 @@ public enum PageFrames {
           x1 > x0, y1 > y0 else { return nil }
     // 縦書きか: 列の間の広いすき間(3px 以上)が、行の間の広いすき間より多い
     let between = (gaps(Array(cols[x0...x1])), gaps(Array(rowInk[y0...y1])))
-    // 列か行が少ないと、句読点や単語の間の空きのほうが多くなる。多いほうの向きだと言い切らず、本の書き方に従う(PageTracker)。
-    // 本の書き方がまだ分からなければ、少ないほうを列(行)とみなす。どちらも少なければ形で仮に決める
+    // 列か行が少ないと、句読点や単語の間の空きのほうが多くなるので、数では言い切れない。そのときは、間隔のそろった並び
+    // (行や列の間は、字の間より広い)がどちらか一方にだけあるかを見る。無ければ言い切らず、本の書き方に従う(PageTracker)。
+    // 本の書き方がまだ分からなければ、並びらしいほう、少ないほう、形の順で仮に決める
     let few = (isFew(cols, axis: f.width), isFew(rowInk, axis: f.height))
     let more = between.0 > between.1
-    let sure = between != (0, 0) && !(more ? few.1 : few.0)
-    let vertical = sure ? more : few.0 != few.1 ? few.0 : y1 - y0 > x1 - x0
+    var sure = between != (0, 0) && !(more ? few.1 : few.0)
+    var vertical = more
+    if !sure {
+      let c = spacing(cols), r = spacing(rowInk)
+      let inCols = lines(c, across: r), inRows = lines(r, across: c)
+      sure = (inCols >= 4) != (inRows >= 4)
+      if sure { vertical = inCols >= 4 }
+      else if (inCols >= 2) != (inRows >= 2) { vertical = inCols >= 2 }
+      else { vertical = few.0 != few.1 ? few.0 : y1 - y0 > x1 - x0 }
+    }
     let s = f.scale
     return TextRect(left: CGFloat(x0) / s, top: CGFloat(y0) / s, right: CGFloat(x1 + 1) / s, bottom: CGFloat(y1 + 1) / s, vertical: vertical, sure: sure)
   }
@@ -206,6 +215,36 @@ public enum PageFrames {
     }
     if let s = start { widths.append(last - s + 1) }
     return widths.count <= 5 && widths.allSatisfy { $0 * 8 <= axis }
+  }
+
+  /// まとまりの並び: 数・太さ・間・間隔(どれも真ん中の値)と、間隔がそろっているか。1つだけなら、間隔は太さ。
+  static func spacing(_ profile: [Int]) -> (count: Int, thick: Int, space: Int, pitch: Int, even: Bool) {
+    var starts: [Int] = [], ends: [Int] = []
+    for (i, v) in profile.enumerated() where v > 0 {
+      if let e = ends.last, i == e + 1 { ends[ends.count - 1] = i } else {
+        starts.append(i)
+        ends.append(i)
+      }
+    }
+    guard !starts.isEmpty else { return (0, 0, 0, 0, false) }
+    let thick = zip(starts, ends).map { $1 - $0 + 1 }.sorted()[starts.count / 2]
+    guard starts.count >= 2 else { return (1, thick, 0, thick, false) }
+    let space = zip(starts.dropFirst(), ends).map { $0 - $1 - 1 }.sorted()[(starts.count - 1) / 2]
+    let pitches = zip(starts.dropFirst(), starts).map { $0 - $1 }
+    let usual = pitches.sorted()[pitches.count / 2]
+    let even = pitches.filter { abs($0 - usual) * 5 <= usual }.count * 3 >= pitches.count * 2
+    return (starts.count, thick, space, usual, even)
+  }
+
+  /// 行(列)らしく並んだまとまりの数。間隔がそろい、間が太さの 1/3 より広く、字の送りとは言えないとき。行でなければ 0。
+  /// 字の送りと見るのは、反対側が1行だけで、間隔がその太さ(字の大きさ)とほとんど同じか、
+  /// 反対側も行らしく並んでいて、間隔がそれよりはっきり広くはないとき。
+  static func lines(_ a: (count: Int, thick: Int, space: Int, pitch: Int, even: Bool),
+                    across b: (count: Int, thick: Int, space: Int, pitch: Int, even: Bool)) -> Int {
+    guard a.count >= 2, a.even, a.space * 3 > a.thick else { return 0 }
+    let wider = a.pitch * 20 >= b.pitch * 27
+    if b.count == 1 { return wider || b.thick > a.pitch * 2 ? a.count : 0 } // 太い1つは、字の位置がそろわない行の重なり
+    return wider || !b.even || b.space * 3 <= b.thick ? a.count : 0
   }
 
   /// 字の無い所が 3 つ以上続く所の数。
