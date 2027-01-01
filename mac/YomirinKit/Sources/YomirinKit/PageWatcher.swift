@@ -7,7 +7,6 @@
 
 import CoreGraphics
 import Foundation
-import ScreenCaptureKit
 
 /// 灰色の小さなコマ。1px = 1/scale pt。
 public struct GrayFrame: Equatable, Sendable {
@@ -34,6 +33,8 @@ public struct TextRect: Equatable, Sendable {
   public var right: CGFloat
   public var bottom: CGFloat
   public var vertical: Bool
+  /// 書き方を字の並びから決められたか(1列・1行だけのページでは決められない)
+  public var sure = true
 
   public var dict: [String: Any] {
     ["left": Double(left), "top": Double(top), "right": Double(right), "bottom": Double(bottom), "vertical": vertical]
@@ -67,14 +68,52 @@ public enum PageFrames {
     if samePage(last, frame, insets: insets) { return false }
     // 地の明るさが本と違う(読み終えた画面は本を暗く覆う。後ろの字が透けて、向きでは分からない)
     if let bg = background, abs(PageReader.background(frame) - bg) > backgroundShift { return false }
-    if let v = vertical, let r = textRect(frame, insets: insets), r.vertical != v { return false }
+    if let v = vertical, let r = textRect(frame, insets: insets), r.sure, r.vertical != v { return false }
     return true
   }
 
   /// 2つのコマが同じページか(大きさが同じで、本文の所がほとんど変わっていない)。
   public static func samePage(_ a: GrayFrame?, _ b: GrayFrame, insets: BodyInsets) -> Bool {
     guard let a, a.width == b.width, a.height == b.height else { return false }
-    return change(a, b, insets: insets) < TurnDetector.settled
+    return change(a, b, insets: insets) < TurnDetector.settled && !replaced(a, b, insets: insets)
+  }
+
+  /// 字が替わったとみなす、前のコマの字の画素のうち明るさの替わった割合
+  static let replacedShare = 0.4
+  /// 字があるとみなす画素の数(1pt を 0.5px で撮って、本文の字1つの半分ほど)
+  static let fewInk = 20
+
+  /// 前のコマにあった字が、別の字に替わったか(または消えたか)。字の少ないページのめくりは、本文の範囲に対する割合では
+  /// 小さすぎて分からないので、あった字に対する割合で見る。字の上に色が付いた(選んだ)・字が足された、では替わらない。
+  /// 前のコマに字が無ければ、字が現れたか。
+  public static func replaced(_ a: GrayFrame, _ b: GrayFrame, insets: BodyInsets) -> Bool {
+    guard a.width == b.width, a.height == b.height, a.pixels != b.pixels else { return false }
+    let ys = rows(a, insets)
+    guard !ys.isEmpty else { return false }
+    let range = (ys.lowerBound * a.width)..<(ys.upperBound * a.width)
+    let bgA = background(a, range), bgB = background(b, range)
+    var old = 0, altered = 0, new = 0
+    a.pixels.withUnsafeBufferPointer { pa in
+      b.pixels.withUnsafeBufferPointer { pb in
+        for i in range {
+          let x = Int(pa[i]), y = Int(pb[i])
+          if abs(x - bgA) > inkLevel {
+            old += 1
+            if abs(x - y) > changeLevel { altered += 1 }
+          }
+          if abs(y - bgB) > inkLevel { new += 1 }
+        }
+      }
+    }
+    if old < fewInk { return new >= fewInk }
+    return Double(altered) >= Double(old) * replacedShare
+  }
+
+  /// 本文の範囲の地の色(いちばん多い明るさ)。
+  private static func background(_ f: GrayFrame, _ range: Range<Int>) -> Int {
+    var hist = [Int](repeating: 0, count: 256)
+    f.pixels.withUnsafeBufferPointer { p in for i in range { hist[Int(p[i])] += 1 } }
+    return hist.indices.max { hist[$0] < hist[$1] } ?? 255
   }
 
   /// 画素が「はっきり変わった」とみなす明るさの差(0〜255)
@@ -142,9 +181,12 @@ public enum PageFrames {
           let y0 = ys.first(where: { rowInk[$0] >= 2 }), let y1 = ys.last(where: { rowInk[$0] >= 2 }),
           x1 > x0, y1 > y0 else { return nil }
     // 縦書きか: 列の間の広いすき間(3px 以上)が、行の間の広いすき間より多い
-    let vertical = gaps(Array(cols[x0...x1])) > gaps(Array(rowInk[y0...y1]))
+    let between = (gaps(Array(cols[x0...x1])), gaps(Array(rowInk[y0...y1])))
+    // すき間がどちらにも無ければ1列か1行だけ。形で仮に決め、本の書き方が分かっていればそちらに従う(PageTracker)
+    let sure = between != (0, 0)
+    let vertical = sure ? between.0 > between.1 : y1 - y0 > x1 - x0
     let s = f.scale
-    return TextRect(left: CGFloat(x0) / s, top: CGFloat(y0) / s, right: CGFloat(x1 + 1) / s, bottom: CGFloat(y1 + 1) / s, vertical: vertical)
+    return TextRect(left: CGFloat(x0) / s, top: CGFloat(y0) / s, right: CGFloat(x1 + 1) / s, bottom: CGFloat(y1 + 1) / s, vertical: vertical, sure: sure)
   }
 
   /// 字の無い所が 3 つ以上続く所の数。
@@ -162,31 +204,37 @@ public enum PageFrames {
   }
 }
 
-/// めくりの見分け: はっきり変わったコマのあと、落ち着いたコマが来たら1回。続けて来ても 1 秒は空ける。
+/// めくりの見分け: はっきり変わったコマのあと、落ち着いたコマが来たら1回。
 public struct TurnDetector: Sendable {
-  /// 本文の範囲で、これより多く変われば「動いている」
+  /// 本文の範囲で、これより多く変われば「動いている」(字の少ないページは PageFrames.replaced でも見る)
   static let moved = 0.03
   /// これより少なければ「落ち着いた」
   static let settled = 0.004
+  /// 前のめくりからこれより短ければ、続けてめくったのか描き直しなのかを、字が替わったかで見分ける(PageTracker)
   static let minGap: TimeInterval = 1.0
+
+  public enum Settled: Equatable, Sendable { case none, turn, soon }
 
   var moving = false
   var lastTurn = Date.distantPast
 
   public init() {}
 
-  /// コマの変わり方を入れる。めくりが終わったら true。
-  public mutating func feed(_ change: Double, at now: Date) -> Bool {
-    if change >= Self.moved {
+  /// コマの変わり方を入れる。動いて落ち着いたら turn(前のめくりから 1 秒以内なら soon)。
+  public mutating func settle(_ change: Double, replaced: Bool = false, at now: Date) -> Settled {
+    if change >= Self.moved || replaced {
       moving = true
-      return false
+      return .none
     }
-    guard moving, change < Self.settled else { return false }
+    guard moving, change < Self.settled else { return .none }
     moving = false
-    guard now.timeIntervalSince(lastTurn) >= Self.minGap else { return false }
+    let soon = now.timeIntervalSince(lastTurn) < Self.minGap
     lastTurn = now
-    return true
+    return soon ? .soon : .turn
   }
+
+  /// めくりが終わったら true(1 秒以内の続きは入れない)。
+  public mutating func feed(_ change: Double, at now: Date) -> Bool { settle(change, at: now) == .turn }
 
   public mutating func reset() { moving = false }
 }
@@ -226,6 +274,8 @@ public struct PageTracker: Sendable {
   /// 比べ直した時刻と、まだ2枚続けて同じコマが来ていないか
   private var since: Date?
   private var unsettled = false
+  /// 最後に知らせたページを、もう一度知らせるか
+  private var again = false
 
   public init(insets: BodyInsets) {
     self.insets = insets
@@ -236,6 +286,18 @@ public struct PageTracker: Sendable {
     prev = nil
     detector.reset()
   }
+
+  /// 渡したページを使えなかった(始めた本だと確かめられなかった)。次に落ち着いたコマを、もう一度ページとして出す
+  public mutating func forget() {
+    lost()
+    pageFrame = nil
+  }
+
+  /// 最後に知らせたページのままか
+  func shows(_ frame: GrayFrame) -> Bool { PageFrames.samePage(pageFrame, frame, insets: insets) }
+
+  /// 知らせたページを読めなかった(撮る間に表示が動いた)。同じページが落ち着いていたら、もう一度出す(めくりではない)
+  mutating func readAgain() { again = true }
 
   public mutating func feed(_ frame: GrayFrame?, at now: Date) -> [Event] {
     guard let frame else {
@@ -250,13 +312,23 @@ public struct PageTracker: Sendable {
       return []
     }
     let moved = PageFrames.change(p, frame, insets: insets)
+    let replaced = PageFrames.replaced(p, frame, insets: insets)
     if unsettled {
-      guard moved < TurnDetector.settled else { return [] }
+      guard moved < TurnDetector.settled, !replaced else { return [] }
       unsettled = false
       return accept(frame, turn: false)
     }
-    guard detector.feed(moved, at: now) else { return [] }
+    if again, moved < TurnDetector.settled, !replaced, shows(frame), let r = rect {
+      again = false
+      detector.reset()
+      return [.page(r)]
+    }
+    let settled = detector.settle(moved, replaced: replaced, at: now)
+    guard settled != .none else { return [] }
     if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
+    // 1 秒以内に続けて替わった: 前のページの字が別の字に替わっていれば、続けてめくった。字が残っていれば描き足し。
+    // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)
+    if settled == .soon, let last = pageFrame { return accept(frame, turn: PageFrames.replaced(last, frame, insets: insets)) }
     return accept(frame, turn: true)
   }
 
@@ -267,15 +339,16 @@ public struct PageTracker: Sendable {
       return turn && !PageFrames.samePage(pageFrame, frame, insets: insets) ? [.other] : []
     }
     var out: [Event] = []
-    if let r = PageFrames.textRect(frame, insets: insets) {
+    if var r = PageFrames.textRect(frame, insets: insets) {
+      if r.sure { vertical = vertical ?? r.vertical } else { r.vertical = vertical ?? r.vertical }
       // 枠はめくるたびに少し替わる(字の少ないページ)。知らせるのは大きく替わったときだけ
       if !r.near(rect) { out.append(.text(r)) }
       rect = r
     }
     if turn { out.append(.turn) }
-    if vertical == nil, let r = rect { vertical = r.vertical }
     if background == nil { background = PageReader.background(frame) }
     pageFrame = frame
+    again = false
     if let r = rect { out.append(.page(r)) }
     return out
   }
@@ -299,89 +372,72 @@ public struct PageTracker: Sendable {
 /// 計測中の本の窓を撮り続けて、めくりと本文の枠を知らせる。
 @MainActor
 public final class PageWatcher {
-  /// めくった(本の窓 id)。本文の枠が変われば先に onText が来る
-  public var onTurn: ((Int) -> Void)?
-  /// 本文の枠が変わった(初めのコマ・窓の大きさが変わった・めくった)
-  public var onText: ((Int, TextRect) -> Void)?
-  /// 新しいページが落ち着いた(初めのコマ・めくった後)。本文を読むのはここから(PageReader)
-  public var onPage: ((Int, TextRect) -> Void)?
-  /// 本のページでない画面に替わった(読み終えた画面・ページの一覧など)。読了フィナーレの合図に使う
-  public var onOther: ((Int) -> Void)?
+  /// 1枚のコマから分かったこと(起きた順)
+  public var onEvents: ((CaptureGate.Pass, [PageTracker.Event]) -> Void)?
 
-  /// 撮る間隔(秒)。めくりの動きを挟んで「変わった → 落ち着いた」を見るので、めくりから 1 秒以内に知らせる
+  /// 撮る間隔(秒)。「変わった → 落ち着いた」を見るので、1ページが 0.8 秒より短く見えただけなら、めくりを1回落とすことがある
   static let interval: TimeInterval = 0.4
   /// 1pt を何 px で撮るか(字の外枠とめくりが分かれば足りる)
   static let pxPerPt: CGFloat = 0.5
 
+  private let gate: CaptureGate
   private var timer: Timer?
-  private var windowID: Int?
-  private var isFront: (() -> Bool)?
+  private var pass: CaptureGate.Pass?
+  private var isHere: (() -> Bool)?
   private var tracker: PageTracker?
   private var busy = false
 
-  public init() {}
+  public init(gate: CaptureGate) { self.gate = gate }
 
-  public var watching: Int? { windowID }
   /// いまの本文の枠(まだ測っていなければ nil)
   public var text: TextRect? { tracker?.rect }
 
-  public func start(windowID: Int, insets: BodyInsets, isFront: @escaping () -> Bool) {
+  public func start(_ pass: CaptureGate.Pass, insets: BodyInsets, timer on: Bool = true, isHere: @escaping () -> Bool) {
     stop()
-    self.windowID = windowID
-    self.isFront = isFront
+    self.pass = pass
+    self.isHere = isHere
     tracker = PageTracker(insets: insets)
+    guard on else { return }
     timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.step() }
+      MainActor.assumeIsolated { _ = Task { await self?.step(at: Date()) } }
     }
   }
 
   public func stop() {
     timer?.invalidate()
     timer = nil
-    windowID = nil
-    isFront = nil
+    pass = nil
+    isHere = nil
     tracker = nil
   }
 
-  private func step() {
-    guard !busy, let id = windowID else { return }
-    // 本の窓が前に無い間は撮らない。戻ったら、そのときのコマから比べ直す
-    guard isFront?() == true else {
+  /// いま見えているのが、最後に知らせたページのままか(同じ大きさのコマを1枚撮って比べる)。
+  func stillShowing(_ pass: CaptureGate.Pass) async -> Bool {
+    guard let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt)), self.pass == pass,
+          let f = PageFrames.gray(shot.image, scale: shot.scale) else { return false }
+    return tracker?.shows(f) ?? false
+  }
+
+  /// 知らせたページの字を読めなかった。まだそのページなら、落ち着いたときにもう一度知らせる。
+  func readAgain(_ pass: CaptureGate.Pass) { if self.pass == pass { tracker?.readAgain() } }
+
+  /// 渡したページを使えなかった。
+  func forget() { tracker?.forget() }
+
+  func step(at now: Date) async {
+    guard !busy, let pass else { return }
+    // 始めた本の窓が前に無い・本を確かめられない間は撮らない。戻ったら、そのときのコマから比べ直す
+    guard isHere?() == true else {
       tracker?.lost()
       return
     }
     busy = true
-    Task { [weak self] in
-      let frame = try? await Self.grab(windowID: id)
-      guard let self else { return }
-      self.busy = false
-      guard self.windowID == id else { return } // 撮っている間に止めた
-      self.take(frame, id: id)
-    }
-  }
-
-  private func take(_ frame: GrayFrame?, id: Int) {
-    let events = tracker?.feed(frame, at: Date()) ?? []
-    if !events.isEmpty, !events.contains(.turn), !events.contains(.other) { AppModel.debug("コマ: ページを受けた(めくりではない)") }
-    for e in events {
-      switch e {
-      case .text(let r): onText?(id, r)
-      case .turn: onTurn?(id)
-      case .page(let r): onPage?(id, r)
-      case .other: onOther?(id)
-      }
-    }
-  }
-
-  /// 本の窓1枚だけを、小さく撮る(カーソルなし・ほかの窓は写らない)。
-  static func grab(windowID: Int) async throws -> GrayFrame? {
-    let window = try await BookBands.shareable(windowID: windowID)
-    let filter = SCContentFilter(desktopIndependentWindow: window)
-    let config = SCStreamConfiguration()
-    config.width = max(1, Int(window.frame.width * pxPerPt))
-    config.height = max(1, Int(window.frame.height * pxPerPt))
-    config.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    return PageFrames.gray(image, scale: pxPerPt)
+    defer { busy = false }
+    let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt))
+    guard self.pass == pass else { return } // 撮っている間に止めた・始め直した
+    // 撮っている間に本が替わった・前から外れたコマは使わない
+    let frame = isHere?() == true ? shot.flatMap { PageFrames.gray($0.image, scale: $0.scale) } : nil
+    let events = tracker?.feed(frame, at: now) ?? []
+    if !events.isEmpty { onEvents?(pass, events) }
   }
 }

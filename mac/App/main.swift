@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           guard let m else { return }
           NSLog("yomirin: 試し: 合図 %@", name)
           switch name {
-          case "read": Task { try? await m.read() }
+          case "read": Task { _ = await m.read() }
           case "end": Task { await m.end() }
           case let n where n.hasPrefix("show."): m.debugShow(String(n.dropFirst("show.".count)))
           default: if let n = Double(name.dropFirst("theta.".count)) { Task { await m.debugTheta(n) } }
@@ -96,8 +96,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     if model.measuring {
       menu.addItem(withTitle: "終える", action: #selector(end), keyEquivalent: "").target = self
-    } else if let book = model.front {
+    } else if case .book(let book) = model.front {
       menu.addItem(withTitle: "「\(book.title)」を読む", action: #selector(read), keyEquivalent: "").target = self
+    } else if case .unnamed = model.front {
+      // 書名は、押してから窓の帯を読んで見分ける(それまでは何も撮らない)
+      menu.addItem(withTitle: "Kindle の本を読む", action: #selector(read), keyEquivalent: "").target = self
     } else {
       let i = menu.addItem(withTitle: "読む(本を前に出してから)", action: nil, keyEquivalent: "")
       i.isEnabled = false
@@ -106,15 +109,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
     menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
     if !CGPreflightScreenCaptureAccess() {
-      // 窓の題(書名)を読むのに要る。撮るのは段3から
-      menu.addItem(withTitle: "本の題を読む許可(画面収録)…", action: #selector(askScreen), keyEquivalent: "").target = self
+      // 窓の題(書名)を読むのと、「読む」から終えるまで Kindle の窓の上下の帯を撮って本を見分けるのに要る
+      menu.addItem(withTitle: "画面収録の許可(本の題と、計測中の Kindle の本を見分ける)…", action: #selector(askScreen), keyEquivalent: "").target = self
     }
     menu.addItem(.separator())
     menu.addItem(withTitle: "よみりんを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
   }
 
   @objc private func read() {
-    Task { try? await model?.read() }
+    Task {
+      guard let message = await model?.read() else { return }
+      let alert = NSAlert()
+      alert.messageText = message
+      NSApp.activate()
+      alert.runModal()
+    }
   }
 
   @objc private func end() {

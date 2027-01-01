@@ -18,6 +18,7 @@
 // 描くのは本文の枠(殻が撮ったコマで測る)の外だけ。決まりは docs/style.md §7。
 //
 // 殻から(__overlay(msg)): rs_text(本文の枠)・rs_page(読んだ本文)・rs_page_turn(めくった)・rs_visible(本の窓が前か)・
+//                       rs_page_gone(始めた本の画面だと確かめられない)・
 //                       rs_theta・rs_stop
 // 殻へ(__native.call):    ui.send(GET_STATUS・REPORT)・settings(デモ・めくりの置き場所・いまの本文の枠)・overlay.done・log
 
@@ -36,7 +37,10 @@ import { createTurnFx } from '../../../extension/src/content/turnfx.js';
 import { createStory } from '../../../extension/src/content/story.js';
 
 const call = (method, ...args) => globalThis.__native?.call(method, ...args) ?? Promise.reject(new Error('no native'));
-const report = (event, payload) => void call('ui.send', { type: Msg.REPORT, event, payload }).catch(() => {});
+// この絵のセッション(殻が URL で渡す)。合図と頼みに添え、始め直したセッションに混ざらないようにする
+const SID = new URLSearchParams(globalThis.location?.search ?? '').get('s') ?? '';
+const ask = (msg) => call('ui.send', msg, SID);
+const report = (event, payload) => void ask({ type: Msg.REPORT, event, payload }).catch(() => {});
 const dev = globalThis.__yomirin?.store !== true;
 const fxLog = (...args) => {
   if (dev) void call('log', `[よみりん演出] ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`).catch(() => {});
@@ -163,15 +167,21 @@ function setText(rect) {
  * 殻の合図は、めくりの動きが落ち着いてから来るので、本文にかけない(timing 'late')。
  */
 function noteFlip() {
-  if (stopped || !ready) return;
+  if (stopped) return;
   const now = Date.now();
-  if (now - startedAt < 2_000) return; // 開いた直後はめくりではない
-  if (now - flipAt < 1_200) return; // 同じめくり
-  flipAt = now;
-  fxLog('めくり');
+  if (!ready) {
+    earlyPage = null; // 設定を待つ間にめくられたページ
+    pageStartedAt = now;
+    return;
+  }
+  // 続けて速くめくっても、前のページは必ずここで締める(新しいページに、前のページの字と時間を付けない)
   samplePage(now);
   cancelPaced();
   stage.dismissCorner(); // さっきのページのうんちくは引っ込める
+  // 演出と抽選は間を置く(開いた直後・続けてめくったときは出さない)
+  if (now - startedAt < 2_000 || now - flipAt < 1_200) return;
+  flipAt = now;
+  fxLog('めくり');
   maybePageEvent();
   setTimeout(() => {
     prefetch('trivia');
@@ -371,10 +381,10 @@ async function prefetch(kind) {
   const turn = pageTurns; // 作ったときに見えていたページ(拡張と同じ。素材はその前までのページ)
   try {
     if (kind === 'quiz') {
-      const res = await call('ui.send', { type: Msg.QUIZ_REQUEST, paragraph_text: text, focus_text: focus });
+      const res = await ask({ type: Msg.QUIZ_REQUEST, paragraph_text: text, focus_text: focus });
       if (res?.ok && validQuiz(res.quiz)) stock.quiz = { quiz: res.quiz, text, turn };
     } else {
-      const res = await call('ui.send', { type: Msg.TRIVIA_REQUEST, paragraph_text: text });
+      const res = await ask({ type: Msg.TRIVIA_REQUEST, paragraph_text: text });
       if (res?.ok && res.trivia?.text && !shownTrivia.has(res.trivia.text)) {
         stock.trivia = { text: res.trivia.text, term: res.trivia.term ?? '', turn };
       }
@@ -503,7 +513,7 @@ function showQuiz({ quiz, text, turn }) {
   noteStimulus('quiz_flash', 'quiz');
   fxLog('クイズ');
   const source = Number.isInteger(turn) ? { source_turn: turn, turns_ago: pageTurns - turn } : {};
-  const quizId = call('ui.send', { type: Msg.QUIZ_SHOWN, quiz, paragraph_text: text }).then(
+  const quizId = ask({ type: Msg.QUIZ_SHOWN, quiz, paragraph_text: text }).then(
     (r) => r?.quiz_id ?? null,
     () => null,
   );
@@ -629,7 +639,7 @@ function schedulePaced(talk, est) {
     if (!talk || text.length < PAGE_EVENTS.minTextChars) return peekLater();
     let item = null;
     try {
-      const res = await call('ui.send', { type: Msg.TRIVIA_REQUEST, paragraph_text: text });
+      const res = await ask({ type: Msg.TRIVIA_REQUEST, paragraph_text: text });
       if (res?.ok && res.trivia?.text && !shownTrivia.has(res.trivia.text)) {
         item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn };
       }
@@ -672,7 +682,7 @@ const hitTimer = setInterval(() => {
   const key = JSON.stringify(areas.map((a) => [a.x, a.y, a.w, a.h].map(Math.round)));
   if (key === lastHit) return;
   lastHit = key;
-  call('overlay.hit', areas).catch(() => {});
+  call('overlay.hit', areas, SID).catch(() => {});
 }, 250);
 
 // ---- 読了フィナーレ(1セッション1回・拡張と同じ) ----
@@ -721,13 +731,13 @@ function stop({ celebrate = false } = {}) {
   stopped = true;
   clearTimeout(advanceTimer);
   clearInterval(hitTimer);
-  call('overlay.hit', []).catch(() => {});
+  call('overlay.hit', [], SID).catch(() => {});
   stage.close();
   const teardown = () => {
     margin.destroy();
     story?.destroy();
     clearSprites();
-    void call('overlay.done').catch(() => {});
+    void call('overlay.done', SID).catch(() => {});
   };
   if (celebrate && theta > 0) {
     margin.hint('rare', theta / THETA_MAX);
@@ -737,7 +747,17 @@ function stop({ celebrate = false } = {}) {
   }
 }
 
+/** 始めた本の画面だと確かめられない。いまのページの字は使わず、標本にもしない。 */
+function pageGone() {
+  page = null;
+  earlyPage = null;
+  pageHidden = true;
+  cancelPaced();
+  stage.dismissCorner();
+}
+
 globalThis.__overlay = (msg) => {
+  if (msg?.session && msg.session !== SID) return; // 始め直したセッションの絵への合図
   switch (msg?.type) {
     case 'rs_text':
       setText(msg.rect);
@@ -757,6 +777,9 @@ globalThis.__overlay = (msg) => {
       break;
     case 'rs_page_turn':
       noteFlip();
+      break;
+    case 'rs_page_gone':
+      pageGone();
       break;
     case 'rs_visible':
       if (msg.on === false) pageHidden = true;
@@ -795,7 +818,7 @@ globalThis.__overlay = (msg) => {
 // θ はセッションから(核の保存と競走しても取りこぼさないよう、見えるまで少し待つ)。設定といまの本文の枠は殻から
 let session = null;
 for (let i = 0; i < 6 && !session && !stopped; i += 1) {
-  const res = await call('ui.send', { type: Msg.GET_STATUS }).catch(() => null);
+  const res = await ask({ type: Msg.GET_STATUS }).catch(() => null);
   session = res?.session ?? null;
   if (res?.state?.pace?.wpm > 0) pacePrior = res.state.pace; // 前回までの読む速さ(持ち越し)
   if (!session) await new Promise((r) => setTimeout(r, 250));

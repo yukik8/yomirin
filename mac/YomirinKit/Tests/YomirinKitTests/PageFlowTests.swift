@@ -1,0 +1,356 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import YomirinKit
+
+/// 作りものの画面 + 本物の核 + めくりと本文の受け渡し。読んだ字は「撮ったときに写っていた本とページ」にする
+/// (字がどの本のものかを、行き先のセッションと突き合わせる)。
+@MainActor
+final class FlowRig {
+  let r: Rig
+  var flow: PageFlow!
+  var sent: [(session: String, type: String, text: String)] = []
+  /// 読んだ回数と、読んでいる途中に挟むもの
+  var reads = 0
+  var duringRead: (() async -> Void)?
+  var clock = Date(timeIntervalSince1970: 5_000)
+  private var names: [Int: String] = [:]
+  private var seed = 0
+
+  init() async throws {
+    r = try await Rig()
+    flow = PageFlow(
+      driver: r.driver, core: { [weak r] fn, args in try await r?.core.invoke(fn, args) },
+      send: { [weak self] session, msg in
+        let lines = (msg["page"] as? [String: Any])?["lines"] as? [[String: Any]]
+        self?.sent.append((session, msg["type"] as! String, lines?.first?["t"] as? String ?? ""))
+      },
+      read: { [weak self] shot, rect in
+        guard let self else { throw CancellationError() }
+        self.reads += 1
+        let name = self.names[Int(BookBands.pixels(shot.image, rows: 1)[0])] ?? "?"
+        if let f = self.duringRead { await f() }
+        return ReadPage(vertical: rect.vertical, lines: [ReadLine(text: name, box: CGRect(x: 0, y: 0, width: 10, height: 10))])
+      }
+    )
+  }
+
+  /// 本のページを見せる(title が nil なら柱の無いページ)
+  func show(_ title: String?, page: Int, columns: Int = 8) {
+    seed += 1
+    r.screen.show(title, page: page)
+    let w = 200, h = 150
+    var px = [UInt8](repeating: 250, count: w * h)
+    for c in 0..<columns {
+      for y in 52..<115 { for x in (170 - c * 14)..<(178 - c * 14) where (x * 7 + y * 5 + c + seed * 13) % 3 == 0 { px[y * w + x] = 30 } }
+    }
+    r.screen.scenes[r.screen.scenes.count - 1].frame = GrayFrame(width: w, height: h, pixels: px, scale: 0.5)
+    names[r.screen.scenes.count - 1] = "\(title ?? "なし")・\(page)"
+  }
+
+  func start(_ title: String) async throws {
+    show(title, page: 1)
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await steps(2)
+    clock += 3 // 開いた直後の描き直しの間を過ぎる
+    await steps(1)
+  }
+
+  /// 0.4 秒ごとのコマを n 枚
+  func steps(_ n: Int, settle: Bool = true) async {
+    for _ in 0..<n {
+      clock += 0.4
+      await flow.watcher.step(at: clock)
+      if settle { await idle() }
+    }
+  }
+  func idle() async { await until { self.flow.idle } }
+  /// そうなるまで待つ(長くて数秒)
+  func until(_ done: () -> Bool) async {
+    for _ in 0..<2_000 {
+      if done() { return }
+      try? await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record("待っても来ない")
+  }
+  var texts: [String] { sent.filter { $0.type == "rs_page" }.map(\.text) }
+  var turns: Int { r.sent.filter { $0 == "rs_page_turn" }.count }
+  var session: String { r.driver.sessionID ?? "" }
+}
+
+@MainActor
+@Suite("めくりと本文の受け渡し: 始めた本の・いまの計測の・いまのページの字だけを渡す", .serialized)
+struct PageFlowTests {
+  @Test("ふつうの流れ: 始めのページを読み、めくるたびに1回数えて新しいページの字を渡す")
+  func normal() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    #expect(f.texts == ["作りものの本A・1"] && f.turns == 0)
+    for n in 2...4 {
+      f.show("作りものの本A", page: n, columns: n == 3 ? 1 : 8) // 3ページ目は字が少ない
+      f.clock += 5
+      await f.steps(3)
+    }
+    #expect(f.texts == (1...4).map { "作りものの本A・\($0)" })
+    #expect(f.turns == 3)
+    #expect(f.sent.allSatisfy { $0.session == f.session })
+  }
+
+  @Test("0.8 秒おきに続けてめくる: どちらも数え、古いページの字は渡さない")
+  func fast() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.clock += 5
+    var stuck = true
+    f.duringRead = { while stuck { try? await Task.sleep(for: .milliseconds(1)) } } // 2ページ目を読んでいる間に
+    f.show("作りものの本A", page: 2)
+    await f.steps(2, settle: false)
+    await f.until { f.reads == 2 }
+    f.show("作りものの本A", page: 3)
+    await f.steps(2, settle: false)
+    await f.until { f.turns == 2 }
+    stuck = false
+    await f.idle()
+    #expect(f.turns == 2)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・3"])
+  }
+
+  @Test("字を読んでいる間に終えたら、渡さず、待っていたページも撮らない・読まない")
+  func endWhileReading() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    var shots = 0
+    f.duringRead = { await f.r.driver.end(); shots = f.r.screen.shots.count }
+    await f.steps(2)
+    #expect(f.reads == 2)
+    #expect(f.texts == ["作りものの本A・1"])
+    #expect(f.flow.watcher.text == nil, "見張りが残っている")
+    f.show("作りものの本A", page: 3)
+    await f.steps(5)
+    await f.r.poll(3)
+    #expect(f.r.screen.shots.count == shots && f.reads == 2, "終えたあとに撮った・読んだ")
+  }
+
+  @Test("撮っている間に終えたら、その1枚を読まない")
+  func endWhileShooting() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    var n = 0
+    f.r.screen.duringShot = { n += 1; if n == 2 { await f.r.driver.end() } } // 見張りのコマのあと、本文の1枚の途中
+    let turns = f.turns
+    await f.steps(1)
+    #expect(n == 2)
+    #expect(f.reads == 1 && f.turns == turns && f.texts.count == 1)
+  }
+
+  @Test("同じ窓で本が替わったら: 替わった本のめくりも字も、前の本のセッションに入れない", arguments: [("作りものの本A", "まったく別の話"), ("作りものの物語 上", "作りものの物語 下")])
+  func switched(_ a: String, _ b: String) async throws {
+    let f = try await FlowRig()
+    try await f.start(a)
+    let old = f.session
+    f.show(b, page: 9)
+    f.clock += 5
+    await f.steps(4)
+    await f.r.poll(2)
+    #expect(try await f.r.current() == nil)
+    #expect(f.turns == 0)
+    #expect(f.texts == ["\(a)・1"])
+    let n = f.r.screen.shots.count
+    await f.steps(4)
+    #expect(f.r.screen.shots.count == n)
+    // もう一度「読む」と、新しい本のセッションにだけ渡る
+    try await f.start(b)
+    #expect(f.session != old)
+    let fresh = f.sent.filter { $0.session == f.session && $0.type == "rs_page" }.map(\.text)
+    #expect(fresh.count == 1 && fresh[0].hasPrefix(b))
+    #expect(f.sent.filter { $0.session == old && $0.text.hasPrefix(b) }.isEmpty)
+  }
+
+  @Test("前の本の字を読んでいる間に、同じ窓で別の本を始めても、新しいセッションに渡さない")
+  func lateAcrossSessions() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    f.duringRead = {
+      f.duringRead = nil
+      await f.r.driver.end()
+      f.show("まったく別の話", page: 1)
+      #expect(await f.r.driver.read() == .started)
+      f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    }
+    await f.steps(2)
+    #expect(f.r.driver.live?.book.title == "まったく別の話")
+    #expect(f.texts == ["作りものの本A・1"])
+  }
+
+  @Test("字を読んでいる間にほかのアプリへ行ったら渡さない。離れている間は撮らない")
+  func away() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    f.duringRead = { f.duringRead = nil; await f.r.go(.none) }
+    await f.steps(2)
+    #expect(f.texts.count == 1)
+    let n = f.r.screen.shots.count
+    await f.steps(4)
+    #expect(f.r.screen.shots.count == n)
+  }
+
+  @Test("書名の無いページ: めくりも字も使わず、絵に伝える。書名のあるページに戻ったら続き")
+  func untitled() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show(nil, page: 2)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.turns == 0 && f.texts.count == 1)
+    #expect(f.sent.contains { $0.type == "rs_page_gone" })
+    #expect((try await f.r.current()?["escapes"] as? NSNumber)?.intValue == 0)
+    f.show("作りものの本A", page: 3)
+    await f.r.poll()
+    await f.steps(3)
+    #expect(f.texts.last == "作りものの本A・3")
+    #expect(f.texts.allSatisfy { !$0.hasPrefix("なし") })
+  }
+
+  @Test("最後のページのあと、ページの表示の無い暗い画面に替わったら、読み終えたと伝える")
+  func finished() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    #expect(f.sent.contains { $0.type == "rs_book_end" })
+    let page = f.r.screen.scenes.last!.frame!
+    f.r.screen.showLibrary()
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = GrayFrame(width: page.width, height: page.height, pixels: page.pixels.map { $0 == 250 ? 110 : 20 }, scale: 0.5)
+    await f.r.poll() // 見回りが先に「本を確かめられない」と言っても
+    f.clock += 5
+    await f.steps(2)
+    #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
+    #expect(!f.texts.contains("?"))
+  }
+
+  @Test("似た書名の別の本に替えたら: めくりも字も使わず待つ。元の本に戻れば続き", arguments: [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two")])
+  func lookalike(_ a: String, _ b: String) async throws {
+    let f = try await FlowRig()
+    try await f.start(a)
+    for n in 9...11 {
+      f.show(b, page: n)
+      f.clock += 5
+      await f.steps(3)
+      await f.r.poll()
+    }
+    #expect(f.turns == 0 && f.texts == ["\(a)・1"])
+    f.show(a, page: 2)
+    await f.r.poll()
+    await f.steps(3)
+    #expect(f.texts == ["\(a)・1", "\(a)・2"])
+    await f.r.driver.end()
+    #expect(try f.r.books() == [a: 0])
+  }
+
+  @Test("めくりを見つけてから字を撮るまでに次へめくったら、次のページの字を前のページに付けない", arguments: 2...3)
+  func turnedBeforeShot(_ at: Int) async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    var n = 0 // 1: 見張りのコマ 2: 字を読む1枚 3: 同じページかを見るコマ
+    f.r.screen.duringShot = { n += 1; if n == at { f.show("作りものの本A", page: 3) } }
+    await f.steps(1)
+    #expect(n == 3)
+    #expect(f.turns == 1 && f.texts == ["作りものの本A・1"])
+    await f.steps(4)
+    #expect(f.turns == 2 && f.texts == ["作りものの本A・1", "作りものの本A・3"])
+  }
+
+  @Test("字を撮る間だけ表示が動いて戻ったら、同じページを読み直す(めくりは増えない)")
+  func flicker() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    let scene = f.r.screen.scenes.last!
+    var n = 0
+    f.r.screen.duringShot = { n += 1; if n == 3 { f.show("作りものの本A", page: 2, columns: 2) } }
+    f.r.screen.afterShot = { if n == 3 { f.r.screen.scenes.append(scene) } }
+    await f.steps(1)
+    #expect(f.turns == 1 && f.texts.count == 1)
+    f.r.screen.afterShot = nil
+    await f.steps(3)
+    #expect(f.turns == 1 && f.texts.count == 2 && f.reads == 2)
+  }
+
+  @Test("字を読むのが遅く、読み終える前に終えて始め直したら: 前の字は捨て、新しい計測には新しい本の字だけが渡る")
+  func slowAcrossRestart() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    let old = f.session
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    var stuck = true
+    f.duringRead = { while stuck { try? await Task.sleep(for: .milliseconds(1)) } }
+    await f.steps(2, settle: false)
+    await f.until { f.reads == 2 }
+    await f.r.driver.end()
+    f.show("まったく別の話", page: 1)
+    #expect(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    let fresh = f.session
+    await f.steps(3, settle: false)
+    #expect(f.texts == ["作りものの本A・1"])
+    stuck = false
+    await f.idle()
+    #expect(f.sent.filter { $0.type == "rs_page" }.map { [$0.session, $0.text] } == [[old, "作りものの本A・1"], [fresh, "まったく別の話・1"]])
+    #expect(f.turns == 1)
+  }
+
+  @Test("計測の途中で画面収録の許可が外れたら、めくりも字も増えない。戻れば続き")
+  func permissionLost() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.r.screen.failure = .noPermission
+    f.r.screen.fails = true
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(3)
+    await f.r.poll(2)
+    #expect(f.turns == 0 && f.texts.count == 1 && f.reads == 1)
+    f.r.screen.fails = false
+    await f.r.poll()
+    await f.steps(3)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・2"])
+  }
+
+  @Test("窓の題で分かる本(Chrome): 撮っている間にタブの本が替わったら、その1枚を使わない")
+  func titled() async throws {
+    let f = try await FlowRig()
+    f.show("本A", page: 1)
+    await f.r.go(Rig.chrome("本A"))
+    guard case .book(let a) = f.r.front else { return }
+    #expect(await f.r.driver.answeredYes(a) == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(2)
+    #expect(f.texts == ["本A・1"])
+    f.show("本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    var n = 0
+    f.r.screen.duringShot = { n += 1; if n == 2 { f.r.front = Rig.chrome("本B") } }
+    await f.steps(1)
+    #expect(f.texts == ["本A・1"] && f.turns == 0)
+    #expect(try await f.r.current() == nil)
+  }
+}

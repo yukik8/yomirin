@@ -1,0 +1,122 @@
+// 画面を撮る、ただ1つの入口(#74・#75)。撮れるのは、本人が「読む」か「はい」を押してから、計測が終わるまで
+// (不変条件 2)。その間だけ通る印(Pass)を出し、終わったら閉じる。印が古ければ撮らず、撮っている間に閉じたら
+// 絵を渡さずに捨てる。ScreenCaptureKit を呼ぶのはこのファイルだけ(tests/apps/mac-capture.test.mjs で見る)。
+
+import CoreGraphics
+import Foundation
+import ScreenCaptureKit
+
+/// 窓のどこを撮るか(窓の中の pt)。
+public enum ShotArea: Equatable, Sendable {
+  /// 上から h pt / 下から h pt の帯
+  case top(CGFloat)
+  case bottom(CGFloat)
+  /// 窓全体。pxPerPt が nil なら画面の細かさのまま
+  case whole(pxPerPt: CGFloat?)
+
+  func rect(in size: CGSize) -> CGRect {
+    switch self {
+    case .top(let h): CGRect(x: 0, y: 0, width: size.width, height: min(h, size.height))
+    case .bottom(let h): CGRect(x: 0, y: max(0, size.height - h), width: size.width, height: min(h, size.height))
+    case .whole: CGRect(origin: .zero, size: size)
+    }
+  }
+
+  var pxPerPt: CGFloat? { if case .whole(let s) = self { s } else { nil } }
+}
+
+/// 撮った絵(メモリの中だけ)。
+public struct Shot: Sendable {
+  public let image: CGImage
+  /// 窓の大きさ(pt)と、撮った所(窓の中の pt)
+  public let window: CGSize
+  public let rect: CGRect
+  /// pt あたりの px
+  public let scale: CGFloat
+
+  public init(image: CGImage, window: CGSize, rect: CGRect, scale: CGFloat) {
+    self.image = image
+    self.window = window
+    self.rect = rect
+    self.scale = scale
+  }
+
+  /// 窓全体の絵から、窓の中の所を切り出す。
+  func crop(_ area: ShotArea) -> Shot? { crop(area.rect(in: window)) }
+
+  func crop(_ r: CGRect) -> Shot? {
+    let r = r.intersection(rect)
+    guard !r.isEmpty else { return nil }
+    let px = CGRect(x: (r.minX - rect.minX) * scale, y: (r.minY - rect.minY) * scale, width: r.width * scale, height: r.height * scale)
+    return image.cropping(to: px).map { Shot(image: $0, window: window, rect: r, scale: scale) }
+  }
+}
+
+/// 撮る所(テストでは作りものに替える)。allowed は、待ったあと、本当に撮る直前に確かめる。
+public protocol ScreenSource {
+  @MainActor func shoot(windowID: Int, area: ShotArea, allowed: @MainActor () -> Bool) async throws -> Shot
+}
+
+@MainActor
+public final class CaptureGate {
+  /// 1回の計測の印。開くたびに新しい番号になる(同じ窓で始め直しても、前の印は通らない)。
+  public struct Pass: Equatable, Sendable {
+    let number: Int
+    public let windowID: Int
+  }
+
+  public enum Refused: Error, Equatable { case closed, noPermission, noWindow }
+
+  private let source: any ScreenSource
+  private var number = 0
+  public private(set) var current: Pass?
+
+  public init(source: any ScreenSource = LiveScreen()) {
+    self.source = source
+  }
+
+  /// 本人が始めた。前の印はここで通らなくなる。
+  public func open(windowID: Int) -> Pass {
+    number += 1
+    let pass = Pass(number: number, windowID: windowID)
+    current = pass
+    return pass
+  }
+
+  public func close() { current = nil }
+
+  public func isOpen(_ pass: Pass) -> Bool { current == pass }
+
+  /// 撮る。閉じていれば撮らずに投げ、撮っている間に閉じたら絵を捨てて投げる。
+  public func shoot(_ pass: Pass, _ area: ShotArea) async throws -> Shot {
+    guard isOpen(pass) else { throw Refused.closed }
+    let shot = try await source.shoot(windowID: pass.windowID, area: area) { [weak self] in self?.isOpen(pass) ?? false }
+    guard isOpen(pass) else { throw Refused.closed }
+    return shot
+  }
+}
+
+/// 本物の画面(ScreenCaptureKit)。本の窓1枚だけ・カーソルなし。ほかの窓は写らない。
+public struct LiveScreen: ScreenSource {
+  public init() {}
+
+  @MainActor
+  public func shoot(windowID: Int, area: ShotArea, allowed: @MainActor () -> Bool) async throws -> Shot {
+    // 許可が無ければ何も呼ばない(説明なしにシステムの許可の窓を出さない。許可はメニューから本人が出す)
+    guard CGPreflightScreenCaptureAccess() else { throw CaptureGate.Refused.noPermission }
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    guard allowed() else { throw CaptureGate.Refused.closed }
+    guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else { throw CaptureGate.Refused.noWindow }
+    let filter = SCContentFilter(desktopIndependentWindow: window)
+    let size = window.frame.size
+    let rect = area.rect(in: size)
+    let scale = area.pxPerPt ?? CGFloat(filter.pointPixelScale)
+    let config = SCStreamConfiguration()
+    config.sourceRect = rect
+    config.width = max(1, Int(rect.width * scale))
+    config.height = max(1, Int(rect.height * scale))
+    config.showsCursor = false
+    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    return Shot(image: image, window: size, rect: rect, scale: scale)
+  }
+}

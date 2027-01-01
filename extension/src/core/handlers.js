@@ -6,6 +6,8 @@
 //   from      本の上の絵からなら、その本の窓(拡張はタブ id・アプリは窓 id)。画面からなら null
 //   prompted  「計測しますか?」の「はい」が、殻の確かめた送り元から来たか(START_PROMPTED)
 //   onStarted 始めたセッションを殻に知らせる(拡張は「たずね済み」の印を付ける)
+//   session   本の上の絵が開いたときのセッションの id(アプリだけ。同じ窓で始め直したあとに、前の絵から届いたものを断る)
+//   alive     そのセッションがまだ続いているか(アプリだけ。待っている間に終わったら、送らず・残さない)
 
 import { Msg, EventType, SessionState } from './events.js';
 import { sha256Hex } from './hash.js';
@@ -73,9 +75,10 @@ export const PAGE_ONLY = new Set([
  * 生成の依頼は、いま計測中の本の窓からだけ受ける(セッション外・別の窓からは何も作らない —
  * 終わった後に届いた先読みも含めて)。条件に合わなければ null。
  */
-async function sessionOf(from) {
+async function sessionOf({ from, session, alive = () => true }) {
   const current = await getCurrent();
-  if (!current || current.state === SessionState.ENDED || from == null) return null;
+  if (!current || current.state === SessionState.ENDED || from == null || !alive()) return null;
+  if (session !== undefined && session !== current.session_id) return null;
   return from === current.tab_id ? current : null;
 }
 
@@ -119,6 +122,7 @@ export function createHandlers({ store = false } = {}) {
 
   async function handleImpl(msg, ctx) {
     if (PAGE_ONLY.has(msg?.type) && !ctx.page) return { ok: false, error: 'forbidden' };
+    const alive = ctx.alive ?? (() => true);
     switch (msg?.type) {
       case Msg.START_SESSION: {
         const session = await startSession(msg.tabId ?? ctx.from);
@@ -143,7 +147,7 @@ export function createHandlers({ store = false } = {}) {
         return { ok: true, session: ended };
       }
       case Msg.REPORT:
-        await onReport(msg.event, msg.payload ?? {}, ctx.from ?? null);
+        await onReport(msg.event, msg.payload ?? {}, ctx.from ?? null, ctx.session);
         return { ok: true };
 
       case Msg.GET_STATUS:
@@ -208,7 +212,7 @@ export function createHandlers({ store = false } = {}) {
       case Msg.QUIZ_REQUEST: {
         // クイズ生成。読み終えたページの本文からサーバで作る — 本人が「本文を AI のサーバに送る」を
         // オンにしたときだけ。作れなければ静かに諦め、content 側は何も出さない — クイズの都合で読書を壊さない。
-        const current = await sessionOf(ctx.from);
+        const current = await sessionOf(ctx);
         const text = (msg.paragraph_text ?? '').trim().slice(0, 2000);
         if (!current || text.length < 60) {
           return { ok: false, error: 'no-material' };
@@ -220,8 +224,8 @@ export function createHandlers({ store = false } = {}) {
         if (!existing && !(await readTextConsent())) {
           return { ok: false, error: 'text-off' };
         }
-        const quiz = existing ? acceptQuiz(existing) : await serverQuiz(text, focus);
-        if (!quiz) {
+        const quiz = existing ? acceptQuiz(existing) : await serverQuiz(text, focus, alive);
+        if (!quiz || !alive()) {
           return { ok: false, error: 'unavailable' };
         }
         // 記録はまだしない: 先に作っておくだけで、出さずに終わることがある。出したときに QUIZ_SHOWN で残す
@@ -231,7 +235,7 @@ export function createHandlers({ store = false } = {}) {
       case Msg.QUIZ_SHOWN: {
         // 突然クイズを出した。ここで初めて記録層に残す(出した時点の本のページと一緒に)。
         // 回答の記録(QUIZ_ANSWERED)は返した quiz_id に付く
-        const current = await sessionOf(ctx.from);
+        const current = await sessionOf(ctx);
         const text = (msg.paragraph_text ?? '').trim().slice(0, 2000);
         const quiz = acceptQuiz(msg.quiz);
         if (!current || !quiz || text.length < 60) {
@@ -243,6 +247,7 @@ export function createHandlers({ store = false } = {}) {
           return { ok: true, quiz_id: existing.quiz_id };
         }
         const pos = await getBookPosition();
+        if (!alive()) return { ok: false, error: 'no-session' };
         const quizId = await addQuiz({
           page_id: current.page_id ?? null,
           paragraph_hash: hash,
@@ -261,7 +266,7 @@ export function createHandlers({ store = false } = {}) {
       case Msg.ASK_REQUEST: {
         // 自分からの問い(道具カテゴリ・1問1答)。答えはサーバで作る — 本人が「本文を AI のサーバに送る」を
         // オンにしたときだけ。回答に演出はつけない(質問をレバーにしない)。制御器にも一切入れない。
-        const current = await sessionOf(ctx.from);
+        const current = await sessionOf(ctx);
         if (!current) {
           return { ok: false, error: 'no-session' };
         }
@@ -281,8 +286,8 @@ export function createHandlers({ store = false } = {}) {
         // 本文を選んで問うた・問いの言葉が本文と重なるなら、本についての問い。そうでなければ、
         // 本と関係のない頼みごとか(コードを書いて等)を、答えと同じ1回の呼び出しでサーバに決めさせる
         const known = Boolean(selection.trim()) || sharesTermWith(question, context.map((c) => c.text).join('\n'));
-        const res = await serverAnswer({ question, selection, context, judge: !known });
-        if (!res) {
+        const res = await serverAnswer({ question, selection, context, judge: !known, alive });
+        if (!res || !alive()) {
           return { ok: false, error: 'unavailable' };
         }
         if (res.off_topic) {
@@ -318,15 +323,15 @@ export function createHandlers({ store = false } = {}) {
         // 端末で本文から選んだ「単語の候補」だけをサーバへ送り、辞書・事典の知識が確かなモデルに話させる
         // (本文・書名・URL は送らない)。同意が無い・サーバが黙った・届かないときは ok:false で何も出さない。
         // 文面は記録層にも計測層にも残さない(出したことだけを content 側が計測層に報告する)。
-        const current = await sessionOf(ctx.from);
+        const current = await sessionOf(ctx);
         const text = (msg.paragraph_text ?? '').trim().slice(0, 2000);
         if (!current || text.length < 60) {
           return { ok: false, error: 'no-material' };
         }
         const trivia = (await readServerConsent()) || (await readTextConsent())
-          ? await serverTrivia(pickTerms(text, { max: SERVER.maxTerms, maxChars: SERVER.maxTermChars }))
+          ? await serverTrivia(pickTerms(text, { max: SERVER.maxTerms, maxChars: SERVER.maxTermChars }), alive)
           : null;
-        return trivia ? { ok: true, trivia } : { ok: false, error: 'unavailable' };
+        return trivia && alive() ? { ok: true, trivia } : { ok: false, error: 'unavailable' };
       }
 
       case Msg.SET_TELEMETRY: {

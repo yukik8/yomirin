@@ -1,5 +1,6 @@
 // 窓の題に書名を出さない本のアプリ(Kindle。窓の題はいつも「Kindle」)で、本を開いているか・書名は何かを、
-// 窓の上と下の細い帯だけを撮って、端末の中の文字認識(Vision)で読む(#74)。撮った絵と読んだ文字は、その場で捨てる
+// 窓の上と下の細い帯だけを撮って、端末の中の文字認識(Vision)で読む(#74)。
+// 撮るのは、本人が「読む」を押してから計測が終わるまでだけ(CaptureGate)。撮った絵と読んだ文字は、その場で捨てる
 // (残すのは本の窓かどうかと書名だけ。帯にかかった本文の切れ端は使わない)。
 //
 // 本の窓の形(2026-12-20 に Kindle for Mac で見たもの。1111×875pt の窓):
@@ -10,7 +11,6 @@
 
 import CoreGraphics
 import Foundation
-import ScreenCaptureKit
 import Vision
 
 public enum BookBands {
@@ -41,34 +41,67 @@ public enum BookBands {
   static let headerBottom: CGFloat = 90
   static let bottomHeight: CGFloat = 50
 
-  /// 本の窓を見るたびに読む。文字認識は重い(帯1本で 0.2 秒ほど)ので、下の帯の絵が前と同じ(ページも画面も
-  /// 替わっていない)なら読み直さない。撮るのは軽い(0.03 秒ほど)。
+  /// 絵の中の文字を読む(テストでは作りものに替える)。
+  public typealias Recognize = @MainActor (_ image: CGImage, _ rect: CGRect) async throws -> [Line]
+
+  /// 計測中の本の窓の帯を読む。撮るのは必ず入口(CaptureGate)から。文字認識は重い(帯1本で 0.2 秒ほど)ので、
+  /// 上の帯の柱と下の帯の絵がどちらも前と同じなら読み直さない。計測が終わったら forget で絵も字も捨てる。
   @MainActor
   public final class Reader {
-    private var last: (windowID: Int, size: CGSize, pixels: Data, info: Info)?
+    private let gate: CaptureGate
+    private let recognize: Recognize
+    private var last: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
 
-    public init() {}
+    public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.lines(in: $0, rect: $1) }) {
+      self.gate = gate
+      self.recognize = recognize
+    }
 
-    /// 下の帯で本の窓かを見て、本なら withTitle のとき上の帯から書名も読む。
-    public func read(windowID: Int, withTitle: Bool) async throws -> Info {
-      let window = try await shareable(windowID: windowID)
-      let size = window.frame.size
-      let bottomRect = CGRect(x: 0, y: max(0, size.height - bottomHeight), width: size.width, height: min(bottomHeight, size.height))
-      let image = try await capture(window, rect: bottomRect)
-      let pixels = image.dataProvider?.data as Data? ?? Data()
-      if let last, last.windowID == windowID, last.size == size, last.pixels == pixels,
-         !withTitle || !last.info.isBook || last.info.title != nil {
-        return last.info
+    public func forget() { last = nil }
+
+    /// 下の帯で本の窓かを、上の帯で書名を読む。書名は毎回確かめる(同じ窓で本が替わったのを見落とさない)。
+    public func read(_ pass: CaptureGate.Pass) async throws -> Info {
+      let bottom = try await gate.shoot(pass, .bottom(bottomHeight))
+      let top = try await gate.shoot(pass, .top(topHeight))
+      return try await read(pass, top: top, bottom: bottom)
+    }
+
+    /// 窓全体を撮った1枚から読む。本文と書名が同じ瞬間の絵なので、「この本文はこの本のもの」と言える。
+    func read(_ pass: CaptureGate.Pass, whole: Shot) async throws -> Info {
+      guard let top = whole.crop(.top(topHeight)), let bottom = whole.crop(.bottom(bottomHeight)) else { return Info() }
+      return try await read(pass, top: top, bottom: bottom)
+    }
+
+    func read(_ pass: CaptureGate.Pass, top: Shot, bottom: Shot) async throws -> Info {
+      let size = bottom.window
+      let tp = BookBands.pixels(top.image, rows: Int(headerBottom * top.scale)), bp = BookBands.pixels(bottom.image)
+      if let last, last.pass == pass, last.size == size, last.top == tp, last.bottom == bp { return last.info }
+      var info = parse(top: [], bottom: try await recognize(bottom.image, bottom.rect), width: size.width)
+      if info.isBook, let last, last.pass == pass, last.size == size, last.top == tp, last.info.isBook, last.info.chromeHeight == info.chromeHeight {
+        info.title = last.info.title // めくっただけ(下の帯だけが替わった)。柱の絵は同じ
+      } else if info.isBook {
+        let lines = try await recognize(top.image, top.rect)
+        info.title = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
       }
-      var info = parse(top: [], bottom: try await lines(in: image, rect: bottomRect), width: size.width)
-      if withTitle, info.isBook {
-        let topRect = CGRect(x: 0, y: 0, width: size.width, height: min(topHeight, size.height))
-        let top = try await lines(in: try await capture(window, rect: topRect), rect: topRect)
-        info.title = parse(top: top, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
-      }
-      last = (windowID, size, pixels, info)
+      // 読んでいる間に終わっていたら、何も残さず、結果も渡さない
+      guard gate.isOpen(pass) else { throw CaptureGate.Refused.closed }
+      last = (pass, size, tp, bp, info)
       return info
     }
+  }
+
+  /// 絵の上から rows 行の画素(比べるためだけ)。
+  static func pixels(_ image: CGImage, rows: Int? = nil) -> Data {
+    let w = image.width, h = min(image.height, max(1, rows ?? image.height))
+    var out = Data(count: w * h * 4)
+    out.withUnsafeMutableBytes { buf in
+      guard let ctx = CGContext(
+        data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ) else { return }
+      ctx.draw(image, in: CGRect(x: 0, y: h - image.height, width: w, height: image.height))
+    }
+    return out
   }
 
   /// 帯の行から、本の窓か・書名・ページを取り出す。
@@ -112,37 +145,6 @@ public enum BookBands {
     return info
   }
 
-  /// 1つの窓について、帯を読んだ結果から「いまの本の書名」を決める。字の読み違いと、帯が一時的に読めないのをならす。
-  public struct Tracker: Sendable {
-    public private(set) var windowID: Int?
-    public private(set) var title: String?
-    public private(set) var misses = 0
-    /// 本ではないと続けて読めたら、本を離れたとみなす回数(2 秒ごとに読むので 6 秒ほど)
-    static let missesToLeave = 3
-
-    public init() {}
-
-    /// 次に読むとき、書名も読むか(知らない窓・書名がまだ無い・本の形が崩れたあと)。
-    public func wantsTitle(windowID: Int) -> Bool { self.windowID != windowID || title == nil || misses > 0 }
-
-    /// 読んだ結果を入れる(info が nil は撮れなかった)。
-    public mutating func update(windowID: Int, info: Info?) {
-      if self.windowID != windowID {
-        self.windowID = windowID
-        title = nil
-        misses = 0
-      }
-      guard let info, info.isBook else {
-        misses += 1
-        if misses >= Self.missesToLeave { title = nil }
-        return
-      }
-      misses = 0
-      // 同じ本の読み違い(数字の違い程度)なら前の書名のまま。大きく違えば別の本を開いた
-      if let t = info.title, !(title.map { BookBands.similar($0, t) } ?? false) { title = t }
-    }
-  }
-
   /// 2つの書名が読み違いの範囲か(正規化して、編集距離が長いほうの 1/4 以下)。
   public static func similar(_ a: String, _ b: String) -> Bool {
     let x = Array(ReadingApps.normalize(a)), y = Array(ReadingApps.normalize(b))
@@ -162,7 +164,7 @@ public enum BookBands {
   }
 
   /// 帯の絵の中の文字の行(窓の座標に直す)。
-  static func lines(in image: CGImage, rect: CGRect) async throws -> [Line] {
+  public static func lines(in image: CGImage, rect: CGRect) async throws -> [Line] {
     var request = RecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
@@ -179,27 +181,5 @@ public enum BookBands {
       )
       return Line(text, box)
     }
-  }
-
-  public struct NotFound: Error, CustomStringConvertible {
-    public var description: String { "本の窓を撮れない(画面収録の許可が要る)" }
-  }
-
-  static func shareable(windowID: Int) async throws -> SCWindow {
-    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else { throw NotFound() }
-    return window
-  }
-
-  /// 本の窓のうち、rect(窓の中の pt)だけを撮る。ほかの窓は写らない。
-  static func capture(_ window: SCWindow, rect: CGRect) async throws -> CGImage {
-    let filter = SCContentFilter(desktopIndependentWindow: window)
-    let config = SCStreamConfiguration()
-    let scale = CGFloat(filter.pointPixelScale)
-    config.sourceRect = rect
-    config.width = Int(rect.width * scale)
-    config.height = Int(rect.height * scale)
-    config.showsCursor = false
-    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
   }
 }

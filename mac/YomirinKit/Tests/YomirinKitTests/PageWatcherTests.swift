@@ -173,6 +173,74 @@ struct PageWatcherTests {
     #expect(got == [[], [], [], ["text", "page"], [], ["text", "turn", "page"]])
   }
 
+  /// 1111×875pt の窓を 0.5px/pt で撮った大きさの、縦書き n 列のページ。seed で字を替える
+  static func large(_ n: Int, seed: Int = 0) -> GrayFrame {
+    let w = 555, h = 437
+    var px = [UInt8](repeating: 250, count: w * h)
+    for c in 0..<n {
+      let x0 = 510 - c * 17
+      for (i, y) in stride(from: 52, to: 400, by: 11).enumerated() {
+        for yy in y..<(y + 9) { for x in x0..<(x0 + 9) where (x * 7 + yy * 5 + i * 3 + c + seed * 11) % 3 == 0 { px[yy * w + x] = 30 } }
+      }
+    }
+    return GrayFrame(width: w, height: h, pixels: px, scale: 0.5)
+  }
+
+  @Test("字の少ないページ: 本文の範囲の 3% も変わらないめくり・字が消える・現れるめくりも1回", arguments: [(28, 28), (28, 2), (28, 1), (3, 3), (2, 2), (1, 1), (2, 1), (4, 0), (2, 0), (0, 2)])
+  func fewLetters(_ from: Int, _ to: Int) {
+    var t = PageTracker(insets: insets)
+    let a = Self.large(from), b = Self.large(to, seed: 1)
+    let got = run([(a, 0), (a, 0.4), (a, 5), (b, 5.4), (b, 5.8), (b, 6.2), (b, 9)], into: &t).map(kinds)
+    #expect(got[2] == [] && got[3] == [])
+    #expect(got[4].filter { $0 == "turn" } == ["turn"], "\(from) 列 → \(to) 列")
+    #expect(got[5] == [] && got[6] == [])
+  }
+
+  @Test("0.8 秒おきに続けてめくっても、2回とも数え、最後のページを読ませる")
+  func fastTurns() {
+    var t = PageTracker(insets: insets)
+    let p = (0..<4).map { Self.large($0 == 2 ? 2 : 28, seed: $0) }
+    let got = run([(p[0], 0), (p[0], 0.4), (p[1], 5), (p[1], 5.4), (p[2], 5.8), (p[2], 6.2), (p[3], 6.6), (p[3], 7), (p[3], 7.4)], into: &t).map(kinds)
+    #expect(got.map { $0.filter { $0 != "text" } } == [[], ["page"], [], ["turn", "page"], [], ["turn", "page"], [], ["turn", "page"], []])
+  }
+
+  @Test("めくりでないもの: 字に色が付いた(選んだ)・めくった直後に字が描き足された、は数えない。描き足された分は読み直す")
+  func notTurns() {
+    let a = Self.large(28), b = Self.large(3, seed: 1)
+    var marked = a.pixels
+    for y in 52..<400 { for x in 490..<520 where marked[y * a.width + x] == 250 { marked[y * a.width + x] = 190 } }
+    let m = GrayFrame(width: a.width, height: a.height, pixels: marked, scale: 0.5)
+    #expect(!PageFrames.replaced(a, m, insets: insets))
+    var more = b.pixels
+    let full = Self.large(28, seed: 1)
+    for i in more.indices where full.pixels[i] == 30 { more[i] = 30 }
+    let drawn = GrayFrame(width: b.width, height: b.height, pixels: more, scale: 0.5)
+    var t = PageTracker(insets: insets)
+    let got = run([(a, 0), (a, 0.4), (b, 5), (b, 5.4), (drawn, 5.8), (drawn, 6.2)], into: &t).map(kinds)
+    #expect(got[3].contains("turn"))
+    #expect(!got[5].contains("turn") && got[5].contains("page"))
+  }
+
+  @Test("1列だけのページ: 縦書きの本ではめくりに数え、縦書きのまま渡す。始めが1列でも、本の書き方をそこで決めてしまわない")
+  func oneColumn() {
+    for first in [28, 1] {
+      var t = PageTracker(insets: insets)
+      let a = Self.large(first), b = Self.large(first == 1 ? 28 : 1, seed: 1), c = Self.large(28, seed: 2)
+      let got = run([(a, 0), (a, 0.4), (b, 5), (b, 5.4), (c, 9), (c, 9.4)], into: &t)
+      #expect(got.map(kinds).map { $0.filter { $0 != "text" } } == [[], ["page"], [], ["turn", "page"], [], ["turn", "page"]])
+      #expect(t.rect?.vertical == true)
+    }
+  }
+
+  @Test("渡したページを使えなかったら、同じページをもう一度渡す(めくりには数えない)")
+  func trackerForget() {
+    var t = PageTracker(insets: insets)
+    let a = Self.vertical()
+    _ = run([(a, 0), (a, 0.4)], into: &t)
+    t.forget()
+    #expect(run([(a, 3), (a, 3.4), (a, 3.8)], into: &t).map(kinds) == [[], ["page"], []])
+  }
+
   @Test("縦書きの本で、落ち着いた先が横書きの画面(一覧・読み終えた画面)なら other。撮れなかったコマのあとは比べ直す")
   func trackerOther() {
     var t = PageTracker(insets: insets)
@@ -180,5 +248,23 @@ struct PageWatcherTests {
     let got = run([(a, 0), (a, 0.4), (h, 3.0), (h, 3.4), (nil, 4.0), (a, 4.4), (a, 4.8)], into: &t).map(kinds)
     #expect(got == [[], ["text", "page"], [], ["other"], [], [], []])
   }
-}
 
+  /// 横書き1行だけのページ。cover なら、その行に小さな白い札がかぶる(辞書の吹き出しなど)
+  static func oneLine(cover: Bool = false) -> GrayFrame {
+    let w = 555, h = 437
+    var px = [UInt8](repeating: 250, count: w * h)
+    for i in 0..<12 { for y in 150..<156 { for x in (100 + i * 10)..<(106 + i * 10) { px[y * w + x] = 30 } } }
+    if cover { for y in 146..<160 { for x in 95..<225 { px[y * w + x] = (148..<150).contains(y) && x < 120 ? 90 : 250 } } }
+    return GrayFrame(width: w, height: h, pixels: px, scale: 0.5)
+  }
+
+  @Test("分かっている限界: 1行だけのページに小さな札がかぶって消えると、めくりと見分けられない")
+  func popupOnShortPage() {
+    var t = PageTracker(insets: insets)
+    let a = Self.oneLine(), c = Self.oneLine(cover: true)
+    let got = run([(a, 0), (a, 0.4), (c, 5), (c, 5.4), (a, 9), (a, 9.4)], into: &t).map(kinds)
+    withKnownIssue("字の少ないページでは、字の4割が隠れると替わったとみなす(#75)") {
+      #expect(!got.joined().contains("turn"))
+    }
+  }
+}

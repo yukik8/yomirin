@@ -19,15 +19,18 @@ public final class AppModel {
   let webRoot: URL
   let watcher = FrontWindowWatcher()
   let prompt = PromptPanel()
-  let pageWatcher = PageWatcher()
+  /// 撮る入口と、計測の始まりから終わりまでの境
+  let gate = CaptureGate()
+  public private(set) var driver: SessionDriver!
+  /// めくりと本文を、確かめてから核と本の上の絵へ渡す
+  private var flow: PageFlow!
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
   private var tickTimer: Timer?
   private var watchdogTimer: Timer?
-  private var books: [Int: BookWindow] = [:]
-  public private(set) var front: BookWindow?
-  public private(set) var measuring = false
+  public var front: FrontState { driver.front }
+  public var measuring: Bool { driver.measuring }
 
   /// 計測中の印が替わった(メニューバーの絵を替える)。
   public var onIndicator: ((Bool) -> Void)?
@@ -52,23 +55,19 @@ public final class AppModel {
       guard let self else { return nil }
       return try await self.coreAsks(method, args)
     }
-    watcher.onChange = { [weak self] book in self?.frontChanged(book) }
-    watcher.onClosed = { [weak self] id in self?.windowClosed(id) }
-    watcher.onBands = { [weak self] id, info in self?.bandsRead(id, info) }
-    pageWatcher.onText = { [weak self] id, rect in
-      guard let self, self.overlay?.windowID == id else { return }
-      self.overlay?.send(["type": "rs_text", "rect": rect.dict])
-    }
-    pageWatcher.onOther = { [weak self] id in
-      guard let self, self.overlay?.windowID == id, self.atLastPage else { return }
-      Self.debug("最後のページのあと、本のページでない画面に替わった")
-      self.overlay?.send(["type": "rs_book_end_screen"])
-    }
-    pageWatcher.onPage = { [weak self] id, rect in self?.readPage(id, rect) }
-    pageWatcher.onTurn = { [weak self] id in
-      Self.debug("めくり")
-      Task { _ = try? await self?.core.invoke("onTurn", [id]) }
-    }
+    driver = SessionDriver(gate: gate, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) })
+    driver.onPrompt = { [weak self] book in self?.ask(book) }
+    flow = PageFlow(
+      driver: driver, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) },
+      send: { [weak self] session, msg in
+        // 前のセッションの分を、始め直したセッションの絵に渡さない
+        guard let overlay = self?.overlay, overlay.sessionID == session else { return }
+        overlay.send(msg)
+      }
+    )
+    watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
+    watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
+    watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
     Task { [weak self] in
       guard let self else { return }
       await self.core.whenReady()
@@ -76,7 +75,7 @@ public final class AppModel {
       Self.debug("画面収録の許可: \(CGPreflightScreenCaptureAccess() ? "あり" : "なし")")
       self.watcher.start()
       self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated { self?.tick() }
+        MainActor.assumeIsolated { _ = Task { await self?.driver.tick() } }
       }
       #if DEBUG
       if self.testProfile {
@@ -88,96 +87,45 @@ public final class AppModel {
     }
   }
 
-  // MARK: 出来事を核へ
+  // MARK: 本人にたずねる
 
-  private func frontChanged(_ book: BookWindow?) {
-    front = book
-    if let book { books[book.windowID] = book }
-    if book?.windowID != nil, prompt.isShowingFor != book?.windowID { prompt.close() }
-    Task { [weak self] in
-      guard let self else { return }
-      let res = try? await self.core.invoke("onFront", [book.map(Self.dict) ?? NSNull()]) as? [String: Any]
-      guard let p = res?["prompt"] as? [String: Any], let id = (p["window_id"] as? NSNumber)?.intValue,
-            let b = self.books[id], self.front?.windowID == id else { return }
-      #if DEBUG
-      if self.testProfile {
-        Self.debug("試し: 「計測しますか?」に「はい」")
-        _ = try? await self.core.invoke("fromPrompt", [id])
-        return
-      }
-      #endif
-      self.prompt.show(title: b.title, near: b.bounds, for: id) { [weak self] yes in
-        guard yes, let self else { return }
-        Task { [weak self] in
-          guard let self else { return }
-          let r = try? await self.core.invoke("fromPrompt", [id]) as? [String: Any]
-          if (r?["ok"] as? Bool) != true, !(await self.onboarded()) { self.open(.onboarding) }
-        }
-      }
-    }
-  }
-
-  /// 計測中の本の、最後のページに着いたか(下の帯のページ表示で。Kindle「N ページ中の N ページ目」)
-  private var atLastPage = false
-
-  /// 帯を読んだ。最後のページに着いたら、本の上の絵に知らせる(フィナーレは次の「読み終えた」画面で)。
-  private func bandsRead(_ id: Int, _ info: BookBands.Info) {
-    guard measuring, overlay?.windowID == id, info.isBook, let page = info.page, let total = info.total else { return }
-    let last = page >= total
-    guard last != atLastPage else { return }
-    atLastPage = last
-    if last {
-      Self.debug("最後のページに着いた")
-      overlay?.send(["type": "rs_book_end"])
-    }
-  }
-
-  private var pageReading = false
-  private var pendingPage: (Int, TextRect)?
-
-  /// 新しいページの本文を読んで、本の上の絵へ渡す(#75)。読んでいる間に次のめくりが来たら、終わってから最後の分だけ読む。
-  private func readPage(_ id: Int, _ rect: TextRect) {
-    if pageReading {
-      pendingPage = (id, rect)
+  /// 「計測しますか?」を出す(nil なら引っ込める)。窓の題で書名が分かる本だけ(Kindle はメニューの「読む」から)。
+  private func ask(_ book: BookWindow?) {
+    guard let book else { return prompt.close() }
+    #if DEBUG
+    if testProfile {
+      Self.debug("試し: 「計測しますか?」に「はい」")
+      Task { _ = self.started(await self.driver.answeredYes(book)) }
       return
     }
-    pageReading = true
-    Task { [weak self] in
-      let page = try? await PageReader.read(windowID: id, text: rect)
-      guard let self else { return }
-      self.pageReading = false
-      if let page, self.measuring, self.overlay?.windowID == id {
-        Self.debug("ページを読んだ: 列 \(page.columns)・ふりがな \(page.ruby)・列に入らない行 \(page.missed)・読み直し \(page.reread)・\(page.lines.count) 行・\(page.ms) ms")
-        self.overlay?.send(["type": "rs_page", "page": page.dict])
-      }
-      if let next = self.pendingPage {
-        self.pendingPage = nil
-        self.readPage(next.0, next.1)
-      }
+    #endif
+    prompt.show(title: book.title, near: book.bounds, for: book.windowID) { [weak self] yes in
+      guard yes, let self else { return }
+      Task { _ = self.started(await self.driver.answeredYes(book)) }
     }
-  }
-
-  private func windowClosed(_ id: Int) {
-    books[id] = nil
-    Task { _ = try? await core.invoke("onClosed", [id]) }
-  }
-
-  private func tick() {
-    guard measuring else { return }
-    Task { _ = try? await core.invoke("tick", []) }
   }
 
   // MARK: メニューから
 
-  /// 「読む」: 前の本の窓で始める。
-  public func read() async throws {
-    prompt.close()
-    _ = try await core.invoke("start", [])
-  }
+  /// 「読む」: 前の本の窓で始める。返すのは、始められなかったときに本人に見せる一言(無ければ nil)。
+  public func read() async -> String? { started(await driver.read()) }
 
   /// 「終える」
-  public func end() async {
-    _ = try? await core.invoke("end", [])
+  public func end() async { await driver.end() }
+
+  private func started(_ r: SessionDriver.Start) -> String? {
+    switch r {
+    case .started, .busy: return nil
+    case .needsOnboarding:
+      open(.onboarding)
+      return nil
+    case .noBook: return "本を前に出してから「読む」を押してください"
+    case .unreadable: return "本の書名を読めなかったので、始めませんでした。書名とページの表示が見えるページを開いてから、もう一度どうぞ"
+    case .noPermission: return "画面収録の許可がないので、始められませんでした。メニューから許可してください"
+    case .failed(let e):
+      Self.debug("始められない: \(e)")
+      return "始められませんでした"
+    }
   }
 
   public func open(_ page: PageWindow.Page) {
@@ -214,10 +162,7 @@ public final class AppModel {
     }
   }
 
-  public func onboarded() async -> Bool {
-    let r = try? await core.invoke("fromPage", [["type": "rs_get_status"]]) as? [String: Any]
-    return ((r?["state"] as? [String: Any])?["onboarded_at"] as? NSNumber) != nil
-  }
+  public func onboarded() async -> Bool { await driver.onboarded() }
 
   // MARK: 核から頼まれること
 
@@ -235,18 +180,16 @@ public final class AppModel {
       setWatchdog(args.first as? Bool ?? false)
       return nil
     case "indicator":
-      measuring = args.first as? Bool ?? false
+      driver.indicator(args.first as? Bool ?? false)
       onIndicator?(measuring)
-      // 撮るのは計測中だけ(不変条件 2)。始まりは overlay.attach、終わりはここ
-      if !measuring { pageWatcher.stop() }
       return nil
     case "overlay.attach":
-      let id = Self.int(args, 0)
-      overlayPanel().attach(windowID: id, bounds: front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
-      atLastPage = false
+      let id = Self.int(args, 0), session = args.count > 1 ? args[1] as? String ?? "" : ""
+      try driver.attach(windowID: id, sessionID: session)
+      overlayPanel().attach(windowID: id, sessionID: session, bounds: front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       startFollowing()
-      let insets = books[id].flatMap { b in ReadingApps.all.first { $0.site == b.site } }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0)
-      pageWatcher.start(windowID: id, insets: insets) { [weak self] in self?.front?.windowID == id }
+      let site = driver.live?.book.site
+      flow.start(insets: ReadingApps.all.first { $0.site == site }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0))
       return nil
     case "overlay.send":
       if let msg = args.count > 1 ? args[1] as? [String: Any] : nil, overlay?.windowID == Self.int(args, 0) {
@@ -285,26 +228,28 @@ public final class AppModel {
   private func overlayAsks(_ method: String, _ args: [Any]) async throws -> Any? {
     switch method {
     case "overlay.done":
+      // 前のセッションの絵が遅れて畳んだ合図で、始め直したセッションの絵を畳まない
+      guard args.first as? String == overlay?.sessionID else { return nil }
       Self.debug("重ねた絵: 畳んだ")
-      pageWatcher.stop()
       overlay?.detach()
       followTimer?.invalidate()
       followTimer = nil
       return nil
     case "ui.send":
       guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
-      return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id])
+      return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id, args.count > 1 ? args[1] as? String ?? "" : ""])
     case "overlay.hit":
       let rects = (args.first as? [[String: Any]] ?? []).compactMap { d -> CGRect? in
         guard let x = d["x"] as? Double, let y = d["y"] as? Double, let w = d["w"] as? Double, let h = d["h"] as? Double else { return nil }
         return CGRect(x: x, y: y, width: w, height: h)
       }
-      overlay?.setHits(rects)
+      // 前のセッションの絵の「押せる所なし」で、いまのカードを押せなくしない
+      if args.count > 1, args[1] as? String == overlay?.sessionID { overlay?.setHits(rects) }
       return nil
     case "settings":
       // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
       var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
-      if let text = pageWatcher.text { r["text"] = text.dict }
+      if let text = flow.watcher.text { r["text"] = text.dict }
       return r
     case "log":
       NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
@@ -332,7 +277,7 @@ public final class AppModel {
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        let front = self.front?.windowID == id
+        let front = self.front.windowID == id
         overlay.follow(front ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
         if front != shown {
           shown = front
@@ -371,12 +316,12 @@ public final class AppModel {
     Self.debug("試し: 最初の設定を済ませた")
   }
 
-  /// 開発版だけ: θ を手で置く(核の SET_THETA。ストア版では核が断る)。
   /// 開発版だけ: 重ねた絵に、作ってあるクイズ・うんちく・くまを抽選なしで出させる。
   public func debugShow(_ what: String) {
     overlay?.send(["type": "rs_debug", "show": what])
   }
 
+  /// 開発版だけ: θ を手で置く(核の SET_THETA。ストア版では核が断る)。
   public func debugTheta(_ value: Double) async {
     _ = try? await core.invoke("fromPage", [["type": "set_theta", "theta": value] as [String: Any]])
   }
@@ -385,7 +330,7 @@ public final class AppModel {
   public func overlayDemo() {
     guard let screen = NSScreen.screens.first else { return }
     let r = CGRect(x: screen.frame.midX - 400, y: screen.frame.midY - 300, width: 800, height: 600)
-    overlayPanel().attach(windowID: -1, bounds: r)
+    overlayPanel().attach(windowID: -1, sessionID: "demo", bounds: r)
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
       MainActor.assumeIsolated { self?.overlay?.send(["type": "rs_stop", "celebrate": true, "read_min": 0]) }
     }
@@ -397,10 +342,6 @@ public final class AppModel {
     #if DEBUG
     NSLog("yomirin: %@", message)
     #endif
-  }
-
-  static func dict(_ b: BookWindow) -> [String: Any] {
-    ["window_id": b.windowID, "site": b.site, "title": b.title, "key": b.key]
   }
 
   static func int(_ args: [Any], _ i: Int) -> Int {

@@ -17,6 +17,8 @@ public final class OverlayPanel {
   private let page: WebPage
   /// 重ねている本の窓 id(重ねていなければ nil)。
   public private(set) var windowID: Int?
+  /// いま重ねている絵のセッション(前の絵から遅れて届いた合図を見分ける)。
+  public private(set) var sessionID: String?
   /// 押せる所(板の中の pt・左上が原点)
   private var hits: [CGRect] = []
   private var hitTimer: Timer?
@@ -42,12 +44,17 @@ public final class OverlayPanel {
     panel.contentView = host
   }
 
-  static let url = URL(string: "\(WebAssets.origin)/apps/shared/overlay/overlay.html")!
+  /// どのセッションの絵かは URL の s で渡す(絵は、殻への合図と頼みにこれを添える)。
+  static func url(session: String) -> URL {
+    URL(string: "\(WebAssets.origin)/apps/shared/overlay/overlay.html")!.appending(queryItems: [URLQueryItem(name: "s", value: session)])
+  }
 
   /// セッションの本の窓に重ねる。絵は開き直す(前のセッションの演出を持ち越さない)。
-  public func attach(windowID: Int, bounds: CGRect?) {
+  public func attach(windowID: Int, sessionID: String, bounds: CGRect?) {
     self.windowID = windowID
-    page.load(URLRequest(url: Self.url))
+    self.sessionID = sessionID
+    setHits([])
+    page.load(URLRequest(url: Self.url(session: sessionID)))
     follow(bounds)
   }
 
@@ -88,6 +95,7 @@ public final class OverlayPanel {
   public func detach() {
     setHits([])
     windowID = nil
+    sessionID = nil
     panel.orderOut(nil)
     page.load(URLRequest(url: URL(string: "about:blank")!))
   }
@@ -95,6 +103,7 @@ public final class OverlayPanel {
   /// 核からの合図を重ねた絵へ。
   public func send(_ msg: [String: Any]) {
     let page = self.page
+    let msg = msg.merging(["session": sessionID ?? ""]) { $1 }
     let json = String(data: (try? JSONSerialization.data(withJSONObject: msg)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
     Task { @MainActor in
       _ = try? await page.callJavaScript("globalThis.__overlay?.(JSON.parse(msg))", arguments: ["msg": json], contentWorld: .page)

@@ -1,31 +1,25 @@
 // 前の窓を見張る(#74・アーキテクチャの ①)。前のアプリが替わった通知と、1 秒ごとの見回りで、前の窓が本か、
 // どの本かを知らせる。本のアプリの窓でなければ、窓の題は読まない(題を読むのは本のアプリのときだけ)。
 // 窓の題を読むには「画面収録」の許可が要る(無ければ題は空で、本とは見分けられない)。
-// 窓の題に書名が出ない Kindle は、前にある間だけ 2 秒ごとに窓の上と下の帯を読んで見分ける(BookBands)。
+// 窓の題に書名が出ない Kindle は、ここでは「書名の分からない本のアプリの窓」とだけ知らせる。見張りでは何も撮らない
+// (書名を読むのは、本人が「読む」を押してから・SessionDriver)。
 
 import AppKit
 import CoreGraphics
 
 @MainActor
 public final class FrontWindowWatcher {
-  /// 前が本の窓なら本、そうでなければ nil。替わったときだけ呼ぶ。
-  public var onChange: ((BookWindow?) -> Void)?
+  /// 前の窓が替わったときだけ呼ぶ。
+  public var onChange: ((FrontState) -> Void)?
+  /// 1 秒ごとの見回りのたびに呼ぶ(計測中の本を確かめ直すきっかけ)。
+  public var onPoll: (() -> Void)?
   /// 見ていた本の窓が消えた(閉じた)。
   public var onClosed: ((Int) -> Void)?
-  /// 帯を読んだ(窓 id と、読めたページ表示)。最後のページに着いたかを見る(読了フィナーレ)
-  public var onBands: ((Int, BookBands.Info) -> Void)?
 
   private var timer: Timer?
   private var observer: NSObjectProtocol?
-  private var last: BookWindow??
+  private var last: FrontState?
   private var known: Set<Int> = []
-
-  // 帯を読む本のアプリ(Kindle)
-  private let reader = BookBands.Reader()
-  private var tracker = BookBands.Tracker()
-  private var reading = false
-  private var lastRead = Date.distantPast
-  static let bandInterval: TimeInterval = 2
 
   public init() {}
 
@@ -74,34 +68,13 @@ public final class FrontWindowWatcher {
     )
   }
 
-  /// いま前にある本の窓(無ければ nil)。帯を読むアプリは、読んだ結果(少し遅れる)で答える。
-  func frontBook() -> BookWindow? {
-    guard let w = Self.frontWindow() else { return nil }
-    if let book = ReadingApps.book(bundleID: w.bundleID, windowTitle: w.title, windowID: w.id, bounds: w.bounds) { return book }
-    guard w.app.readsBands else { return nil }
-    readBandsIfDue(w.id)
-    guard tracker.windowID == w.id, let title = tracker.title else { return nil }
-    return BookWindow(site: w.app.site, title: title, windowID: w.id, bounds: w.bounds)
-  }
+  /// いまの前の窓。窓の題だけで見分け、何も撮らない。
+  public static func liveFront() -> FrontState { state(of: frontWindow()) }
 
-  /// 帯を読む(2 秒ごと。知らない窓ならすぐ)。読み終えたら見回りをもう1回する。
-  private func readBandsIfDue(_ id: Int) {
-    guard !reading, tracker.windowID != id || Date().timeIntervalSince(lastRead) >= Self.bandInterval else { return }
-    reading = true
-    let withTitle = tracker.wantsTitle(windowID: id)
-    Task { [weak self] in
-      guard let self else { return }
-      let info = try? await self.reader.read(windowID: id, withTitle: withTitle)
-      let before = self.tracker.title
-      self.tracker.update(windowID: id, info: info)
-      if let info { self.onBands?(id, info) }
-      if self.tracker.title != before {
-        AppModel.debug("帯: \(self.tracker.title.map { "本の窓(書名 \($0.count) 字)" } ?? (info == nil ? "撮れない" : "本ではない"))")
-      }
-      self.lastRead = Date()
-      self.reading = false
-      self.poll()
-    }
+  static func state(of w: Front?) -> FrontState {
+    guard let w else { return .none }
+    if let book = ReadingApps.book(bundleID: w.bundleID, windowTitle: w.title, windowID: w.id, bounds: w.bounds) { return .book(book) }
+    return w.app.readsBands ? .unnamed(UnnamedWindow(site: w.app.site, windowID: w.id, bounds: w.bounds)) : .none
   }
 
   /// その窓がまだあるか(画面に出ていなくても、閉じていなければ true)。
@@ -122,20 +95,51 @@ public final class FrontWindowWatcher {
   }
 
   private func poll() {
-    let book = frontBook()
-    if let book { known.insert(book.windowID) }
-    for id in known where id != book?.windowID && !Self.windowExists(id) {
+    let now = Self.liveFront()
+    if let id = now.windowID { known.insert(id) }
+    for id in known where id != now.windowID && !Self.windowExists(id) {
       known.remove(id)
       onClosed?(id)
     }
     // 同じ窓・同じ書名なら知らせない(位置が動いただけは重ねる窓が追う)
-    let same: Bool = switch (last, book) {
-    case (.some(.some(let a)), .some(let b)): a.windowID == b.windowID && a.title == b.title
-    case (.some(.none), .none): true
+    if !(last?.same(as: now) ?? false) {
+      last = now
+      onChange?(now)
+    }
+    onPoll?()
+  }
+}
+
+/// 書名の分からない本のアプリの窓(Kindle)。本を開いているかも、まだ分からない。
+public struct UnnamedWindow: Sendable, Equatable {
+  public let site: String
+  public let windowID: Int
+  public let bounds: CGRect
+}
+
+/// 前の窓。
+public enum FrontState: Sendable, Equatable {
+  /// 本のアプリの窓でない
+  case none
+  /// 窓の題で書名まで分かった
+  case book(BookWindow)
+  case unnamed(UnnamedWindow)
+
+  public var windowID: Int? {
+    switch self {
+    case .none: nil
+    case .book(let b): b.windowID
+    case .unnamed(let w): w.windowID
+    }
+  }
+
+  /// 同じ窓・同じ書名か(位置は見ない)。
+  func same(as o: FrontState) -> Bool {
+    switch (self, o) {
+    case (.none, .none): true
+    case (.book(let a), .book(let b)): a.windowID == b.windowID && a.title == b.title
+    case (.unnamed(let a), .unnamed(let b)): a.windowID == b.windowID
     default: false
     }
-    if same { return }
-    last = .some(book)
-    onChange?(book)
   }
 }

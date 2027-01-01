@@ -484,10 +484,12 @@ async function finishSession(session, reason, { at, notify }) {
   return { ...session, state: SessionState.ENDED, success, reason, celebrate };
 }
 
-/** 重ねた絵(content script)からの計測報告。送信元がセッションの窓であることを必ず確かめる(from: 送ってきた窓)。 */
-async function onReportImpl(event, payload, from) {
+/** 重ねた絵(content script)からの計測報告。送信元がセッションの窓であることを必ず確かめる(from: 送ってきた窓)。
+ * sessionId: 絵が開いたときのセッション(アプリだけ。同じ窓で始め直したあとに届いた、前の絵の報告は捨てる)。 */
+async function onReportImpl(event, payload, from, sessionId) {
   const session = await getCurrent();
   if (!session || session.state === SessionState.ENDED || from !== session.tab_id) return;
+  if (sessionId !== undefined && sessionId !== session.session_id) return;
 
   const now = Date.now();
   session.last_event_at = now;

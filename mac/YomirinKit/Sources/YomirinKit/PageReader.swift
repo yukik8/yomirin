@@ -1,5 +1,5 @@
 // めくったあとのページの本文を読む(#75・アーキテクチャの ⑦⑧⑨)。読み方は #68 で決めたもの(tools/ocr-bench の bench.py を移した):
-//   1. 本文の枠だけを撮る(本の窓1枚・カーソルなし)
+//   1. 本の窓を撮った1枚から、本文の枠だけを切り出す(撮るのは CaptureGate・渡すのは PageFlow)
 //   2. 縦書きなら列を見つける: 縦の筋ごとに字の画素を数え、山を列にする。細い山は、字の少ない短い列か、ふりがな
 //      (ふりがなは列のすぐ脇、短い列は隣の列からちょうど1列分離れている)。ふりがなは地の色で塗りつぶす
 //   3. Vision の文書読み取り(RecognizeDocumentsRequest)で読み、縦長の行を中心の入る列に振り分ける。
@@ -9,7 +9,6 @@
 
 import CoreGraphics
 import Foundation
-import ScreenCaptureKit
 import Vision
 
 /// 読んだ1列(縦書き)か1行(横書き)。箱は本の窓の中の pt(左上が原点)。
@@ -145,27 +144,15 @@ public enum PageReader {
     return (got, missed)
   }
 
-  /// 本の窓の、本文の枠を撮って読む。
-  public static func read(windowID: Int, text: TextRect) async throws -> ReadPage {
-    let t0 = Date()
-    let window = try await BookBands.shareable(windowID: windowID)
-    let size = window.frame.size
+  /// 窓全体を撮った1枚から、本文の枠だけを切り出して読む。
+  public static func read(_ shot: Shot, text: TextRect) async throws -> ReadPage {
     let pad: CGFloat = 12
     let w: CGFloat = text.right - text.left + pad * 2
     let h: CGFloat = text.bottom - text.top + pad * 2
-    let rect = CGRect(x: text.left - pad, y: text.top - pad, width: w, height: h).intersection(CGRect(origin: .zero, size: size))
-    guard !rect.isEmpty else { return ReadPage(vertical: text.vertical, lines: []) }
-    let filter = SCContentFilter(desktopIndependentWindow: window)
-    let config = SCStreamConfiguration()
-    let scale = CGFloat(filter.pointPixelScale)
-    config.sourceRect = rect
-    config.width = Int(rect.width * scale)
-    config.height = Int(rect.height * scale)
-    config.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    var page = try await read(image: image, scale: scale, vertical: text.vertical, origin: rect.origin)
-    page.ms = Int(Date().timeIntervalSince(t0) * 1000)
-    return page
+    guard let part = shot.crop(CGRect(x: text.left - pad, y: text.top - pad, width: w, height: h)) else {
+      return ReadPage(vertical: text.vertical, lines: [])
+    }
+    return try await read(image: part.image, scale: part.scale, vertical: text.vertical, origin: part.rect.origin)
   }
 
   /// 本文の枠を撮った絵を読む(撮る所と、録ったコマを流す道具で同じ)。箱は origin を足した pt。
