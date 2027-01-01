@@ -19,14 +19,16 @@ public final class AppModel {
   let webRoot: URL
   let watcher = FrontWindowWatcher()
   let prompt = PromptPanel()
+  /// 撮る入口と、計測の始まりから終わりまでの境
+  let gate = CaptureGate()
+  public private(set) var driver: SessionDriver!
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
   private var tickTimer: Timer?
   private var watchdogTimer: Timer?
-  private var books: [Int: BookWindow] = [:]
-  public private(set) var front: BookWindow?
-  public private(set) var measuring = false
+  public var front: FrontState { driver.front }
+  public var measuring: Bool { driver.measuring }
 
   /// 計測中の印が替わった(メニューバーの絵を替える)。
   public var onIndicator: ((Bool) -> Void)?
@@ -47,8 +49,11 @@ public final class AppModel {
       guard let self else { return nil }
       return try await self.coreAsks(method, args)
     }
-    watcher.onChange = { [weak self] book in self?.frontChanged(book) }
-    watcher.onClosed = { [weak self] id in self?.windowClosed(id) }
+    driver = SessionDriver(gate: gate, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) })
+    driver.onPrompt = { [weak self] book in self?.ask(book) }
+    watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
+    watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
+    watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
     Task { [weak self] in
       guard let self else { return }
       await self.core.whenReady()
@@ -56,55 +61,44 @@ public final class AppModel {
       Self.debug("画面収録の許可: \(CGPreflightScreenCaptureAccess() ? "あり" : "なし")")
       self.watcher.start()
       self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated { self?.tick() }
+        MainActor.assumeIsolated { _ = Task { await self?.driver.tick() } }
       }
       if !(await self.onboarded()) { self.open(.onboarding) }
     }
   }
 
-  // MARK: 出来事を核へ
+  // MARK: 本人にたずねる
 
-  private func frontChanged(_ book: BookWindow?) {
-    front = book
-    if let book { books[book.windowID] = book }
-    if book?.windowID != nil, prompt.isShowingFor != book?.windowID { prompt.close() }
-    Task { [weak self] in
-      guard let self else { return }
-      let res = try? await self.core.invoke("onFront", [book.map(Self.dict) ?? NSNull()]) as? [String: Any]
-      guard let p = res?["prompt"] as? [String: Any], let id = (p["window_id"] as? NSNumber)?.intValue,
-            let b = self.books[id], self.front?.windowID == id else { return }
-      self.prompt.show(title: b.title, near: b.bounds, for: id) { [weak self] yes in
-        guard yes, let self else { return }
-        Task { [weak self] in
-          guard let self else { return }
-          let r = try? await self.core.invoke("fromPrompt", [id]) as? [String: Any]
-          if (r?["ok"] as? Bool) != true, !(await self.onboarded()) { self.open(.onboarding) }
-        }
-      }
+  /// 「計測しますか?」を出す(nil なら引っ込める)。窓の題で書名が分かる本だけ(Kindle はメニューの「読む」から)。
+  private func ask(_ book: BookWindow?) {
+    guard let book else { return prompt.close() }
+    prompt.show(title: book.title, near: book.bounds, for: book.windowID) { [weak self] yes in
+      guard yes, let self else { return }
+      Task { _ = self.started(await self.driver.answeredYes(book)) }
     }
-  }
-
-  private func windowClosed(_ id: Int) {
-    books[id] = nil
-    Task { _ = try? await core.invoke("onClosed", [id]) }
-  }
-
-  private func tick() {
-    guard measuring else { return }
-    Task { _ = try? await core.invoke("tick", []) }
   }
 
   // MARK: メニューから
 
-  /// 「読む」: 前の本の窓で始める。
-  public func read() async throws {
-    prompt.close()
-    _ = try await core.invoke("start", [])
-  }
+  /// 「読む」: 前の本の窓で始める。返すのは、始められなかったときに本人に見せる一言(無ければ nil)。
+  public func read() async -> String? { started(await driver.read()) }
 
   /// 「終える」
-  public func end() async {
-    _ = try? await core.invoke("end", [])
+  public func end() async { await driver.end() }
+
+  private func started(_ r: SessionDriver.Start) -> String? {
+    switch r {
+    case .started, .busy: return nil
+    case .needsOnboarding:
+      open(.onboarding)
+      return nil
+    case .noBook: return "本を前に出してから「読む」を押してください"
+    case .unreadable: return "本の書名を読めなかったので、始めませんでした。書名とページの表示が見えるページを開いてから、もう一度どうぞ"
+    case .noPermission: return "画面収録の許可がないので、始められませんでした。メニューから許可してください"
+    case .failed(let e):
+      Self.debug("始められない: \(e)")
+      return "始められませんでした"
+    }
   }
 
   public func open(_ page: PageWindow.Page) {
@@ -141,10 +135,7 @@ public final class AppModel {
     }
   }
 
-  public func onboarded() async -> Bool {
-    let r = try? await core.invoke("fromPage", [["type": "rs_get_status"]]) as? [String: Any]
-    return ((r?["state"] as? [String: Any])?["onboarded_at"] as? NSNumber) != nil
-  }
+  public func onboarded() async -> Bool { await driver.onboarded() }
 
   // MARK: 核から頼まれること
 
@@ -162,12 +153,13 @@ public final class AppModel {
       setWatchdog(args.first as? Bool ?? false)
       return nil
     case "indicator":
-      measuring = args.first as? Bool ?? false
+      driver.indicator(args.first as? Bool ?? false)
       onIndicator?(measuring)
       return nil
     case "overlay.attach":
-      let id = Self.int(args, 0)
-      overlayPanel().attach(windowID: id, bounds: front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+      let id = Self.int(args, 0), session = args.count > 1 ? args[1] as? String ?? "" : ""
+      try driver.attach(windowID: id, sessionID: session)
+      overlayPanel().attach(windowID: id, sessionID: session, bounds: front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       startFollowing()
       return nil
     case "overlay.send":
@@ -207,6 +199,8 @@ public final class AppModel {
   private func overlayAsks(_ method: String, _ args: [Any]) async throws -> Any? {
     switch method {
     case "overlay.done":
+      // 前のセッションの絵が遅れて畳んだ合図で、始め直したセッションの絵を畳まない
+      guard args.first as? String == overlay?.sessionID else { return nil }
       Self.debug("重ねた絵: 畳んだ")
       overlay?.detach()
       followTimer?.invalidate()
@@ -214,7 +208,7 @@ public final class AppModel {
       return nil
     case "ui.send":
       guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
-      return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id])
+      return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id, args.count > 1 ? args[1] as? String ?? "" : ""])
     case "log":
       NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
       return nil
@@ -239,7 +233,7 @@ public final class AppModel {
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        overlay.follow(self.front?.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+        overlay.follow(self.front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       }
     }
   }
@@ -268,7 +262,7 @@ public final class AppModel {
   public func overlayDemo() {
     guard let screen = NSScreen.screens.first else { return }
     let r = CGRect(x: screen.frame.midX - 400, y: screen.frame.midY - 300, width: 800, height: 600)
-    overlayPanel().attach(windowID: -1, bounds: r)
+    overlayPanel().attach(windowID: -1, sessionID: "demo", bounds: r)
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
       MainActor.assumeIsolated { self?.overlay?.send(["type": "rs_stop", "celebrate": true, "read_min": 0]) }
     }
@@ -280,10 +274,6 @@ public final class AppModel {
     #if DEBUG
     NSLog("yomirin: %@", message)
     #endif
-  }
-
-  static func dict(_ b: BookWindow) -> [String: Any] {
-    ["window_id": b.windowID, "site": b.site, "title": b.title, "key": b.key]
   }
 
   static func int(_ args: [Any], _ i: Int) -> Int {

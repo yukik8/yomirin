@@ -62,32 +62,50 @@ struct BookBandsTests {
     #expect(!BookBands.similar("", "あおい鳥"))
   }
 
-  @Test("書名はならす: 読み違いは前のまま、帯が一時読めなくても3回までは本のまま、別の本なら替える")
-  func tracker() {
-    var t = BookBands.Tracker()
+  @Test("計測中の本を確かめる: 読み違いは同じ本、1回読めないだけなら待つ、3回続けて本でなければ離れた")
+  func identity() {
+    var t = BookIdentity(title: "ローマの朝")
     let book = { (title: String?) in BookBands.Info(isBook: true, title: title) }
-    #expect(t.wantsTitle(windowID: 7))
-    t.update(windowID: 7, info: book("ローマの朝"))
-    #expect(t.title == "ローマの朝")
-    #expect(!t.wantsTitle(windowID: 7))
-    t.update(windowID: 7, info: book("ロ一マの朝"))
-    #expect(t.title == "ローマの朝")
-    // 下の帯が隠れた(2回)→ まだ本。次は書名も読み直す
-    t.update(windowID: 7, info: BookBands.Info())
-    t.update(windowID: 7, info: nil)
-    #expect(t.title == "ローマの朝")
-    #expect(t.wantsTitle(windowID: 7))
-    // 書名が読めない本の形 → 前の書名のまま
-    t.update(windowID: 7, info: book(nil))
-    #expect(t.title == "ローマの朝")
-    // ライブラリへ戻った(3回続けて本でない)→ 本を離れた
-    for _ in 0..<3 { t.update(windowID: 7, info: BookBands.Info()) }
-    #expect(t.title == nil)
-    // 別の本を開いた
-    t.update(windowID: 7, info: book("みどりの舟"))
-    #expect(t.title == "みどりの舟")
-    // 別の窓は初めから
-    t.update(windowID: 8, info: book(nil))
-    #expect(t.title == nil)
+    #expect(t.judge(book("ローマの朝")) == .same)
+    #expect(t.judge(book("ロ一マの朝")) == .same)
+    #expect(t.judge(book(nil)) == .unsure) // 書名の無いページ。前の書名のままとは決めつけない
+    #expect(t.judge(BookBands.Info()) == .unsure)
+    #expect(t.judge(BookBands.Info()) == .unsure)
+    #expect(t.judge(book("ローマの朝")) == .same)
+    #expect([BookBands.Info(), .init(), .init()].map { t.judge($0) } == [.unsure, .unsure, .away])
+    // 撮れないのは、離れた証拠にしない
+    #expect((0..<5).allSatisfy { _ in t.judge(nil) == .unsure })
+    // 違う書名は1回目は待ち、続けて読めたら別の本
+    #expect(t.judge(book("みどりの舟")) == .unsure)
+    #expect(t.judge(book("ローマの朝")) == .same)
+    #expect([book("みどりの舟"), book("みどりの舟")].map { t.judge($0) } == [.unsure, .different])
+  }
+
+  @Test("似ているだけの書名は、同じ本とも別の本とも決めない。空白と「一」「ー」の揺れだけは同じ本")
+  func lookalike() {
+    // 空白が落ちるのは、窓の幅・字の大きさが替わると実際によく起きる(作りものの帯を Vision で読んで確かめた)
+    for (a, b) in [("作りものの図書室 上", "作りものの図書室上"), ("作りものの手帖 2", "作りものの手帖2"), ("一二三番地の猫", "ー二三番地の猫")] {
+      var t = BookIdentity(title: a)
+      #expect(t.judge(.init(isBook: true, title: b)) == .same, "\(a) と \(b)")
+      let doubt = t.takeDoubt()
+      #expect(!doubt)
+    }
+    for (a, b) in [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two"), ("作りものの本A", "作りものの本B"), ("作りものの朝", "作りもの朝")] {
+      var t = BookIdentity(title: a)
+      for _ in 0..<5 { #expect(t.judge(.init(isBook: true, title: b)) == .unsure, "\(a) と \(b)") }
+      #expect(t.judge(.init(isBook: true, title: a)) == .same)
+      let doubts = [t.takeDoubt(), t.takeDoubt()]
+      #expect(doubts == [true, false], "違う書名を見たことを1回だけ伝える")
+    }
+  }
+
+  @Test("巻だけが違う書名は、読み違いの範囲でも別の本")
+  func volumes() {
+    for (a, b) in [("作りものの物語 上", "作りものの物語 下"), ("作りものの物語1", "作りものの物語 2"), ("作りものの物語 第一巻", "作りものの物語 第二巻"), ("作りものの物語 10", "作りものの物語 11")] {
+      #expect(BookBands.similar(a, b))
+      #expect(!BookIdentity.sameBook(a, b), "\(a) と \(b)")
+      #expect(BookIdentity.sameBook(a, a))
+    }
+    #expect(BookIdentity.sameBook("第一巻の朝と夜", "第ー巻の朝と夜")) // 一 と ー の読み違い
   }
 }

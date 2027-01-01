@@ -6,8 +6,11 @@
 //   ① onFront(book)       前の窓が替わった。book は本の窓 { window_id, site, title, key } か null(本でない。題は渡さない)
 //   ⑭ 鼓動の見回り        計測中で本の窓が前のときだけ、殻に「最後の操作からの秒」をたずねる(セッションの外では聞かない)
 //      onClosed(window_id) 本の窓が閉じた
-//      start(window_id)    メニューの「読む」/ fromPrompt(window_id) 「計測しますか?」の「はい」
-//      fromPage(msg)       画面(ダッシュボード・オンボーディング)からの頼み / fromOverlay(msg, window_id) 本の上の絵から
+//      onUnsure(window_id) 計測中の窓の本が、始めた本のままか確かめられない(次の onFront まで数えない。離脱にもしない)
+//      onBookChanged(window_id) 計測中の窓で別の本を開いた(前の本の計測を終える)
+//      fromMenu(book)      メニューの「読む」/ fromPrompt(window_id, key) 「計測しますか?」の「はい」(どちらも最初の設定のあとだけ)
+//      fromPage(msg)       画面(ダッシュボード・オンボーディング)からの頼み
+//      fromOverlay(msg, window_id, session_id) 本の上の絵から。前のセッションの絵から遅れて届いたものは受けない
 //
 // 殻に頼むもの(native):
 //   sql(statement, params, mode)          SQLite(sqlite-ports.js)
@@ -28,6 +31,8 @@ export function createAppShell(native) {
   const books = new Map(); // 窓 id → 本(このアプリの起動の間だけ。題は端末の外へ出ない)
   const asked = new Set(); // 「計測しますか?」をたずねた本(起動ごとに1回。拡張の storage.session と同じ)
   let front = null; // 前にある本の窓 id(本でなければ null)
+  let unsure = null; // 本を確かめられない窓 id(確かめられるまで数えない)
+  let live = null; // いま計測中のセッションの id。終わりを頼まれたら、片付けを待たずに null(遅れた送信を止める)
   // 始めた本は、終えたあとに前へ戻しても「計測しますか?」とたずねない
   const markAsked = (session) => void asked.add(session.page_url);
 
@@ -40,11 +45,17 @@ export function createAppShell(native) {
         if (!b) throw new Error('本を前に出してから始めてください');
         return { key: b.key, page_url: b.key, title: b.title, domain: null, site: b.site, window_id: target };
       },
-      attach: (target, sessionId) => native.overlay.attach(target, sessionId),
+      attach: async (target, sessionId) => {
+        await native.overlay.attach(target, sessionId); // 殻が断れば投げ、核はセッションを残さない
+        live = sessionId;
+      },
       send: (target, msg) => native.overlay.send(target, msg),
       alive: (target) => native.windowAlive(target),
       watchdog: (on) => native.watchdog(on),
-      indicator: (on) => native.indicator(on),
+      indicator: (on) => {
+        if (!on) live = null;
+        return native.indicator(on);
+      },
     },
     env: { version: () => native.version(), userAgent: () => native.userAgent() },
   });
@@ -59,13 +70,18 @@ export function createAppShell(native) {
 
   /**
    * ① 前の窓が替わった。計測中なら、セッションの窓に戻れば戻り、ほかへ移れば離脱(行き先は記録しない)。
+   * 同じ窓でも本が替わっていれば、前の本の計測を終える(拡張で、計測中のタブが別の本へ移ったときと同じ)。
    * 計測していなければ、本の窓が初めて前に来たときだけ { prompt: 本 } を返す(殻が「計測しますか?」を出す)。
    */
   const onFront = core.serial(async (book) => {
     if (book) books.set(book.window_id, book);
     front = book?.window_id ?? null;
+    unsure = null;
     const s = await core.inner.getCurrent();
-    if (s && s.state !== SessionState.ENDED) {
+    if (s && s.state !== SessionState.ENDED && book && front === s.tab_id && book.key !== s.page_url) {
+      live = null;
+      await core.inner.endSession(EndReason.CLOSE);
+    } else if (s && s.state !== SessionState.ENDED) {
       if (front != null && front === s.tab_id) await core.inner.returnFromEscape(s);
       else await core.inner.escape(s, null);
       return null;
@@ -81,7 +97,7 @@ export function createAppShell(native) {
    */
   async function tick() {
     const s = await core.getCurrent();
-    if (!s || s.state !== SessionState.ACTIVE || front !== s.tab_id) return false;
+    if (!s || s.state !== SessionState.ACTIVE || front !== s.tab_id || unsure === s.tab_id) return false;
     const idle = Number(await native.idleSeconds());
     if (!(idle * 1000 <= SESSION.pagedActivityWindowMs)) return false;
     await core.onReport(EventType.DWELL_TICK, {}, s.tab_id);
@@ -96,25 +112,67 @@ export function createAppShell(native) {
     if (s && s.state !== SessionState.ENDED && s.tab_id === windowId) await core.inner.endSession(EndReason.CLOSE);
   });
 
+  /** 計測中の窓の本が確かめられない。次の onFront まで数えない(推し量って前の本に付けない)。 */
+  const onUnsure = core.serial(async (windowId) => {
+    unsure = windowId;
+  });
+
+  /** 計測中の窓で別の本を開いた(新しい本が何かは渡さない)。前の本の計測を終える。 */
+  const onBookChanged = core.serial(async (windowId) => {
+    books.delete(windowId);
+    if (front === windowId) front = null;
+    const s = await core.inner.getCurrent();
+    if (!s || s.state === SessionState.ENDED || s.tab_id !== windowId) return false;
+    live = null;
+    await core.inner.endSession(EndReason.CLOSE);
+    return true;
+  });
+
+  /** 始めるのは、最初の設定が済んでいて、たずねた本がまだ前にあり、ほかに計測していないときだけ。 */
+  const fromPrompt = async (windowId, key) => {
+    const b = books.get(windowId);
+    if (!(await core.getCurrent()) && (front !== windowId || !b || (key != null && b.key !== key))) {
+      return { ok: false, error: 'not-front' };
+    }
+    return handle({ type: Msg.START_PROMPTED }, { from: windowId, prompted: true, onStarted: markAsked });
+  };
+
   return {
     ready,
     onFront,
+    onUnsure,
+    onBookChanged,
     tick,
     onClosed,
-    /** メニューの「読む」(前の本の窓で始める。前が本でなければ投げる)。 */
+    /** メニューの「読む」。book は殻が見分けた、前の本の窓。 */
+    fromMenu: (book) => {
+      books.set(book.window_id, book);
+      front = book.window_id;
+      unsure = null;
+      return fromPrompt(book.window_id, book.key);
+    },
+    /** 前の本の窓で始める(前が本でなければ投げる)。 */
     start: async (windowId = front) => {
       if (windowId == null) throw new Error('本を前に出してから始めてください');
       const session = await core.startSession(windowId);
       markAsked(session);
       return session;
     },
-    /** 「計測しますか?」の「はい」。最初の設定が済んでいて、ほかに計測していないときだけ始める。 */
-    fromPrompt: (windowId) => handle({ type: Msg.START_PROMPTED }, { from: windowId, prompted: true, onStarted: markAsked }),
+    /** 「計測しますか?」の「はい」。 */
+    fromPrompt,
     /** 画面(ダッシュボード・オンボーディング)からの頼み。拡張のページからのメッセージにあたる。 */
     fromPage: (msg) => handle(msg, { page: true, from: null, onStarted: markAsked }),
     /** 本の上の絵(重ねる窓)からの頼み。全消去・θ の書き換え・開始は受けない。生成の依頼は計測中の窓からだけ。 */
-    fromOverlay: (msg, windowId) => handle(msg, { page: false, from: windowId }),
-    end: () => core.endSession(EndReason.MANUAL),
+    fromOverlay: (msg, windowId, sessionId) =>
+      handle(msg, {
+        page: false,
+        from: windowId,
+        ...(sessionId === undefined ? {} : { session: sessionId, alive: () => live === sessionId }),
+      }),
+    end: () => {
+      live = null;
+      return core.endSession(EndReason.MANUAL);
+    },
     onWatchdog: () => core.onWatchdog(),
     recover: () => core.recoverSession(),
     getCurrent: () => core.getCurrent(),

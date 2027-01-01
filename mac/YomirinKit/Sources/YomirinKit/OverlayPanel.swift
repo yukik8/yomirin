@@ -15,6 +15,8 @@ public final class OverlayPanel {
   private let page: WebPage
   /// 重ねている本の窓 id(重ねていなければ nil)。
   public private(set) var windowID: Int?
+  /// いま重ねている絵のセッション(前の絵から遅れて届いた合図を見分ける)。
+  public private(set) var sessionID: String?
 
   public init(assets: WebAssets, env: [String: Any], handler: @escaping NativeBridge.Handler) {
     var config = WebPage.Configuration()
@@ -39,8 +41,9 @@ public final class OverlayPanel {
   }
 
   /// セッションの本の窓に重ねる。
-  public func attach(windowID: Int, bounds: CGRect?) {
+  public func attach(windowID: Int, sessionID: String, bounds: CGRect?) {
     self.windowID = windowID
+    self.sessionID = sessionID
     follow(bounds)
   }
 
@@ -57,12 +60,14 @@ public final class OverlayPanel {
   /// 畳む(終わりの演出のあと)。
   public func detach() {
     windowID = nil
+    sessionID = nil
     panel.orderOut(nil)
   }
 
   /// 核からの合図を重ねた絵へ。
   public func send(_ msg: [String: Any]) {
     let page = self.page
+    let msg = msg.merging(["session": sessionID ?? ""]) { $1 }
     let json = String(data: (try? JSONSerialization.data(withJSONObject: msg)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
     Task { @MainActor in
       _ = try? await page.callJavaScript("globalThis.__overlay?.(JSON.parse(msg))", arguments: ["msg": json], contentWorld: .page)
