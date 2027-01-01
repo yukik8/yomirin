@@ -108,6 +108,8 @@ class FlowTest {
     Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒")
     assertTrue("触れたことが分からない($asked → $touched)", touched < 1.0 && asked > 1.0)
     waitFor("読んだ時間が入る", 25_000) { current()!!.getInt("read_ms") == 20_000 }
+    val since = System.currentTimeMillis() - current()!!.getLong("started_at")
+    assertTrue("始めて $since ms で 20 秒が付いた", since >= 19_500)
 
     ui.pressHome()
     waitFor("離れた") { current()!!.getString("state") == "escaped" }

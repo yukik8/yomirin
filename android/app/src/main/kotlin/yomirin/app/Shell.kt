@@ -86,6 +86,7 @@ class Shell(private val context: Context) {
   @Volatile private var ready = CompletableDeferred<Unit>()
   @Volatile private var wanted = false // 見張りを入れてあるか
   private var watchdog: Job? = null
+  private var heartbeat: Job? = null
   @Volatile private var watch: Job? = null
   private val troubles = HashSet<String>() // いま失敗している繰り返し
   private var lastPoll = 0L
@@ -115,7 +116,10 @@ class Shell(private val context: Context) {
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
       driver.onPrompt = { book -> prompt(book) }
-      driver.onMeasuring = { publish() }
+      driver.onMeasuring = { on ->
+        beat(on)
+        publish()
+      }
       core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
       debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
       _state.value = State()
@@ -166,12 +170,6 @@ class Shell(private val context: Context) {
       retry()
       ready.await()
       lastPoll = SystemClock.elapsedRealtime()
-      launch {
-        while (isActive) {
-          delay(core.tickMs)
-          attempt("鼓動") { driver.tick() }
-        }
-      }
       while (isActive) {
         attempt("見張り") { poll() }
         // 画面が消えたと分かったら、点くまで休む(電池)。分かる前に休むと、消えている間も前にあるままになる
@@ -311,6 +309,18 @@ class Shell(private val context: Context) {
   }
 
   private fun sql(args: JSONArray): Any = db.execute(args.getString(0), args.optJSONArray(1) ?: JSONArray(), args.optString(2, "all") == "all")
+
+  /** 鼓動は1回で 20 秒ぶん。時計は計測ごとに、始めたときから数える(見張りを入れたときからだと、始めて数秒で1回入る)。 */
+  private fun beat(on: Boolean) {
+    heartbeat?.cancel()
+    troubles.remove("鼓動")
+    heartbeat = if (!on) null else scope.launch {
+      while (isActive) {
+        delay(core.tickMs)
+        if (watch?.isActive == true) attempt("鼓動") { driver.tick() } // 見張っていなければ、前のアプリが分からない
+      }
+    }
+  }
 
   private fun setWatchdog(on: Boolean) {
     watchdog?.cancel()
