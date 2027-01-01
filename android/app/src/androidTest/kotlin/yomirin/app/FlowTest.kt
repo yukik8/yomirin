@@ -231,6 +231,19 @@ class FlowTest {
     assertEquals(before + 2, rows("sessions").size)
   }
 
+  @Test fun 見張りを切っていても_壊れていると分かったらやり直す画面がすぐ出る() {
+    WatchService.set(app, false)
+    waitFor("見張りが止まる") { !app.shell.state.value.watching }
+    app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    assertNotNull(ui.wait(Until.findObject(By.text("いま読む本")), 8_000))
+    runBlocking { app.shell.breakForTest() }
+    val again = ui.wait(Until.findObject(By.text("もう一度")), 3_000)
+    assertNotNull("やり直す画面が出ない", again)
+    again.click()
+    assertNotNull("戻らない", ui.wait(Until.findObject(By.text("いま読む本")), 8_000))
+    assertNull(app.shell.state.value.failed)
+  }
+
   @Test fun 起動し直しが失敗する途中で前のアプリを読みにいっても_次に起動できたら見張りが戻る() {
     page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
     runBlocking { app.shell.choose(chrome, "起動に失敗したときの本") }

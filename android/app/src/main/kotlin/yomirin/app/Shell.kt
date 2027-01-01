@@ -118,7 +118,7 @@ class Shell(private val context: Context) {
     var host: CoreHost? = null
     try {
       val t = SystemClock.elapsedRealtime()
-      db = SqliteDb(file) { broken = true }.also { opened = it }
+      db = SqliteDb(file, ::foundBroken).also { opened = it }
       books = BookChoice(db, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
@@ -135,7 +135,7 @@ class Shell(private val context: Context) {
       duringBootForTest?.invoke()
       core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
       debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
-      _state.value = State()
+      _state.value = State(failed = if (broken) Failure.BROKEN else null)
       ready.complete(Unit)
       main.post { if (wanted) startWatching() } // やり直して起動できたら、入れてあった見張りも戻す
     } catch (e: Exception) {
@@ -145,6 +145,12 @@ class Shell(private val context: Context) {
       _state.value = State(failed = if (broken) Failure.BROKEN else Failure.OTHER)
       ready.completeExceptionally(e)
     }
+  }
+
+  /** 記録のファイルが壊れていると分かった。見張りを切っていても、やり直す画面がすぐ出るように、ここで状態に入れる。 */
+  private fun foundBroken() {
+    broken = true
+    _state.value = _state.value.copy(failed = Failure.BROKEN)
   }
 
   /** 動いている核と記録を閉じる(記録の一部が読めないと分かったあと、やり直すとき)。計測中だったものは、次の起動で閉じる。 */
@@ -195,11 +201,13 @@ class Shell(private val context: Context) {
   // MARK: 見張り(WatchService が動いている間だけ)
 
   /** 何度呼んでもよい。止まっていたら、また見張り始める。 */
+  @OptIn(ExperimentalCoroutinesApi::class) // getCompletionExceptionOrNull
   fun startWatching() {
     wanted = true
     if (watch?.isActive == true) return
     watch = scope.launch {
-      retry()
+      // 前に起動できなかったなら、もう一度試す。動いていて一部が読めないだけなら、本人が選ぶまで起動し直さない
+      if (ready.isCompleted && ready.getCompletionExceptionOrNull() != null) retry()
       ready.await()
       lastPoll = SystemClock.elapsedRealtime()
       while (isActive) {
@@ -289,10 +297,7 @@ class Shell(private val context: Context) {
   internal suspend fun secondsSinceTouch(): Double? = run { clock.seconds() }
 
   /** 動いている間に、記録のファイルが壊れていると分かったことにする(テスト用)。 */
-  internal suspend fun breakForTest() = run {
-    broken = true
-    publish()
-  }
+  internal suspend fun breakForTest() = run { foundBroken() }
 
   // MARK: 画面から
 
