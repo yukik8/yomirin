@@ -136,6 +136,34 @@ class FlowTest {
     assertNotNull("本棚に無い", ui.wait(Until.findObject(By.textContains(title)), 15_000))
   }
 
+  private fun sql(s: String) = runBlocking { app.shell.pageAsks("sql", JSONArray().put(s).put(JSONArray()).put("run")) }
+
+  @Test fun 記録に書けなくても見張りは止まらず_書けるようになったら渡し直す() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "書けないときの本") }
+    WatchService.set(app, true)
+    openChrome()
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.front == chrome.name }
+    runBlocking { app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) } }
+    sql("CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    try {
+      ui.pressHome()
+      waitFor("失敗していると分かる") { app.shell.state.value.trouble }
+      assertEquals("active", current()!!.getString("state"))
+      SystemClock.sleep(2_500) // 続けて失敗しても、見張りは生きている
+      assertTrue(app.shell.state.value.watching)
+    } finally {
+      sql("DROP TRIGGER broken")
+    }
+    waitFor("離れたと渡し直した") { current()!!.getString("state") == "escaped" }
+    waitFor("失敗の印が消える") { !app.shell.state.value.trouble }
+    assertEquals(1, current()!!.getInt("escapes"))
+    openChrome()
+    waitFor("戻った") { current()!!.getString("state") == "active" }
+    assertNull(runBlocking { app.shell.run { it.end() } }.takeIf { it != Unit })
+    assertNull(current())
+  }
+
   @Test fun はじめにの画面が開く() {
     app.startActivity(PageActivity.intent(app, PageActivity.ONBOARDING).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     val begin = ui.wait(Until.findObject(By.text("はじめる").pkg(app.packageName)), 15_000)

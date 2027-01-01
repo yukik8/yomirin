@@ -34,13 +34,13 @@ class WatchService : Service() {
     super.onCreate()
     startForeground(Notices.WATCH_ID, Notices.watch(this, shell.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
     registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) })
-    shell.startWatching()
     ui.launch {
       shell.state.collect { getSystemService(NotificationManager::class.java).notify(Notices.WATCH_ID, Notices.watch(this@WatchService, it)) }
     }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    shell.startWatching() // 「入」を送り直したときも、止まっていれば見張り始める
     val key = intent?.getStringExtra(KEY)
     when (intent?.action) {
       YES -> begin { it.answeredYes(key ?: "") }

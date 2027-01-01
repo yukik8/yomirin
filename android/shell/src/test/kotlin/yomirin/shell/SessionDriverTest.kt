@@ -197,6 +197,29 @@ class SessionDriverTest {
     assertEquals("こころ", prompts.last()!!.title)
   }
 
+  private suspend fun fails(body: suspend () -> Unit) = assertTrue("失敗していない", runCatching { body() }.exceptionOrNull() is CoreHost.JsError)
+
+  @Test fun `離脱の書き込みが1回失敗しても、次の周で渡し直す`() = rig {
+    ready()
+    driver.read()
+    breakWrites("events")
+    pass(1_000)
+    fails { front(OTHER, from = "test.kindle") }
+    assertEquals("active", current()!!.getString("state"))
+    mendWrites()
+    pass(1_000)
+    poll()
+    assertEquals("escaped", current()!!.getString("state"))
+    assertEquals(1, current()!!.getInt("escapes"))
+    poll()
+    assertEquals("二重に数えない", 1, current()!!.getInt("escapes"))
+    breakWrites("events")
+    fails { front("test.kindle", from = OTHER) }
+    mendWrites()
+    poll()
+    assertEquals("active", current()!!.getString("state"))
+  }
+
   @Test fun `始める途中で書き込みに失敗したら、核にセッションを残さず、また始められる`() = rig {
     ready()
     val theta = page("get_status").getJSONObject("state").getDouble("theta")

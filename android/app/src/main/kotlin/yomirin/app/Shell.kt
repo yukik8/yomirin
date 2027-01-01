@@ -12,6 +12,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,7 @@ import yomirin.shell.Book
 import yomirin.shell.BookChoice
 import yomirin.shell.CoreHost
 import yomirin.shell.Front
+import yomirin.shell.FrontRelay
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
@@ -49,6 +51,7 @@ class Shell(private val context: Context) {
     val front: String? = null, // 前にある読書アプリの名前
     val title: String? = null, // そこで読む本(選んでいなければ null)
     val canSee: Boolean = true,
+    val trouble: Boolean = false, // 直前の周で、記録への書き込みなどに失敗した(次の周でやり直す)
     val canTouch: Boolean = true, // 触れたことを見られるか(重ねて表示の許可)
   ) {
     override fun toString() = "State(watching=$watching, measuring=${measuring != null}, front=${front != null})"
@@ -65,6 +68,10 @@ class Shell(private val context: Context) {
   private val clock = TouchClock(SystemClock::elapsedRealtime)
   private val touch = TouchWatch(context) { scope.launch { clock.touched() } }
   private val feed = UsageFeed(apps, device::events, device::state)
+  private val relay = FrontRelay(feed) { signal ->
+    debug("前: $signal")
+    driver.frontChanged(signal)
+  }
   private val screen = MutableStateFlow(true)
   private lateinit var db: SqliteDb
   private lateinit var books: BookChoice
@@ -72,7 +79,8 @@ class Shell(private val context: Context) {
   private val core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks)
   private val ready = CompletableDeferred<Unit>()
   private var watchdog: Job? = null
-  private var watch: Job? = null
+  @Volatile private var watch: Job? = null
+  private val troubles = HashSet<String>() // いま失敗している繰り返し
   private var lastPoll = 0L
   private val polling = Mutex()
   private var asking = 0
@@ -115,6 +123,7 @@ class Shell(private val context: Context) {
 
   // MARK: 見張り(WatchService が動いている間だけ)
 
+  /** 何度呼んでもよい。止まっていたら、また見張り始める。 */
   fun startWatching() {
     if (watch?.isActive == true) return
     watch = scope.launch {
@@ -123,11 +132,11 @@ class Shell(private val context: Context) {
       launch {
         while (isActive) {
           delay(core.tickMs)
-          driver.tick()
+          attempt("鼓動") { driver.tick() }
         }
       }
       while (isActive) {
-        poll()
+        attempt("見張り") { poll() }
         // 画面が消えたと分かったら、点くまで休む(電池)。分かる前に休むと、消えている間も前にあるままになる
         if (!device.screenOn && feed.front is Front.Unknown) {
           screen.value = false
@@ -160,11 +169,22 @@ class Shell(private val context: Context) {
     val now = SystemClock.elapsedRealtime()
     if (now - lastPoll > SLEPT_MS) driver.woke()
     lastPoll = now
-    for (signal in feed.poll(System.currentTimeMillis(), now)) {
-      debug("前: $signal")
-      driver.frontChanged(signal)
-    }
+    relay.poll(System.currentTimeMillis(), now)
     publish()
+  }
+
+  /** 繰り返しの1回分。失敗しても(記録に書けなかったなど)繰り返しは止めず、次の周でやり直す。失敗している間は、通知にそう出す。 */
+  private suspend fun attempt(what: String, body: suspend () -> Unit) {
+    val changed = try {
+      body()
+      troubles.remove(what)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "$what の中のエラー: ${e.javaClass.simpleName}")
+      troubles.add(what)
+    }
+    if (changed) _state.value = _state.value.copy(trouble = troubles.isNotEmpty())
   }
 
   private fun publish() {
@@ -174,6 +194,7 @@ class Shell(private val context: Context) {
       measuring = driver.live?.takeIf { driver.measuring }?.title,
       front = app?.name,
       title = app?.let { books.current(it)?.title },
+      trouble = troubles.isNotEmpty(),
       canSee = device.canSeeUsage(),
       canTouch = device.canOverlay(),
     )
@@ -240,10 +261,11 @@ class Shell(private val context: Context) {
 
   private fun setWatchdog(on: Boolean) {
     watchdog?.cancel()
+    troubles.remove("見回り")
     watchdog = if (!on) null else scope.launch {
       while (isActive) {
         delay(WATCHDOG_MS)
-        core.invoke("onWatchdog")
+        attempt("見回り") { core.invoke("onWatchdog") }
       }
     }
   }

@@ -34,7 +34,7 @@ internal object Notices {
     val b = base(c, WATCH).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c))
     when {
       s.failed -> b.setContentTitle("起動できませんでした")
-      s.measuring != null -> b.setContentTitle("計測中").setContentText("「${s.measuring}」").addAction(act(c, "終える", WatchService.END))
+      s.measuring != null -> b.setContentTitle("計測中").setContentText(if (s.trouble) "記録に書けていません。やり直しています" else "「${s.measuring}」").addAction(act(c, "終える", WatchService.END))
       !s.canSee -> b.setContentTitle("前のアプリが分かりません").setContentText("「使用状況へのアクセス」の許可がありません")
       !s.canTouch -> b.setContentTitle("計測を始められません").setContentText("「他のアプリの上に重ねて表示」の許可がありません")
       s.front != null && s.title != null -> b.setContentTitle("「${s.title}」").setContentText(s.front).addAction(act(c, "読む", WatchService.READ))
