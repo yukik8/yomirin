@@ -290,6 +290,18 @@ class SessionDriverTest {
     assertEquals(listOf(0, 20_000), rows("sessions").map { it.getInt("read_ms") }.sorted())
   }
 
+  @Test fun `出来事は書けて状態だけ書けなければ、行は増えるが、離脱の回数は1のまま`() = rig {
+    ready()
+    driver.read()
+    sql.execute("CREATE TRIGGER stuck BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    fails { front(OTHER, from = "test.kindle") }
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    poll()
+    driver.end()
+    assertEquals(1, rows("sessions").single().getInt("escapes"))
+    assertEquals(2, rows("events").count { it.getString("type") == "tab_escape" })
+  }
+
   @Test fun `触れたかを見られなければ、始めない`() = rig {
     ready()
     seesTouch = false
