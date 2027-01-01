@@ -112,5 +112,5 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
-      - run: ./gradlew --max-workers=2 :shell:test :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+      - run: ./gradlew --max-workers=2 :shell:test :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug
         working-directory: android
