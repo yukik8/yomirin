@@ -29,6 +29,9 @@ class SessionDriver(
   private var started = false
   private var starting = false
 
+  /** 始めているセッションを、核が作り終えて、絵をつなげと言ってきたか。 */
+  private var attached = false
+
   /** 前のアプリの知らせが来るたびに増やす(待っている間に替わった結果を捨てる)。 */
   private var number = 0
 
@@ -94,10 +97,11 @@ class SessionDriver(
       // 触れたことが分からないと、読んでいても無操作とみなされて 80 秒で数えるのをやめ、失敗に数えて θ が上がる
       if (!seesTouch()) return Start.NO_TOUCH
       live = book
+      attached = false
       clock.touched() // 始めるのに押した
       val (fn, args) = call(book)
       if ((core(fn, args) as? JSONObject)?.optBoolean("ok") == true) return Start.STARTED
-      finish() // 核に残ったセッションは、共有の app-shell.js が捨てる(計測にも θ にも入れない)
+      finish() // 始め損ねたセッションは核が残さない(計測にも θ にも入らない・#87)
       return Start.FAILED
     } catch (e: CoreHost.JsError) {
       finish()
@@ -115,6 +119,7 @@ class SessionDriver(
   /** 核が、本の上の絵をつなげと言ってきた(セッションを作ったところ)。本人が始めた本でなければ断る。 */
   fun attach(windowId: Int) {
     check(live?.windowId == windowId) { "始めていない本" }
+    attached = true
   }
 
   /** 核から: 計測中の印。 */
@@ -123,7 +128,7 @@ class SessionDriver(
       if (live == null) return
       started = true
       onMeasuring(true)
-    } else {
+    } else if (!starting || attached) { // 始めている途中に、つなぐより先に届いたのは、前の計測の残りの片付け。いま始めている本を消さない
       finish()
     }
   }

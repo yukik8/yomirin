@@ -358,7 +358,7 @@ class Shell(private val context: Context) {
     Log.e(TAG, "終えるときのエラー: ${e.javaClass.simpleName}")
     when {
       _state.value.failed != null -> "よみりんを起動できませんでした"
-      run { it.live } == null -> "計測は終えました。記録の一部を保存できませんでした"
+      run { it.live } == null -> "計測は終えました。記録はまだ保存できていません。あとでもう一度保存します"
       else -> "終えられませんでした。もう一度押してください"
     }
   }

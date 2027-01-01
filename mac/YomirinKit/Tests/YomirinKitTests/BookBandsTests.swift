@@ -1,4 +1,6 @@
 import CoreGraphics
+import CoreText
+import Foundation
 import Testing
 @testable import YomirinKit
 
@@ -99,6 +101,76 @@ struct BookBandsTests {
     #expect(at("Location 1200 of 3000 · 60%", 447, 278) != nil)
     #expect(at("みどりの舟・60%まで読んでいます", 447, 278) == nil)
     #expect(at("23ページ中の3ページ目", 144, 108) == nil)
+  }
+
+  @Test("広い帯は、どの 420pt の行も切れ端のどれかに丸ごと入るように分ける。狭い帯は分けない", arguments: [900, 1173, 1400, 1900, 2560, 3440] as [CGFloat])
+  func tiles(_ width: CGFloat) {
+    let xs = BookBands.tiles(width)
+    #expect(xs.first == 0 && (xs.count == 1) == (width <= 1200))
+    guard xs.count > 1 else { return }
+    #expect(xs.last == width - 1200)
+    for x in stride(from: CGFloat(0), through: width - 420, by: 10) { #expect(xs.contains { x >= $0 && x + 420 <= $0 + 1200 }) }
+  }
+
+  @Test("重ねた所で2度読んだ行は1つにし、切れた行より丸ごと読めた行を採る。別の行は残す")
+  func merged() {
+    let cut = L("23ページ中の11ペー", CGRect(x: 1_050, y: 20, width: 90, height: 10)), full = L("23ページ中の11ページ目", CGRect(x: 1_050, y: 20, width: 113, height: 10))
+    let again = L("23ページ中の1ページ目", CGRect(x: 1_051, y: 20, width: 112, height: 10)), other = L("44%", CGRect(x: 1_735, y: 20, width: 23, height: 10))
+    let below = L("本文", CGRect(x: 1_050, y: 50, width: 40, height: 10))
+    #expect(Set(BookBands.merged([(cut, true), (again, false), (full, false), (other, false), (below, false)]).map(\.text)) == [full.text, other.text, below.text])
+    #expect(BookBands.merged([(cut, true)]) == [cut])
+  }
+
+  @Test("とても広い帯でも、小さい字の書名と端の行を、正しい位置で読める(本物の文字認識)", arguments: [1900, 2560, 3440])
+  func wideBand(_ w: Int) async throws {
+    let ctx = CGContext(data: nil, width: w * 2, height: 240, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(gray: 0.15, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w * 2, height: 240))
+    func put(_ text: String, _ x: CGFloat) {
+      let font = CTFontCreateWithName("HiraginoSans-W3" as CFString, 24, nil)
+      let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+        NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.95, alpha: 1),
+      ]))
+      ctx.textPosition = CGPoint(x: x * 2, y: 110)
+      CTLineDraw(line, ctx)
+    }
+    put("みどりの舟", CGFloat(w) / 2 - 30)
+    put("23ページ中の14ページ目", 143)
+    let got = try await BookBands.lines(in: ctx.makeImage()!, rect: CGRect(x: 0, y: 1_000, width: w, height: 120))
+    let title = try #require(got.first { $0.text == "みどりの舟" })
+    #expect(abs(title.box.midX - CGFloat(w) / 2) < 6 && abs(title.box.midY - 1_060) < 10)
+    #expect(got.filter { $0.text.contains("ページ目") }.count == 1 && got.count == 2)
+  }
+
+  @Test("一覧の行の終わりから書名を取り出す")
+  func overviewTail() {
+    #expect(BookBands.titleInOverview("23ページ中の11ページ目・章を読み終えるまで：1分・44％・みどりの舟・上") == "みどりの舟・上")
+    #expect(BookBands.titleInOverview("Page 14 of 23 · 60% · みどりの舟") == "みどりの舟")
+    #expect(BookBands.titleInOverview("23ページ中の14ページ目・60%") == nil)
+  }
+
+  @Test("とても広い窓で % を読み損ねても、注釈の欄を見落とさない")
+  func wide() {
+    let w: CGFloat = 2560, head = L("みどりの舟", CGRect(x: (w - 270) / 2 - 48, y: 60, width: 96, height: 12))
+    let info = BookBands.parse(top: [head], bottom: [L("23ページ中の13ページ目", CGRect(x: 300, y: 1_300, width: 113, height: 10.3))], width: w)
+    #expect(info.title == "みどりの舟" && abs((info.pane ?? 0) - 270) < 4)
+  }
+
+  @Test("空白で2つに割れて読まれた書名は、つないで1つにする。欄の見出しや離れた行とはつながない", arguments: [0, 270] as [CGFloat])
+  func split(_ pane: CGFloat) {
+    let w: CGFloat = 1173, mid = (w - pane) / 2
+    let foot = [L("23ページ中の13ページ目", CGRect(x: 143, y: 770, width: 113, height: 10.3))]
+    let a = L("みどりの舟", CGRect(x: mid - 90, y: 60, width: 60, height: 12)), b = L("川をくだる日", CGRect(x: mid - 2, y: 61, width: 92, height: 11.5))
+    let note = L("注釈", CGRect(x: w - 148, y: 58, width: 27, height: 15.5)), far = L("別の行", CGRect(x: mid + 200, y: 60, width: 40, height: 12))
+    let info = BookBands.parse(top: [b, note, a, far], bottom: foot, width: w)
+    #expect(info.title == "みどりの舟 川をくだる日")
+    #expect(abs((info.pane ?? -1) - pane) < 4)
+  }
+
+  @Test("% の枠だけ大きく読まれても、書名を小さすぎるとみなさない")
+  func tallPercent() {
+    let foot = [L("23ページ中の13ページ目", CGRect(x: 143, y: 770, width: 113, height: 10)), L("56%", CGRect(x: 1_007, y: 760, width: 23, height: 30))]
+    #expect(BookBands.parse(top: [L("みどりの舟", CGRect(x: 538, y: 60, width: 96, height: 12))], bottom: foot, width: 1173).title == "みどりの舟")
   }
 
   @Test("検索の Cancel は、開く途中の低い位置でも分かる")

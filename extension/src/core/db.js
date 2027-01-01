@@ -4,9 +4,13 @@
 
 import { ports } from './ports.js';
 
+// まとめて書く。{ events, sessions, pages, readings, state, kv } を、全部入るか何も入らないかで(kv は値が null なら消す)。
+// 拡張の kv(chrome.storage)は IndexedDB の外なので、記録の表が入ったあとに書く
+export const commit = (...args) => ports.db.commit(...args);
 export const appendEvent = (...args) => ports.db.appendEvent(...args);
 export const pruneEvents = (...args) => ports.db.pruneEvents(...args);
 export const putSession = (...args) => ports.db.putSession(...args);
+export const getSession = (...args) => ports.db.getSession(...args);
 export const getAllSessions = (...args) => ports.db.getAllSessions(...args);
 export const getEventsBySession = (...args) => ports.db.getEventsBySession(...args);
 export const getState = (...args) => ports.db.getState(...args);

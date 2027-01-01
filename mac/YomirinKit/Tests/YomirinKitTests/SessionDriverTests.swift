@@ -364,6 +364,18 @@ struct SessionDriverTests {
     #expect(r.driver.isAside && !r.driver.hasLeft)
   }
 
+  @Test("一覧の上の書名を見落としても、行の終わりの書名で始めた本の一覧だと分かる。ほかの本なら離脱", arguments: [("作りものの本A", false), ("まったく別の話", true)])
+  func overviewWithoutHead(_ tail: String, _ leaves: Bool) async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview(nil)
+    r.screen.scenes[r.screen.scenes.count - 1].bottom = [BookBands.Line("23ページ中の14ページ目・章を読み終えるまで：1分・60％・\(tail)", CGRect(x: 60, y: 199, width: 280, height: 11))]
+    await r.poll(5)
+    #expect(r.driver.hasLeft == leaves && r.driver.isAside == !leaves)
+  }
+
   @Test("始めた本の一覧だと確かめられないとき(書名が無い・違う)は、今までどおり離脱。一覧から始めない", arguments: [nil, "まったく別の話"])
   func overviewOfOther(_ title: String?) async throws {
     let r = try await Rig()
@@ -439,7 +451,7 @@ struct SessionDriverTests {
     #expect(try r.books() == ["作りものの本A": 40_000])
   }
 
-  @Test("始める途中で記録の書き込みに失敗しても、次から始められる。失敗した分は計測に残さない", arguments: 1...4)
+  @Test("始める途中で記録の書き込みに失敗しても、次から始められる。失敗した分は計測に残さない", arguments: 1...8)
   func startWriteFails(_ n: Int) async throws {
     let r = try await Rig()
     r.screen.show("作りものの本A")
