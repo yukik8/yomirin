@@ -194,10 +194,11 @@ export function createAppShell(native) {
     recover: () => core.recoverSession(),
     getCurrent: () => core.getCurrent(),
     /** 拡張の書き出しを取り込む(計測中は断る。アプリに記録があれば断る)。 */
-    importExport: async (data) => {
-      if (await core.getCurrent()) return { ok: false, error: 'measuring' };
+    importExport: core.serial(async (data) => {
+      // 核の処理と同じ列に並べる(取り込みの transaction の間に計測が始まって、その記録が巻き込まれないように)
+      if (await core.inner.getCurrent()) return { ok: false, error: 'measuring' };
       return importExtensionExport({ db, restore }, data);
-    },
+    }),
     setTheta: (value) => core.setTheta(value),
     db,
     kv,
