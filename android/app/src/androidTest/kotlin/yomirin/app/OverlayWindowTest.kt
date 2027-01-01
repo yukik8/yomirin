@@ -136,6 +136,33 @@ class OverlayWindowTest {
     assertTrue(reaches(w / 2, h / 3))
   }
 
+  @Test fun 計測が終わったら_片付けの合図が来なくても触れなくし_しばらくで外す() {
+    start()
+    peek()
+    main { window.stop() }
+    assertEquals(emptyList<Box>(), main { window.touchable })
+    waitFor("窓が外れる", 13_000) { !window.isOpen }
+    main { window.send(rect()) } // 遅れて届いた枠
+    assertFalse(main { window.isOpen })
+  }
+
+  @Test fun 絵の部品が作れなくても落ちず_そのセッションでは出さない() {
+    var tries = 0
+    val broken = main {
+      OverlayWindow(inst.targetContext, inst.targetContext.shell.env, newWeb = { tries++; error("作れない") }) { _, _, _ -> null }
+    }
+    main {
+      broken.attach("s1")
+      broken.follow(true)
+      broken.send(rect())
+      broken.send(rect())
+      broken.follow(false)
+      broken.follow(true)
+    }
+    assertFalse(main { broken.isOpen })
+    assertEquals(1, tries)
+  }
+
   private fun peek(): Box {
     js("__overlay({type:'rs_debug', show:'peek'})")
     waitFor("くまの所が触れる") { window.touchable.isNotEmpty() }

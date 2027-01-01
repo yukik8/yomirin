@@ -204,6 +204,54 @@ class FlowTest {
     assertEquals(1, overlays())
   }
 
+  private fun ready(title: String) {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, title) }
+    WatchService.set(app, true)
+    openChrome()
+    startWithOverlay()
+    waitFor("触れたことを見る窓がある") { main { app.shell.seesTouch } }
+  }
+
+  private fun clear() = main { !app.shell.overlay.isVisible && !app.shell.seesTouch }
+
+  @Test fun 記録に書けない間に離れても_見張りを切っても_ほかのアプリの上に窓を残さない() {
+    ready("離れるときに書けない本")
+    for (t in listOf("events", "kv")) sql("CREATE TRIGGER broken_$t BEFORE INSERT ON $t BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    try {
+      ui.pressHome()
+      waitFor("離れたら窓が隠れる", 4_000) { clear() }
+      assertEquals("active", current()!!.getString("state")) // 核へは渡せていない
+      openChrome()
+      waitFor("戻ったらまた出る") { main { app.shell.overlay.isVisible && app.shell.seesTouch } }
+      WatchService.set(app, false)
+      waitFor("見張りを切ったら窓が隠れる", 4_000) { clear() }
+      SystemClock.sleep(2_500) // あとの片付けが失敗しても、出し直さない
+      assertTrue(clear())
+    } finally {
+      for (t in listOf("events", "kv")) sql("DROP TRIGGER broken_$t")
+    }
+    runBlocking { app.shell.end() }
+    assertNull(current())
+  }
+
+  @Test fun 終えるときに書けなくても_重ねた窓は手放す() {
+    ready("終えるときに書けない本")
+    sql("CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    try {
+      runBlocking { app.shell.end() }
+      waitFor("窓が外れる", 13_000) { main { !app.shell.overlay.isOpen && !app.shell.seesTouch } }
+      ui.pressHome()
+      waitFor("ホームへ") { app.shell.state.value.front == null }
+      openChrome()
+      waitFor("また前だと分かる") { app.shell.state.value.front == chrome.name }
+      assertTrue("戻ったら、終わった絵がまた出た", main { !app.shell.overlay.isOpen })
+    } finally {
+      sql("DROP TRIGGER broken")
+    }
+    runBlocking { app.shell.end() }
+  }
+
   @Test fun 記録が壊れて起動し直したら_重ねた窓も閉じ_次の計測で1つだけ出る() {
     page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
     runBlocking { app.shell.choose(chrome, "起動し直すときの本") }

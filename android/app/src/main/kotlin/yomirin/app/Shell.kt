@@ -223,11 +223,12 @@ class Shell(private val context: Context) {
     }
   }
 
-  /** 見張りをやめる。計測中なら終える(離れたかどうかが、もう分からない)。 */
+  /** 見張りをやめる。計測中なら終える(離れたかどうかが、もう分からない)。終えられなくても、本の上の窓は残さない。 */
   fun stopWatching() {
     wanted = false
     watch?.cancel()
     watch = null
+    hideWindows()
     scope.launch {
       ready.await()
       if (driver.live != null) end()
@@ -243,10 +244,33 @@ class Shell(private val context: Context) {
   /** 前のアプリの出来事を読み、核へ渡す。通知の「はい」「読む」の前にも呼ぶ。 */
   suspend fun poll() = polling.withLock { // 重なると、知らせの順番が入れ替わる
     val now = SystemClock.elapsedRealtime()
+    try {
+      relay.read(System.currentTimeMillis(), now)
+    } catch (e: Exception) {
+      hideWindows() // 前に何があるか分からない
+      throw e
+    }
+    placeWindows() // 核へ渡せなくても(記録に書けないなど)、ほかのアプリの上に窓を残さない
     if (now - lastPoll > SLEPT_MS) driver.woke()
     lastPoll = now
-    relay.poll(System.currentTimeMillis(), now)
+    relay.deliver()
     publish()
+  }
+
+  /** 本の上の窓(絵・触れたことを見る 1px)を、いまの前のアプリに合わせる。見張っていない間は、前が分からないので出さない。 */
+  private fun placeWindows() {
+    val reading = wanted && driver.reading
+    val site = (feed.front as? Front.Reading)?.app?.site
+    val overBook = wanted && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
+    main.post {
+      touch.show(reading)
+      overlay.follow(overBook)
+    }
+  }
+
+  private fun hideWindows() = main.post {
+    touch.show(false)
+    overlay.follow(false)
   }
 
   /** 繰り返しの1回分。失敗しても(記録に書けなかったなど)繰り返しは止めず、次の周でやり直す。失敗している間は、通知にそう出す。 */
@@ -264,6 +288,7 @@ class Shell(private val context: Context) {
   }
 
   private fun publish() {
+    placeWindows() // 下は記録を読むので、失敗することがある。先に
     val app = (feed.front as? Front.Reading)?.app
     val next = State(
       failed = if (broken) Failure.BROKEN else null,
@@ -275,12 +300,6 @@ class Shell(private val context: Context) {
       canSee = device.canSeeUsage(),
       canTouch = device.canOverlay(),
     )
-    val reading = driver.reading
-    val overBook = app != null && app.site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
-    main.post {
-      touch.show(reading)
-      overlay.follow(overBook)
-    }
     _state.value = next
   }
 
@@ -295,6 +314,9 @@ class Shell(private val context: Context) {
 
   /** 確かに見た最後の操作からの秒(テスト用)。 */
   internal suspend fun secondsSinceTouch(): Double? = run { clock.seconds() }
+
+  /** 触れたことを見る 1px の窓があるか(テスト用。メインスレッドから)。 */
+  internal val seesTouch: Boolean get() = touch.isOn
 
   /** 動いている間に、記録のファイルが壊れていると分かったことにする(テスト用)。 */
   internal suspend fun breakForTest() = run { foundBroken() }
@@ -359,7 +381,11 @@ class Shell(private val context: Context) {
     // 読書アプリが落ちても、Android は窓が無くなったとは教えない。前にないことは前のアプリの知らせで分かる
     "windowAlive" -> true
     "watchdog" -> setWatchdog(args.optBoolean(0))
-    "indicator" -> driver.indicator(args.optBoolean(0))
+    "indicator" -> {
+      // 終わりの合図(rs_stop)はこのあとに来るが、記録に書けないと来ないことがある。ここで片付けに入り、触れる所を手放す
+      if (!args.optBoolean(0)) main.post { overlay.stop() }
+      driver.indicator(args.optBoolean(0))
+    }
     "overlay.attach" -> {
       driver.attach(args.getInt(0))
       overlaySite = driver.live?.site

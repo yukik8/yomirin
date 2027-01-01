@@ -100,7 +100,10 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   }
 
   private val relay = FrontRelay(feed) { driver.frontChanged(it) }
-  suspend fun poll() = relay.poll(wall, up)
+  suspend fun poll() {
+    relay.read(wall, up)
+    relay.deliver()
+  }
 
   /** [table] への書き込みを失敗させる / 直す。 */
   fun breakWrites(table: String) = run<Unit> { sql.execute("CREATE TRIGGER broken BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'broken'); END", JSONArray(), all = false) }

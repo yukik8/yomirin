@@ -5,14 +5,18 @@
 
 package yomirin.shell
 
-class FrontRelay(private val feed: UsageFeed, private val deliver: suspend (FrontSignal) -> Unit) {
+class FrontRelay(private val feed: UsageFeed, private val to: suspend (FrontSignal) -> Unit) {
   private val waiting = ArrayDeque<FrontSignal>()
 
-  /** 渡す先が投げたら、そのまま投げる(続けるかは呼ぶ側が決める)。 */
-  suspend fun poll(wallMs: Long, upMs: Long) {
+  /** 前のアプリを読む。渡すのは deliver。分けてあるのは、渡せなくても、前が分かった時点で本の上の窓を出し入れするため。 */
+  fun read(wallMs: Long, upMs: Long) {
     waiting += feed.poll(wallMs, upMs)
+  }
+
+  /** 読んだ分を渡す。渡す先が投げたら、そのまま投げる(続けるかは呼ぶ側が決める)。 */
+  suspend fun deliver() {
     while (waiting.isNotEmpty()) {
-      deliver(waiting.first())
+      to(waiting.first())
       waiting.removeFirst()
     }
   }
