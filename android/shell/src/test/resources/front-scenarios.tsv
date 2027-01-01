@@ -53,3 +53,8 @@
 同じ名前の画面を開き直した後に、古い画面の「止まった」が届いても、いまの画面は前のまま	10:R:k/page 20:P:k/page 21:R:k/page 25:S:k/page	10:kindle 20:?kindle 21:kindle	Reading(kindle)
 読書アプリが落ちた(「退いた」が無く「止まった」だけ)	10:R:k 20:S:k 21:R:x	10:kindle 20:?kindle 21:-	Elsewhere
 ほかのアプリが落ちて読書アプリが出る	10:R:x 20:S:x 21:R:k	10:- 21:kindle	Reading(kindle)
+透ける画面を重ねて戻り(止まったが来ない)、しばらくして落ちた	10:R:k 20:P:k 21:R:x 30:P:x 31:R:k 32:S:x 60000:S:k 60100:R:x	10:kindle 20:?kindle 21:- 31:kindle 60000:?kindle 60100:-	Elsewhere
+透ける画面から戻ってすぐ落ちても、次のアプリが出れば抜け出す	10:R:k 20:P:k 21:R:x 30:P:x 31:R:k 32:S:x 5000:S:k 5100:R:x	10:kindle 20:?kindle 21:- 31:kindle 5100:-	Elsewhere
+ほかのアプリに透ける画面を重ねて落ちたあと、読書アプリを開く	10:R:y 20:P:y 21:R:x 30:P:x 31:R:y 32:S:x 60000:S:y 60100:R:k	10:- 60100:kindle	Reading(kindle)
+ほかのアプリが戻ってすぐ落ちたあと、読書アプリを開く	10:R:y 20:P:y 21:R:x 30:P:x 31:R:y 32:S:x 5000:S:y 5100:R:k	10:- 5100:kindle	Reading(kindle)
+同じ名前の古い画面が遅れて止まっても、いまの画面は前のまま	10:R:k 20:P:k 21:R:k 900:S:k	10:kindle 20:?kindle 21:kindle	Reading(kindle)

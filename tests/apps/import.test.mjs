@@ -2,6 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createAppShell } from '../../apps/shared/app-shell.js';
 import { buildBookshelf } from '../../extension/src/core/library.js';
@@ -10,10 +13,13 @@ globalThis.fetch = async () => {
   throw new Error('テストではサーバを呼ばない');
 };
 
-function shell() {
-  const db = new DatabaseSync(':memory:');
+/** failAt: 書き込みの何本目で失敗させるか({ n } を途中で書き換えられる) */
+function shell(db = new DatabaseSync(':memory:'), failAt = { n: 0 }) {
   return createAppShell({
-    sql: async (s, p, m) => (m === 'all' ? db.prepare(s).all(...p) : db.prepare(s).run(...p)),
+    sql: async (s, p, m) => {
+      if (/^(INSERT|COMMIT)/.test(s) && failAt.n > 0 && --failAt.n === 0) throw new Error('書き込めない');
+      return m === 'all' ? db.prepare(s).all(...p) : db.prepare(s).run(...p);
+    },
     overlay: { attach: async () => {}, send: async () => {} },
     windowAlive: async () => true,
     watchdog: async () => {},
@@ -67,6 +73,57 @@ test('書き出しでないもの・壊れた行は入れない(何も書かな�
   assert.deepEqual(await app.importExport({ format: 'other' }), { ok: false, error: 'not-export' });
   assert.deepEqual(await app.importExport({ ...exported, sessions: [{ no_key: 1 }] }), { ok: false, error: 'bad-sessions' });
   assert.deepEqual(await app.db.getAllPages(), []);
+});
+
+const rows = (db) =>
+  Object.fromEntries(
+    ['sessions', 'events', 'pages', 'quizzes', 'quiz_attempts', 'state'].map((t) => [t, db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get().n]),
+  );
+
+test('取り込みがどこで失敗しても何も残らず、もう一度取り込める', async () => {
+  let failed = 0;
+  for (let n = 1; n < 100; n += 1) {
+    const db = new DatabaseSync(':memory:');
+    const failAt = { n: 0 };
+    const app = shell(db, failAt);
+    await app.db.getAllSessions(); // 表を作る
+    const before = rows(db);
+    failAt.n = n;
+    const done = await app.importExport(exported).then(() => true, () => false);
+    if (done) break; // 書き込みは n 本より少ない
+    failed += 1;
+    assert.deepEqual(rows(db), before, `${n} 本目で失敗`);
+    assert.equal((await app.importExport(exported)).ok, true, `${n} 本目で失敗したあとのやり直し`);
+    assert.equal((await app.db.getState()).theta, 5.5);
+  }
+  assert.ok(failed >= 8, `${failed} 通り`); // 行 7・状態 1・COMMIT
+});
+
+test('取り込みの途中でアプリが落ちても、次に開いたときは空のままで、やり直せる', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yomirin-import-'));
+  const file = join(dir, 'a.sqlite');
+  try {
+    const db = new DatabaseSync(file);
+    const app = shell(db);
+    await app.db.getAllSessions();
+    // θ を入れる手前で落ちる(核の列は1つのプロセスに1本なので、閉じたあとに待ちをほどいて次へ進める)
+    let reached;
+    const there = new Promise((r) => (reached = r));
+    let release;
+    app.db.putState = () => new Promise((_, reject) => ((release = () => reject(new Error('落ちた'))), reached()));
+    const dying = app.importExport(exported).catch(() => {});
+    await there;
+    db.close();
+    release();
+    await dying;
+    const again = new DatabaseSync(file);
+    const next = shell(again);
+    assert.deepEqual(await next.db.getAllSessions(), []);
+    assert.equal((await next.importExport(exported)).ok, true);
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('計測中は取り込まない', async () => {

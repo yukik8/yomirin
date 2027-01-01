@@ -31,6 +31,17 @@ class UsageFeedTest {
     assertEquals("", poll(T + 1_000))
   }
 
+  @Test fun `鍵の出来事が来なくても、端末の実際の状態に合わせる`() {
+    put(T - 100, Kind.RESUMED, "k")
+    assertEquals("kindle", poll(T))
+    device = UsageFeed.Device(screenOn = true, locked = true)
+    assertEquals("?kindle", poll(T + 1_000))
+    device = UsageFeed.Device(screenOn = true, locked = false)
+    assertEquals("kindle", poll(T + 2_000))
+    put(T + 2_100, Kind.LOCKED) // 開いた出来事だけが抜けた
+    assertEquals("", poll(T + 3_000))
+  }
+
   @Test fun `見始めたとき、昔の行き来は知らせない`() {
     for (i in 0..9) {
       put(T - 10_000 + i * 100, Kind.RESUMED, if (i % 2 == 0) "k" else "x")
@@ -94,6 +105,7 @@ class UsageFeedTest {
     put(T - 100, Kind.RESUMED, "k")
     assertEquals("", poll(T))
     put(T + 500, Kind.UNLOCKED)
+    device = UsageFeed.Device(screenOn = true, locked = false)
     assertEquals("kindle", poll(T + 1_000))
   }
 

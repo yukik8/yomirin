@@ -12,12 +12,15 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +36,7 @@ import yomirin.shell.Book
 import yomirin.shell.BookChoice
 import yomirin.shell.CoreHost
 import yomirin.shell.Front
+import yomirin.shell.FrontRelay
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
@@ -43,15 +47,20 @@ import yomirin.shell.UsageFeed
 class Shell(private val context: Context) {
   /** 画面と通知に見せるもの。 */
   data class State(
-    val failed: Boolean = false,
+    val failed: Failure? = null, // 起動できない・記録を読めない。やり直すまで続く
     val watching: Boolean = false,
     val measuring: String? = null, // 計測中の書名
     val front: String? = null, // 前にある読書アプリの名前
     val title: String? = null, // そこで読む本(選んでいなければ null)
     val canSee: Boolean = true,
+    val trouble: Boolean = false, // 直前の周で、記録への書き込みなどに失敗した(次の周でやり直す)
+    val canTouch: Boolean = true, // 触れたことを見られるか(重ねて表示の許可)
   ) {
     override fun toString() = "State(watching=$watching, measuring=${measuring != null}, front=${front != null})"
   }
+
+  /** BROKEN は、記録のファイルが壊れている(起動のときに開けない・動いている間に一部が読めない)。 */
+  enum class Failure { BROKEN, OTHER }
 
   private val dispatcher = Handler(HandlerThread("yomirin-core").apply { start() }.looper).asCoroutineDispatcher("yomirin-core")
   private val main = Handler(Looper.getMainLooper())
@@ -63,15 +72,22 @@ class Shell(private val context: Context) {
   val apps = ReadingApps(ReadingApps.REAL + TEST_TARGETS)
   private val clock = TouchClock(SystemClock::elapsedRealtime)
   private val touch = TouchWatch(context) { scope.launch { clock.touched() } }
-  private val feed = UsageFeed(apps, device::events, device::state)
+  private lateinit var feed: UsageFeed
+  private lateinit var relay: FrontRelay
   private val screen = MutableStateFlow(true)
+  private val file = context.getDatabasePath("yomirin.sqlite")
   private lateinit var db: SqliteDb
   private lateinit var books: BookChoice
   private lateinit var driver: SessionDriver
-  private val core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks)
-  private val ready = CompletableDeferred<Unit>()
+  private lateinit var core: CoreHost
+  private val booting = Mutex()
+  @Volatile private var ready = CompletableDeferred<Unit>()
+  @Volatile private var broken = false // 記録のファイルが壊れていると分かった
+  @Volatile private var wanted = false // 見張りを入れてあるか
   private var watchdog: Job? = null
-  private var watch: Job? = null
+  private var heartbeat: Job? = null
+  @Volatile private var watch: Job? = null
+  private val troubles = HashSet<String>() // いま失敗している繰り返し
   private var lastPoll = 0L
   private val polling = Mutex()
   private var asking = 0
@@ -90,24 +106,79 @@ class Shell(private val context: Context) {
   internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
   init {
-    scope.launch {
-      try {
-        val t = SystemClock.elapsedRealtime()
-        db = SqliteDb(context.getDatabasePath("yomirin.sqlite"))
-        books = BookChoice(db, apps)
-        driver = SessionDriver(apps, books, clock, { feed.front }) { fn, args -> core.invoke(fn, *args) }
-        driver.onPrompt = { book -> prompt(book) }
-        driver.onMeasuring = { publish() }
-        core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
-        debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
-        ready.complete(Unit)
-      } catch (e: Exception) {
-        Log.e(TAG, "起動できない", e)
-        _state.value = State(failed = true)
-        ready.completeExceptionally(e)
+    scope.launch { booting.withLock { boot() } }
+  }
+
+  private suspend fun boot() {
+    broken = false
+    var opened: SqliteDb? = null
+    var host: CoreHost? = null
+    try {
+      val t = SystemClock.elapsedRealtime()
+      db = SqliteDb(file) { broken = true }.also { opened = it }
+      books = BookChoice(db, apps)
+      core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
+      driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
+      feed = UsageFeed(apps, device::events, device::state) // 核が替わったら、前のアプリも知らせ直す
+      relay = FrontRelay(feed) { signal ->
+        debug("前: $signal")
+        driver.frontChanged(signal)
       }
+      driver.onPrompt = { book -> prompt(book) }
+      driver.onMeasuring = { on ->
+        beat(on)
+        publish()
+      }
+      core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
+      debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
+      _state.value = State()
+      ready.complete(Unit)
+      main.post { if (wanted) startWatching() } // やり直して起動できたら、入れてあった見張りも戻す
+    } catch (e: Exception) {
+      Log.e(TAG, "起動できない", e)
+      runCatching { host?.close() }
+      runCatching { opened?.close() }
+      _state.value = State(failed = if (broken) Failure.BROKEN else Failure.OTHER)
+      ready.completeExceptionally(e)
     }
   }
+
+  /** 動いている核と記録を閉じる(記録の一部が読めないと分かったあと、やり直すとき)。計測中だったものは、次の起動で閉じる。 */
+  private suspend fun shut() {
+    watch?.cancel()
+    watchdog?.cancel()
+    beat(false)
+    polling.withLock { // 読んでいる途中なら、終わるのを待つ
+      core.close()
+      db.close()
+    }
+    prompt(null)
+    overlaySite = null
+    main.post {
+      touch.show(false)
+      overlay.close() // 終わりの合図はもう来ない。本の上に残さない
+    }
+  }
+
+  /** 起動に失敗していた・記録を読めなかったなら、もう一度試す。動いていれば何もしない。 */
+  suspend fun retry() = again {}
+
+  /** 本人が選んだとき: 壊れた記録を別の名前で残し、空の記録で始める。 */
+  suspend fun startOver() = again {
+    if (_state.value.failed == Failure.BROKEN) SqliteDb.setAside(file, "${System.currentTimeMillis()}")
+  }
+
+  // 頼んだ画面が閉じても、起動は途中でやめない
+  @OptIn(ExperimentalCoroutinesApi::class) // getCompletionExceptionOrNull
+  private suspend fun again(before: () -> Unit) = scope.async {
+    booting.withLock {
+      if (_state.value.failed == null) return@withLock
+      if (ready.isCompleted && ready.getCompletionExceptionOrNull() == null) shut()
+      before()
+      ready = CompletableDeferred()
+      boot()
+    }
+  }.await()
 
   private fun asset(path: String) = context.assets.open(path).use { it.readBytes().decodeToString() }
 
@@ -119,19 +190,16 @@ class Shell(private val context: Context) {
 
   // MARK: 見張り(WatchService が動いている間だけ)
 
+  /** 何度呼んでもよい。止まっていたら、また見張り始める。 */
   fun startWatching() {
+    wanted = true
     if (watch?.isActive == true) return
     watch = scope.launch {
+      retry()
       ready.await()
       lastPoll = SystemClock.elapsedRealtime()
-      launch {
-        while (isActive) {
-          delay(core.tickMs)
-          driver.tick()
-        }
-      }
       while (isActive) {
-        poll()
+        attempt("見張り") { poll() }
         // 画面が消えたと分かったら、点くまで休む(電池)。分かる前に休むと、消えている間も前にあるままになる
         if (!device.screenOn && feed.front is Front.Unknown) {
           screen.value = false
@@ -145,11 +213,12 @@ class Shell(private val context: Context) {
 
   /** 見張りをやめる。計測中なら終える(離れたかどうかが、もう分からない)。 */
   fun stopWatching() {
+    wanted = false
     watch?.cancel()
     watch = null
     scope.launch {
       ready.await()
-      if (driver.live != null) driver.end()
+      if (driver.live != null) end()
       prompt(null)
       publish()
     }
@@ -164,21 +233,35 @@ class Shell(private val context: Context) {
     val now = SystemClock.elapsedRealtime()
     if (now - lastPoll > SLEPT_MS) driver.woke()
     lastPoll = now
-    for (signal in feed.poll(System.currentTimeMillis(), now)) {
-      debug("前: $signal")
-      driver.frontChanged(signal)
-    }
+    relay.poll(System.currentTimeMillis(), now)
     publish()
+  }
+
+  /** 繰り返しの1回分。失敗しても(記録に書けなかったなど)繰り返しは止めず、次の周でやり直す。失敗している間は、通知にそう出す。 */
+  private suspend fun attempt(what: String, body: suspend () -> Unit) {
+    val changed = try {
+      body()
+      troubles.remove(what)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.e(TAG, "$what の中のエラー: ${e.javaClass.simpleName}")
+      troubles.add(what)
+    }
+    if (changed) _state.value = _state.value.copy(trouble = troubles.isNotEmpty())
   }
 
   private fun publish() {
     val app = (feed.front as? Front.Reading)?.app
     val next = State(
+      failed = if (broken) Failure.BROKEN else null,
       watching = watch?.isActive == true,
       measuring = driver.live?.takeIf { driver.measuring }?.title,
       front = app?.name,
       title = app?.let { books.current(it)?.title },
+      trouble = troubles.isNotEmpty(),
       canSee = device.canSeeUsage(),
+      canTouch = device.canOverlay(),
     )
     val reading = driver.reading
     val overBook = app != null && app.site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
@@ -202,6 +285,21 @@ class Shell(private val context: Context) {
   internal suspend fun secondsSinceTouch(): Double? = run { clock.seconds() }
 
   // MARK: 画面から
+
+  /** 「終える」。果たせなかったら、本人に見せる言葉を返す。 */
+  suspend fun end(): String? = try {
+    run { it.end() }
+    null
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Log.e(TAG, "終えるときのエラー: ${e.javaClass.simpleName}")
+    when {
+      _state.value.failed != null -> "よみりんを起動できませんでした"
+      run { it.live } == null -> "計測は終えました。記録の一部を保存できませんでした"
+      else -> "終えられませんでした。もう一度押してください"
+    }
+  }
 
   suspend fun chosen(app: ReadingApp): String? = run { books.current(app)?.title }
 
@@ -264,12 +362,25 @@ class Shell(private val context: Context) {
 
   private fun sql(args: JSONArray): Any = db.execute(args.getString(0), args.optJSONArray(1) ?: JSONArray(), args.optString(2, "all") == "all")
 
+  /** 鼓動は1回で 20 秒ぶん。時計は計測ごとに、始めたときから数える(見張りを入れたときからだと、始めて数秒で1回入る)。 */
+  private fun beat(on: Boolean) {
+    heartbeat?.cancel()
+    troubles.remove("鼓動")
+    heartbeat = if (!on) null else scope.launch {
+      while (isActive) {
+        delay(core.tickMs)
+        if (watch?.isActive == true) attempt("鼓動") { driver.tick() } // 見張っていなければ、前のアプリが分からない
+      }
+    }
+  }
+
   private fun setWatchdog(on: Boolean) {
     watchdog?.cancel()
+    troubles.remove("見回り")
     watchdog = if (!on) null else scope.launch {
       while (isActive) {
         delay(WATCHDOG_MS)
-        core.invoke("onWatchdog")
+        attempt("見回り") { core.invoke("onWatchdog") }
       }
     }
   }

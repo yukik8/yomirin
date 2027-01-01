@@ -27,6 +27,26 @@ class SqliteDbTest {
     assertEquals(1, (db.execute("DELETE FROM t WHERE k = ?", JSONArray("[1]"), all = false) as JSONObject).getInt("changes"))
   }
 
+  @Test fun 壊れた記録は消さずにエラーにし_別の名前で残せる() {
+    val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("broken-${System.nanoTime()}").apply { mkdirs() }
+    val file = dir.resolve("y.sqlite")
+    val bytes = ByteArray(20_000) { (it * 7).toByte() }
+    file.writeBytes(bytes)
+    try {
+      var told = 0
+      assertThrows(Exception::class.java) { SqliteDb(file) { told++ }.use { it.rows("SELECT count(*) FROM sqlite_master") } }
+      assertTrue("壊れていると言わない", told > 0)
+      assertTrue("中身が替わった", file.readBytes().contentEquals(bytes))
+      val kept = SqliteDb.setAside(file, "1")
+      assertTrue(!file.exists() && kept.readBytes().contentEquals(bytes))
+      SqliteDb(file).use { assertEquals(0, it.rows("SELECT name FROM sqlite_master WHERE name != 'android_metadata'").length()) }
+      assertThrows(Exception::class.java) { SqliteDb.setAside(file, "1") } // 前に残したものを上書きしない
+      assertTrue(kept.readBytes().contentEquals(bytes))
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
   @Test fun まとめて入れて途中で失敗したら全部戻り_多くの行も読める() {
     val file = InstrumentationRegistry.getInstrumentation().targetContext.getDatabasePath("test-${System.nanoTime()}.sqlite")
     val thread = Executors.newSingleThreadExecutor()

@@ -48,7 +48,7 @@ export function schema() {
 /**
  * @param {(statement: string, params: unknown[], mode: 'all' | 'run') => Promise<any>} sql - 殻の SQL の口
  * @returns {{ db: object, kv: object, ready: Promise<void>, restore: Function }} installPorts にそのまま渡せる db と kv。
- *   restore(表, 行の配列) は行の鍵のまま入れる(拡張の書き出しの取り込み・apps/shared/import.js)
+ *   restore(表ごとの行, 状態) は行の鍵のまま入れる(拡張の書き出しの取り込み・apps/shared/import.js)
  */
 export function sqlitePorts(sql) {
   let ready = null;
@@ -199,18 +199,25 @@ export function sqlitePorts(sql) {
     clear: () => run(`DELETE FROM "${KV_TABLE}"`),
   };
 
-  /** 行の鍵のまま、まとめて入れる(同じ鍵は置き換える)。1つの transaction で。入れた数を返す。 */
-  async function restore(name, rows) {
-    if (!STORES[name] || name === 'state') throw new Error(`入れられない表: ${name}`);
+  /**
+   * 行の鍵のまま、まとめて入れる(同じ鍵は置き換える)。表も状態も1つの transaction なので、途中で失敗しても・アプリが落ちても
+   * 何も残らない。表ごとの入れた数を返す。
+   * @param {Record<string, object[]>} tables @param {object | null} state いまの状態に重ねる分
+   */
+  async function restore(tables, state = null) {
+    for (const name of Object.keys(tables)) {
+      if (!STORES[name] || name === 'state') throw new Error(`入れられない表: ${name}`);
+    }
     await run('BEGIN');
     try {
-      for (const row of rows) await put(name, row);
+      for (const [name, rows] of Object.entries(tables)) for (const row of rows) await put(name, row);
+      if (state) await db.putState({ ...(await db.getState()), ...state });
       await run('COMMIT');
     } catch (err) {
       await run('ROLLBACK').catch(() => {});
       throw err;
     }
-    return rows.length;
+    return Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.length]));
   }
 
   return { db, kv, ready: init(), restore };

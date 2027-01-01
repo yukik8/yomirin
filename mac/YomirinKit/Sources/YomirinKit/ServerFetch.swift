@@ -1,5 +1,6 @@
 // 核の fetch を受けて送る(#74・apps/shared/shell/fetch.js)。送り先はよみりんのサーバだけ(許可の表)。
-// ほかへは送らない — 核やページの JS が何を頼んでも、本文や記録がよみりんのサーバ以外へ出ない。
+// ほかへは送らない — 核やページの JS が何を頼んでも、本文や記録がよみりんのサーバ以外へ出ない。サーバが別の所への転送を
+// 返しても従わない(307・308 は本文ごと送り直すので)。
 
 import Foundation
 
@@ -24,6 +25,19 @@ public enum ServerFetch {
     return false
   }
 
+  /// 転送は、いま送っている所(スキーム・ホスト・ポート)の中だけ従う。ほかなら転送の返事(3xx)をそのまま受け取る。
+  private final class SameServer: NSObject, URLSessionTaskDelegate {
+    let url: URL
+    init(_ url: URL) { self.url = url }
+
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
+    ) async -> URLRequest? {
+      guard let to = request.url, to.scheme == url.scheme, to.host == url.host, to.port == url.port, to.user == nil, to.password == nil else { return nil }
+      return request
+    }
+  }
+
   /// { url, method, headers, body } → { status, headers, body }
   @MainActor
   public static func perform(_ req: [String: Any], session: URLSession = .shared) async throws -> [String: Any] {
@@ -42,7 +56,7 @@ public enum ServerFetch {
     for (k, v) in req["headers"] as? [String: String] ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
     if let body = req["body"] as? String { r.httpBody = Data(body.utf8) }
     r.httpShouldHandleCookies = false
-    let (data, response) = try await session.data(for: r)
+    let (data, response) = try await session.data(for: r, delegate: SameServer(url))
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     var headers: [String: String] = [:]
     for (k, v) in http.allHeaderFields { headers[String(describing: k).lowercased()] = String(describing: v) }

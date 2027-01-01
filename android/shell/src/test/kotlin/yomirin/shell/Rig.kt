@@ -48,12 +48,13 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   var screen = true
   var locked = false
   var readable = true
+  var seesTouch = true
   val events = ArrayList<RawEvent>()
   val feed = UsageFeed(apps, { a, b -> if (readable) events.filter { it.atMs in a..b } else null }, { UsageFeed.Device(screen, locked) })
   val clock = TouchClock { up }
 
   private val thread = Executors.newSingleThreadExecutor()
-  val driver = SessionDriver(apps, books, clock, { feed.front }) { fn, args -> core.invoke(fn, *args) }
+  val driver = SessionDriver(apps, books, clock, { feed.front }, { seesTouch }) { fn, args -> core.invoke(fn, *args) }
   val core: CoreHost = CoreHost(thread.asCoroutineDispatcher(), { logs += it }) { method, args ->
     asked += method
     when (method) {
@@ -80,7 +81,16 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
     core.invoke("skip", ms)
   }
 
-  fun event(kind: RawEvent.Kind, app: String = "", activity: String = "main") = run { events += RawEvent(wall, kind, app, activity) }
+  fun event(kind: RawEvent.Kind, app: String = "", activity: String = "main") = run {
+    events += RawEvent(wall, kind, app, activity)
+    when (kind) {
+      RawEvent.Kind.SCREEN_ON -> screen = true
+      RawEvent.Kind.SCREEN_OFF -> screen = false
+      RawEvent.Kind.LOCKED -> locked = true
+      RawEvent.Kind.UNLOCKED -> locked = false
+      else -> {}
+    }
+  }
 
   /** 前のアプリを替える(いまのものが退いてから)。 */
   suspend fun front(app: String, from: String? = null) {
@@ -89,7 +99,12 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
     poll()
   }
 
-  suspend fun poll() = feed.poll(wall, up).forEach { driver.frontChanged(it) }
+  private val relay = FrontRelay(feed) { driver.frontChanged(it) }
+  suspend fun poll() = relay.poll(wall, up)
+
+  /** [table] への書き込みを失敗させる / 直す。 */
+  fun breakWrites(table: String) = run<Unit> { sql.execute("CREATE TRIGGER broken BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'broken'); END", JSONArray(), all = false) }
+  fun mendWrites() = run<Unit> { sql.execute("DROP TRIGGER broken", JSONArray(), all = false) }
 
   suspend fun onboard() = check(
     (page("complete_onboarding", "answers" to JSONArray(listOf(2, 1, 1, 0)), "telemetry" to false, "text" to false, "trivia" to false)).getBoolean("ok"),

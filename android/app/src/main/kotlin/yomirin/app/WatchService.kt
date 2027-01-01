@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,19 +35,19 @@ class WatchService : Service() {
     super.onCreate()
     startForeground(Notices.WATCH_ID, Notices.watch(this, shell.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
     registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) })
-    shell.startWatching()
     ui.launch {
       shell.state.collect { getSystemService(NotificationManager::class.java).notify(Notices.WATCH_ID, Notices.watch(this@WatchService, it)) }
     }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    shell.startWatching() // 「入」を送り直したときも、止まっていれば見張り始める
     val key = intent?.getStringExtra(KEY)
     when (intent?.action) {
       YES -> begin { it.answeredYes(key ?: "") }
       READ -> begin { it.read() }
       NO -> ui.launch { shell.run { it.answeredNo() } }
-      END -> ui.launch { shell.run { it.end() } }
+      END -> ui.launch { shell.end()?.let(::say) }
     }
     return START_STICKY
   }
@@ -54,16 +55,27 @@ class WatchService : Service() {
   /** 押したいま、読書アプリが前にあるかを確かめてから始める。 */
   private fun begin(start: suspend (yomirin.shell.SessionDriver) -> Start) {
     ui.launch {
-      val message = when (shell.run { shell.poll(); start(it) }) {
+      val result = try {
+        shell.run { shell.poll(); start(it) }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e("yomirin", "始めるときのエラー: ${e.javaClass.simpleName}")
+        Start.FAILED
+      }
+      val message = when (result) {
         Start.STARTED, Start.BUSY -> return@launch
         Start.NEEDS_ONBOARDING -> "よみりんの「はじめに」を済ませると計測できます"
         Start.NO_BOOK -> "よみりんで、いま読む本を選ぶと計測できます"
         Start.NOT_IN_FRONT -> "読書アプリを前に出してから押してください"
-        Start.FAILED -> "始められませんでした"
+        Start.NO_TOUCH -> "「他のアプリの上に重ねて表示」を許可すると計測できます"
+        Start.FAILED -> "始められませんでした。もう一度押してください"
       }
-      Toast.makeText(this@WatchService, message, Toast.LENGTH_LONG).show()
+      say(message)
     }
   }
+
+  private fun say(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
   override fun onDestroy() {
     ui.cancel()

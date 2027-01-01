@@ -82,6 +82,59 @@ test('操作からの秒が分からない・たずねている間に本を確�
   assert.equal((await app.getCurrent()).read_ms, 20_000);
 });
 
+test('始める途中のどの書き込みが失敗しても、次から始められ、失敗した分は計測にも θ にも入らない', async () => {
+  for (let n = 1; ; n++) {
+    const native = fakeNative();
+    const { sql } = native;
+    let left = Infinity;
+    native.sql = async (statement, params, mode) => {
+      if (!statement.startsWith('SELECT') && --left === 0) throw new Error('書けない');
+      return sql(statement, params, mode);
+    };
+    const app = createAppShell(native);
+    await app.ready;
+    await app.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [0, 0, 0, 0], text: false, trivia: false, telemetry: false });
+    await app.onFront(kokoro);
+    const theta = (await app.fromPage({ type: Msg.GET_STATUS })).state.theta;
+    left = n;
+    const first = await app.fromMenu(kokoro).catch((err) => err);
+    if (left > 0) {
+      assert.equal(first.ok, true);
+      assert.ok(n > 3, '書き込みを失敗させていない');
+      break;
+    }
+    assert.notEqual(first.ok, true, `${n} 本目`);
+    assert.equal(await app.getCurrent(), null, `${n} 本目の失敗でセッションが残った`);
+    assert.equal((await app.fromMenu(kokoro)).ok, true, `${n} 本目`);
+    assert.equal((await app.db.getAllSessions()).length, 0);
+    assert.equal((await app.fromPage({ type: Msg.GET_STATUS })).state.theta, theta);
+  }
+});
+
+test('終えるときに書き込みが失敗しても、次に始めるときに前の計測を閉じ、読んだ時間を残す。計測中のものは閉じない', async () => {
+  const native = fakeNative();
+  const { sql } = native;
+  let broken = false;
+  native.sql = async (statement, params, mode) => {
+    if (broken && !statement.startsWith('SELECT')) throw new Error('書けない');
+    return sql(statement, params, mode);
+  };
+  const app = createAppShell(native);
+  await app.ready;
+  await app.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [0, 0, 0, 0], text: false, trivia: false, telemetry: false });
+  assert.equal((await app.fromMenu(kokoro)).ok, true);
+  assert.equal(await app.tick(), true);
+  const id = (await app.getCurrent()).session_id;
+  assert.equal((await app.fromMenu(rashomon)).ok, false, '計測中に別の本を始めた');
+  assert.equal((await app.getCurrent()).session_id, id);
+  broken = true;
+  await assert.rejects(app.end());
+  broken = false;
+  assert.equal((await app.fromMenu(rashomon)).ok, true);
+  const rows = await app.db.getAllSessions();
+  assert.deepEqual(rows.map((r) => [r.session_id, r.read_ms]), [[id, 20_000]]);
+});
+
 test('始める → 鼓動 → 離れる → 戻る → 窓を閉じると終わる', async () => {
   const native = fakeNative();
   const app = createAppShell(native);

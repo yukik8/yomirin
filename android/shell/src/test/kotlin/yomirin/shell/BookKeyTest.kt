@@ -35,6 +35,15 @@ class BookKeyTest {
     assertEquals(BookKey.of(app, "abc の 本"), BookKey.of(app, "  ＡＢＣ　の  本 "))
   }
 
+  /** Kindle は、Mac では画面の字を読み取った書名なので、読むたびに揺れる2つ(空白・「一」と「ー」)を無視する。期待値は Mac の readLetters を動かして作った。 */
+  @Test fun `Kindle は Mac の Kindle と同じ鍵になる`() {
+    val kindle = ReadingApp("kindle", setOf("test.k"))
+    val rows = table("/book-keys-kindle.tsv")
+    assertTrue("表が短い: ${rows.size}", rows.size >= 10)
+    for ((title, mac) in rows) assertEquals(title, "kindle:$mac", BookKey.of(kindle, title))
+    assertNotEquals("Play ブックスは今のまま", BookKey.of(app, "a b"), BookKey.of(app, "ab"))
+  }
+
   @Test fun `書名が無ければ鍵を作らない`() {
     for (t in listOf(null, "", " ", "　\n\t", "\u200B\u00A0")) assertNull(BookKey.of(app, t))
   }

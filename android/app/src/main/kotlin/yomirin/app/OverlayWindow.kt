@@ -206,7 +206,7 @@ class OverlayWindow(
     remove()
   }
 
-  private fun close() {
+  fun close() {
     gate.session?.let(gate::done)
     remove()
   }

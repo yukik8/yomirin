@@ -1,7 +1,8 @@
 // UsageStatsManager の出来事を読み足して、FrontTracker に渡す(#78)。端末の API は source と device の口の向こうに置く。
 //
 //   - 始めと、信じられなくなったとき(許可が切れた・時計が変わった・出来事が前後した)は、少し前からの出来事を読み直して
-//     組み立て直す。画面と鍵は、出来事ではなく端末にいまの状態をたずねる
+//     組み立て直す
+//   - 画面と鍵は、読むたびに端末にもいまの状態をたずね、出来事と違えば端末の方に合わせる(出来事が抜けることがある)
 //   - 遅れて書き込まれる出来事を落とさないように、読むたびに少し前から重ねて読み、見たものは飛ばす
 //   - 読めない(許可が無い・失敗した)ときは「分からない」と知らせる。前のアプリを、前のまま信じない
 
@@ -54,6 +55,9 @@ class UsageFeed(
     // 並びを信じられなくなった: 端末に残っている出来事を時刻の順に読み直せば分かる
     if (why == Front.Why.OUT_OF_ORDER || why == Front.Why.SCREEN_NOT_TOLD || why == Front.Why.GAP) {
       start(wallMs)?.let { out += it } ?: return settle(null, wallMs)
+    } else {
+      val now = device()
+      t.correct(now.screenOn, now.locked)?.let { out += it }
     }
     return settle(out, wallMs)
   }

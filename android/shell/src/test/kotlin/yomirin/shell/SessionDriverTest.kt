@@ -1,5 +1,9 @@
 package yomirin.shell
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -195,6 +199,130 @@ class SessionDriverTest {
     driver.chose(kindle, "こころ")
     front("test.kindle", from = OTHER)
     assertEquals("こころ", prompts.last()!!.title)
+  }
+
+  private suspend fun fails(body: suspend () -> Unit) = assertTrue("失敗していない", runCatching { body() }.exceptionOrNull() is CoreHost.JsError)
+
+  @Test fun `離脱の書き込みが1回失敗しても、次の周で渡し直す`() = rig {
+    ready()
+    driver.read()
+    breakWrites("events")
+    pass(1_000)
+    fails { front(OTHER, from = "test.kindle") }
+    assertEquals("active", current()!!.getString("state"))
+    mendWrites()
+    pass(1_000)
+    poll()
+    assertEquals("escaped", current()!!.getString("state"))
+    assertEquals(1, current()!!.getInt("escapes"))
+    poll()
+    assertEquals("二重に数えない", 1, current()!!.getInt("escapes"))
+    breakWrites("events")
+    fails { front("test.kindle", from = OTHER) }
+    mendWrites()
+    poll()
+    assertEquals("active", current()!!.getString("state"))
+  }
+
+  @Test fun `始める途中で書き込みに失敗したら、核にセッションを残さず、また始められる`() = rig {
+    ready()
+    val theta = page("get_status").getJSONObject("state").getDouble("theta")
+    var started = 0
+    for (table in listOf("events", "pages")) {
+      breakWrites(table)
+      assertEquals(table, Start.FAILED, driver.read())
+      mendWrites()
+      assertTrue(!driver.measuring && driver.live == null)
+      assertNull(table, current())
+      assertEquals("$table: 始まっていない計測が残った", started, rows("sessions").size)
+      assertEquals(table, Start.STARTED, driver.read())
+      driver.end()
+      assertNull(current())
+      started += 1
+    }
+    assertEquals("始め損ねを失敗に数えない", theta, page("get_status").getJSONObject("state").getDouble("theta"), 0.0)
+  }
+
+  @Test fun `始め損ねの片付けにも失敗し、その間に離れて戻っても、次に始めた計測には混ざらない`() = rig {
+    ready()
+    breakWrites("events")
+    sql.execute("CREATE TRIGGER stuck BEFORE DELETE ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    assertEquals(Start.FAILED, driver.read())
+    assertTrue("核に残っていない(この場合を試せていない)", current() != null)
+    runCatching { front(OTHER, from = "test.kindle") }
+    runCatching { front("test.kindle", from = OTHER) }
+    mendWrites()
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    poll()
+    assertEquals(Start.STARTED, driver.read())
+    assertEquals(0, current()!!.getInt("escapes"))
+    ticks(1)
+    driver.end()
+    assertEquals(listOf(20_000), rows("sessions").map { it.getInt("read_ms") })
+  }
+
+  @Test fun `終えるときに書けなければ計測中のまま。もう一度終えると、1回だけ記録に残る`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    sql.execute("CREATE TRIGGER stuck BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    fails { driver.end() }
+    assertTrue(driver.measuring)
+    assertEquals(Start.BUSY, driver.read())
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    front(OTHER, from = "test.kindle")
+    driver.end()
+    assertNull(current())
+    val s = rows("sessions").single()
+    assertEquals(20_000, s.getInt("read_ms"))
+    assertEquals(1, s.getInt("escapes"))
+  }
+
+  @Test fun `終えるときの最後の書き込みだけ失敗しても、また始められる`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    sql.execute("CREATE TRIGGER stuck BEFORE DELETE ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    fails { driver.end() }
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    assertEquals("終了中のまま残る場合を試せていない", "ended", current()!!.getString("state"))
+    assertTrue(!driver.measuring)
+    assertEquals(Start.STARTED, driver.read())
+    driver.end()
+    assertNull(current())
+    assertEquals(listOf(0, 20_000), rows("sessions").map { it.getInt("read_ms") }.sorted())
+  }
+
+  @Test fun `出来事は書けて状態だけ書けなければ、行は増えるが、離脱の回数は1のまま`() = rig {
+    ready()
+    driver.read()
+    sql.execute("CREATE TRIGGER stuck BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    fails { front(OTHER, from = "test.kindle") }
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    poll()
+    driver.end()
+    assertEquals(1, rows("sessions").single().getInt("escapes"))
+    assertEquals(2, rows("events").count { it.getString("type") == "tab_escape" })
+  }
+
+  @Test fun `「はい」と「読む」が重なっても、始まるのは1つだけ`() = rig {
+    ready()
+    val key = prompts.last()!!.key
+    val got = coroutineScope { listOf(async { driver.answeredYes(key) }, async { driver.read() }, async { driver.read() }).awaitAll() }
+    assertEquals(listOf(Start.STARTED, Start.BUSY, Start.BUSY), got)
+    assertEquals(1, rows("events").count { it.getString("type") == "session_start" })
+    driver.end()
+    assertEquals(1, rows("sessions").size)
+  }
+
+  @Test fun `触れたかを見られなければ、始めない`() = rig {
+    ready()
+    seesTouch = false
+    assertEquals(Start.NO_TOUCH, driver.read())
+    assertEquals(Start.NO_TOUCH, driver.answeredYes(prompts.first { it != null }!!.key))
+    assertNull(current())
+    seesTouch = true
+    assertEquals(Start.STARTED, driver.read())
   }
 
   @Test fun `許可が切れたら数えるのをやめ、離脱にはしない。戻れば続き`() = rig {

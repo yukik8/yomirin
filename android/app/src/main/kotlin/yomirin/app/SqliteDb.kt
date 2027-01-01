@@ -9,12 +9,17 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteProgram
 import java.io.Closeable
 import java.io.File
+import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
 import yomirin.shell.Sql
 import yomirin.shell.SqlValue
 
-class SqliteDb(file: File?) : Sql, Closeable {
+/**
+ * [onBroken] は、記録のファイルが壊れていると分かったときに呼ぶ。Android の既定の処理は、壊れたファイルを黙って消して空から作り直す。
+ * 本人の記録を消さないように、ここでは何もせず、開けない・読めないというエラーのままにする。
+ */
+class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closeable {
   private val db: SQLiteDatabase = if (file == null) {
     SQLiteDatabase.createInMemory(SQLiteDatabase.OpenParams.Builder().build())
   } else {
@@ -22,7 +27,7 @@ class SqliteDb(file: File?) : Sql, Closeable {
     // 書き込みの途中で落ちても壊れないように WAL
     SQLiteDatabase.openDatabase(
       file,
-      SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY).setJournalMode("WAL").build(),
+      SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY).setJournalMode("WAL").setErrorHandler { onBroken() }.build(),
     )
   }
 
@@ -69,4 +74,16 @@ class SqliteDb(file: File?) : Sql, Closeable {
   }
 
   override fun close() = db.close()
+
+  companion object {
+    /** 壊れた記録を別の名前に変えて残す(消さない)。変えた後の名前を返す。書き込みの控え(-wal)も、いっしょに開けるように揃える。 */
+    fun setAside(file: File, stamp: String): File {
+      val to = File(file.parentFile, "${file.nameWithoutExtension}-broken-$stamp.${file.extension}")
+      for (suffix in listOf("-wal", "-shm", "")) {
+        val from = File(file.path + suffix)
+        if (from.exists()) Files.move(from.toPath(), File(to.path + suffix).toPath()) // 同じ名前があれば失敗する(上書きしない)
+      }
+      return to
+    }
+  }
 }

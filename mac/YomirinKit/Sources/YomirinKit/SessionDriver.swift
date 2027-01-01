@@ -41,11 +41,20 @@ public final class SessionDriver {
   private let core: Core
   private let liveFront: @MainActor () -> FrontState
   private let now: @MainActor () -> Date
+  /// 決まった間隔で繰り返す。返したものを呼ぶとやめる(テストでは作りものに替える)
+  public typealias Every = @MainActor (_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> () -> Void
+  private let every: Every
+  /// 鼓動の間隔(秒。核の SESSION.dwellTickMs)。時計は計測ごとに、始めたときから数える
+  public var tickInterval: TimeInterval?
+  private var stopTicking: (() -> Void)?
 
   public private(set) var front: FrontState = .none
   public private(set) var measuring = false
   private(set) var live: Live?
   private var told = Told.here
+  /// 書き込みの失敗などで、核に伝わっていない計測中の窓の知らせ(古い順)。見回りのたびに伝え直す
+  private var untold: [(number: Int, fn: String, args: [Any])] = []
+  private var reports = 0
   private var starting = false
   /// 前の窓が替わるたびに増やす(待っている間に替わった結果を捨てる)
   private var frontNumber = 0
@@ -69,13 +78,18 @@ public final class SessionDriver {
   public init(
     gate: CaptureGate, reader: BookBands.Reader? = nil, core: @escaping Core,
     liveFront: @escaping @MainActor () -> FrontState = { FrontWindowWatcher.liveFront() },
-    now: @escaping @MainActor () -> Date = { Date() }
+    now: @escaping @MainActor () -> Date = { Date() },
+    every: @escaping Every = { interval, fire in
+      let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated { fire() } }
+      return { t.invalidate() }
+    }
   ) {
     self.gate = gate
     self.reader = reader ?? BookBands.Reader(gate: gate)
     self.core = core
     self.liveFront = liveFront
     self.now = now
+    self.every = every
   }
 
   public var sessionID: String? { live?.sessionID }
@@ -153,6 +167,9 @@ public final class SessionDriver {
   public func attach(windowID: Int, sessionID: String) throws {
     guard let l = live, l.book.windowID == windowID, gate.isOpen(l.pass) else { throw CaptureGate.Refused.closed }
     live?.sessionID = sessionID
+    // 鼓動は1回で 20 秒ぶん。アプリを開いたときからの時計だと、始めて数秒で1回入る
+    stopTicking?()
+    stopTicking = tickInterval.map { every($0) { [weak self] in Task { await self?.tick() } } }
   }
 
   // MARK: 終わる
@@ -173,8 +190,11 @@ public final class SessionDriver {
   /// 撮るのをやめ、撮ったもの・読んだものを捨てる。待っているものは、印が閉じるので届かない。
   func stop() {
     gate.close()
+    stopTicking?()
+    stopTicking = nil
     reader.forget()
     live = nil
+    untold = []
     checking = nil
     onStop?()
   }
@@ -208,13 +228,37 @@ public final class SessionDriver {
     let n = frontNumber
     var arg: Any = NSNull()
     if case .book(let b) = state { arg = Self.dict(b) }
+    if live != nil { return await report("onFront", [arg]) } // 計測中はたずねない
     let r = try? await core("onFront", [arg]) as? [String: Any]
     guard r?["prompt"] is [String: Any], n == frontNumber, live == nil, !starting, case .book(let b) = state else { return }
     onPrompt?(b)
   }
 
+  /// 計測中の窓の知らせを核へ。失敗したら取っておく(消えると、離脱が記録から抜けたり、戻ったのに離れたままになって鼓動が入らなくなる)。
+  private func report(_ fn: String, _ args: [Any]) async {
+    guard let pass = live?.pass else { return }
+    reports += 1
+    let n = reports
+    guard untold.isEmpty else {
+      untold.append((n, fn, args))
+      return await retell()
+    }
+    do { _ = try await core(fn, args) } catch {
+      // 待っている間に次の知らせが出ていたら、古いほうは伝え直さない(順が逆になる)
+      if live?.pass == pass, n == reports { untold.append((n, fn, args)) }
+    }
+  }
+
+  private func retell() async {
+    while let r = untold.first {
+      do { _ = try await core(r.fn, r.args) } catch { return }
+      if untold.first?.number == r.number { untold.removeFirst() }
+    }
+  }
+
   /// 1 秒ごとの見回り。帯で確かめる本は 2 秒ごと(確かめられない間は毎回)に読み直す。
   public func poll() async {
+    await retell()
     guard let l = live, l.sessionID != nil, front.windowID == l.book.windowID else { return }
     // 窓の題で分かる本は、題が替われば前の窓の知らせで来る。離れたと伝えたあと、知らせの前に戻っていたときだけ見直す
     guard l.byBands || told != .here else { return }
@@ -309,19 +353,19 @@ public final class SessionDriver {
       guard told != .here else { return }
       AppModel.debug("本: 確かめられた(続きから)")
       told = .here
-      _ = try? await core("onFront", [Self.dict(l.book)])
+      await report("onFront", [Self.dict(l.book)])
     case .unsure:
       guard told == .here else { return } // 離れている間は、離れたまま
       AppModel.debug("本: 確かめられない(数えずに待つ)")
       told = .unsure
       onLost?()
-      _ = try? await core("onUnsure", [l.book.windowID])
+      await report("onUnsure", [l.book.windowID])
     case .away:
       guard told != .away else { return }
       AppModel.debug("本: 離れた")
       told = .away
       onLost?()
-      _ = try? await core("onFront", [NSNull()])
+      await report("onFront", [NSNull()])
     case .different:
       // 前の本の計測を終える。新しい本は、本人がもう一度始めるまで測らない
       stop()
