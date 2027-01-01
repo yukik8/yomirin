@@ -113,12 +113,16 @@ class FlowTest {
 
     // 触れたことが分かれば、読んだ時間に入る
     SystemClock.sleep(1_500)
+    val from = SystemClock.elapsedRealtime()
     val asked = runBlocking { app.shell.secondsSinceTouch() }!!
     ui.click(ui.displayWidth / 2, ui.displayHeight / 6)
     SystemClock.sleep(300)
     val touched = runBlocking { app.shell.secondsSinceTouch() }!!
-    Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒")
-    assertTrue("触れたことが分からない($asked → $touched)", touched < 1.0 && asked > 1.0)
+    val waited = (SystemClock.elapsedRealtime() - from) / 1000.0
+    Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒(待った $waited 秒)")
+    // 触れたことが分からなければ asked + (待った時間) になる。分かれば、たずね始めてからの時間より短い
+    assertTrue("触れる前が短すぎて見分けられない($asked)", asked > 1.0)
+    assertTrue("触れたことが分からない($asked → $touched・待った $waited)", touched < waited)
     waitFor("読んだ時間が入る", 25_000) { current()!!.getInt("read_ms") == 20_000 }
     val since = System.currentTimeMillis() - current()!!.getLong("started_at")
     assertTrue("始めて $since ms で 20 秒が付いた", since >= 19_500)
