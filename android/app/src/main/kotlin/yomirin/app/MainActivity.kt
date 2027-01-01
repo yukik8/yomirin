@@ -4,6 +4,7 @@ package yomirin.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -11,6 +12,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -24,6 +26,8 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +37,7 @@ import kotlinx.coroutines.launch
 import yomirin.shell.ReadingApp
 
 class MainActivity : Activity() {
-  private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, e -> Log.e("yomirin", "画面の頼みを果たせない: ${e.javaClass.simpleName}") })
   private lateinit var column: LinearLayout
   private var watching: Job? = null
 
@@ -77,12 +81,13 @@ class MainActivity : Activity() {
   }
 
   private suspend fun build() {
-    val onboarded = runCatching { shell.run { it.onboarded() } }.getOrElse {
-      column.removeAllViews()
-      column.addView(text("起動できませんでした", 16f))
-      return
+    val (onboarded, books) = try {
+      shell.run { it.onboarded() } to shell.apps.all.map { Triple(it, shell.chosen(it), shell.known(it)) }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      return failed()
     }
-    val books = shell.apps.all.map { Triple(it, shell.chosen(it), shell.known(it)) }
     val d = shell.device
     column.removeAllViews()
     column.addView(text("よみりん", 24f, bold = true))
@@ -129,7 +134,7 @@ class MainActivity : Activity() {
       )
     }
 
-    val end = button("終える") { ui.launch { shell.run { it.end() } } }
+    val end = button("終える") { ui.launch { shell.end()?.let(::say) } }
     column.addView(end, below(16))
     column.addView(button("ダッシュボード") { startActivity(PageActivity.intent(this, PageActivity.DASHBOARD)) }, below(10))
 
@@ -142,6 +147,41 @@ class MainActivity : Activity() {
       }
     }
   }
+
+  /** 起動できなかった・記録を読めなかった。やり直しの口だけを出す。 */
+  private fun failed() {
+    val broken = shell.state.value.failed == Shell.Failure.BROKEN
+    column.removeAllViews()
+    column.addView(text("よみりん", 24f, bold = true))
+    card(if (shell.state.value.failed != null) "起動できませんでした" else "記録を読めませんでした") {
+      if (broken) addView(text("記録のファイルが壊れていて、開けません。ファイルは消さずに、そのまま残してあります。", 14f), below(4))
+      addView(button("もう一度", main = true) { again { shell.retry() } }, below(12))
+      if (broken) addView(
+        button("空の記録で始める") {
+          AlertDialog.Builder(this@MainActivity).setTitle("空の記録で始めますか?")
+            .setMessage("壊れたファイルは、別の名前でこの端末に残します。これまでの記録は、画面に出なくなります。")
+            .setPositiveButton("始める") { _, _ -> again { shell.startOver() } }.setNegativeButton("やめる", null).show()
+        },
+        below(8),
+      )
+    }
+  }
+
+  private fun again(body: suspend () -> Unit) {
+    watching?.cancel()
+    watching = ui.launch {
+      try {
+        body()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        say("できませんでした。もう一度押してください")
+      }
+      build()
+    }
+  }
+
+  private fun say(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
   private fun LinearLayout.chooser(app: ReadingApp, title: String?, known: List<String>) {
     addView(text(app.name, 13f, color = R.color.caramel_deep, bold = true), below(14))
@@ -159,10 +199,16 @@ class MainActivity : Activity() {
       button("この本にする") {
         val name = field.text.toString().trim()
         ui.launch {
-          shell.choose(app, name)
+          try {
+            shell.choose(app, name)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            return@launch say("選べませんでした。もう一度押してください")
+          }
           getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
           field.clearFocus()
-          Toast.makeText(this@MainActivity, if (name.isEmpty()) "選んでいない状態に戻しました" else "「$name」にしました", Toast.LENGTH_SHORT).show()
+          say(if (name.isEmpty()) "選んでいない状態に戻しました" else "「$name」にしました")
         }
       },
       below(4),

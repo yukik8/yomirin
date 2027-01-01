@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,7 @@ class WatchService : Service() {
       YES -> begin { it.answeredYes(key ?: "") }
       READ -> begin { it.read() }
       NO -> ui.launch { shell.run { it.answeredNo() } }
-      END -> ui.launch { shell.run { it.end() } }
+      END -> ui.launch { shell.end()?.let(::say) }
     }
     return START_STICKY
   }
@@ -54,17 +55,27 @@ class WatchService : Service() {
   /** 押したいま、読書アプリが前にあるかを確かめてから始める。 */
   private fun begin(start: suspend (yomirin.shell.SessionDriver) -> Start) {
     ui.launch {
-      val message = when (shell.run { shell.poll(); start(it) }) {
+      val result = try {
+        shell.run { shell.poll(); start(it) }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e("yomirin", "始めるときのエラー: ${e.javaClass.simpleName}")
+        Start.FAILED
+      }
+      val message = when (result) {
         Start.STARTED, Start.BUSY -> return@launch
         Start.NEEDS_ONBOARDING -> "よみりんの「はじめに」を済ませると計測できます"
         Start.NO_BOOK -> "よみりんで、いま読む本を選ぶと計測できます"
         Start.NOT_IN_FRONT -> "読書アプリを前に出してから押してください"
         Start.NO_TOUCH -> "「他のアプリの上に重ねて表示」を許可すると計測できます"
-        Start.FAILED -> "始められませんでした"
+        Start.FAILED -> "始められませんでした。もう一度押してください"
       }
-      Toast.makeText(this@WatchService, message, Toast.LENGTH_LONG).show()
+      say(message)
     }
   }
+
+  private fun say(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
   override fun onDestroy() {
     ui.cancel()
