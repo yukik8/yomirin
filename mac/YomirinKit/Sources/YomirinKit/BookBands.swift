@@ -6,6 +6,10 @@
 // 本の窓の形(2026-12-20 に Kindle for Mac で見たもの。1111×875pt の窓):
 //   - 上: 窓の題「Kindle」(上から 9pt)。その下の真ん中に柱の書名(上から 61pt・字の高さ 11.5pt)。本文は 103pt から
 //   - 下: 左に「23ページ中の3ページ目」、右に「7%」(下から 35pt・字の高さ 11.5pt。柱と同じ小さい字)
+//   - 横に注釈の欄を開いたとき: 本文は残りの幅に組み直され、柱・ページ・% もその幅の中で同じ並びになる(欄は 270pt ほど)
+//   - 本の中のページの一覧(本文の真ん中を押すと出る): 下の帯には何も無く、その上(下から 95pt ほど)の真ん中に
+//     「23ページ中の14ページ目 · 章を読み終えるまで…」。上の真ん中に同じ書名。注釈の欄も開いていれば、どちらも本文側の真ん中へ寄る
+//   - 本の中の検索: 窓いっぱいが暗い地に替わり、上の左端に検索の欄、右端に「Cancel」。書名もページも出ない
 // 見分け方: 下の帯にページか位置か % があれば本の窓。書名は、上の帯で窓の真ん中にあり、下の帯と同じ小さい字の行のうち、
 // いちばん上のもの(本文の字は大きく、窓の題は「Kindle」なので外れる)。
 
@@ -28,9 +32,17 @@ public enum BookBands {
     /// 下の帯にページ・位置・% があった(本を開いている)
     public var isBook = false
     public var title: String?
+    /// 本の中のページの一覧(isBook は false のまま。書名が始めた本と同じかは、呼ぶ側が確かめる)
+    public var isOverview = false
+    /// 本の中の検索らしい画面(書名は出ないので、どの本かはこれだけでは分からない)
+    public var isSearch = false
     public var page: Int?
     public var total: Int?
     public var percent: Int?
+    /// 始めた本でも本棚でもなく、字のほとんど無い画面(検索などが開く途中)
+    public var isBlank = false
+    /// 横に開いた欄(注釈)の幅(pt。無ければ 0)。書名の位置か、ページの行と % の並びから分かる。どちらも読めなければ nil
+    public var pane: CGFloat?
     /// ページや % の字の高さ(pt)。柱の書名も同じ小さい字
     public var chromeHeight: CGFloat?
   }
@@ -40,6 +52,11 @@ public enum BookBands {
   /// 柱(書名)が出る帯の下の端(pt)。ここより下は本文(ReadingApps の本文の上の余白と同じ)
   static let headerBottom: CGFloat = 90
   static let bottomHeight: CGFloat = 50
+  /// 横の欄とみなす幅の下限(pt。本物の注釈の欄は 270 ほど)と、窓の幅に対する上限
+  static let paneMin: CGFloat = 200
+  static let paneMax: CGFloat = 0.55
+  /// 計測中に下の帯が本の形でなかったときだけ、ページの一覧かを見るために撮る帯の高さ
+  static let overviewHeight: CGFloat = 130
 
   /// 絵の中の文字を読む(テストでは作りものに替える)。
   public typealias Recognize = @MainActor (_ image: CGImage, _ rect: CGRect) async throws -> [Line]
@@ -54,26 +71,28 @@ public enum BookBands {
     /// 帯1本の文字認識を待つ長さ(ふつうは 0.2 秒ほど。初めの1回は読み込みで遅い)
     var limit: Duration = .seconds(10)
     private var known: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
+    /// 始めた本の一覧・検索だと読めた画面。同じ絵の間は読み直さない
+    private var aside: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
 
     public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.lines(in: $0, rect: $1) }) {
       self.gate = gate
       self.recognize = recognize
     }
 
-    public func forget() { known = nil }
+    public func forget() { (known, aside) = (nil, nil) }
 
     /// 下の帯で本の窓かを、上の帯で書名を読む。書名は毎回確かめる(同じ窓で本が替わったのを見落とさない)。
     /// book は始めた本の書名。nil なら、ここで読めた書名が始めた本になる(「読む」を押したとき)。
     public func read(_ pass: CaptureGate.Pass, book: String? = nil) async throws -> Info {
       let bottom = try await gate.shoot(pass, .bottom(bottomHeight))
       let top = try await gate.shoot(pass, .top(topHeight))
-      return try await read(pass, top: top, bottom: bottom, book: book)
+      return try await read(pass, top: top, bottom: bottom, book: book) { [gate] in try await gate.shoot(pass, .bottom(overviewHeight)) }
     }
 
     /// 窓全体を撮った1枚から読む。本文と書名が同じ瞬間の絵なので、「この本文はこの本のもの」と言える。
     func read(_ pass: CaptureGate.Pass, whole: Shot, book: String?) async throws -> Info {
       guard let top = whole.crop(.top(topHeight)), let bottom = whole.crop(.bottom(bottomHeight)) else { return Info() }
-      return try await read(pass, top: top, bottom: bottom, book: book)
+      return try await read(pass, top: top, bottom: bottom, book: book) { whole.crop(.bottom(overviewHeight)) }
     }
 
     private func seen(_ band: Shot) async throws -> [Line] {
@@ -81,23 +100,40 @@ public enum BookBands {
       return try await within(limit) { try await recognize(image, band.rect) }
     }
 
-    func read(_ pass: CaptureGate.Pass, top: Shot, bottom: Shot, book: String?) async throws -> Info {
+    /// lower は、下の帯が本の形でなかったときに、一覧かを見る高い帯を撮る(計測中だけ。一覧や検索の画面からは始めない)。
+    func read(
+      _ pass: CaptureGate.Pass, top: Shot, bottom: Shot, book: String?, lower: @MainActor () async throws -> Shot? = { nil }
+    ) async throws -> Info {
       let size = bottom.window
       let tp = BookBands.pixels(top.image, rows: Int(headerBottom * top.scale)), bp = BookBands.pixels(bottom.image)
       let same = known.flatMap { $0.pass == pass && $0.size == size && $0.top == tp ? $0 : nil }
       if let same, same.bottom == bp { return same.info }
-      var info = parse(top: [], bottom: try await seen(bottom), width: size.width)
+      if let a = aside, book != nil, a.pass == pass, a.size == size, a.top == tp, a.bottom == bp { return a.info }
+      let foot = try await seen(bottom)
+      var info = parse(top: [], bottom: foot, width: size.width)
       if info.isBook {
         if let same {
           info.title = same.info.title
+          info.pane = same.info.pane ?? info.pane // 柱の絵が同じなら、欄の幅も同じ
         } else {
           let lines = try await seen(top)
-          info.title = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
+          let head = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight, pane: info.pane)
+          (info.title, info.pane) = (head.title, head.pane ?? info.pane)
         }
+      }
+      if !info.isBook, book != nil {
+        let head = try await seen(top)
+        info.isSearch = BookBands.hasCancel(head, width: size.width)
+        if !info.isSearch, let band = try await lower(), let line = BookBands.overviewLine(try await seen(band), width: size.width) {
+          info.isOverview = true
+          info.title = parse(top: head, bottom: [], width: size.width, chromeHeight: line).title
+        }
+        info.isBlank = !info.isSearch && !info.isOverview && BookBands.isBlank(top: head, bottom: foot)
       }
       // 読んでいる間に終わっていたら、何も残さず、結果も渡さない
       guard gate.isOpen(pass) else { throw CaptureGate.Refused.closed }
       if info.isBook, let t = info.title, book.map({ BookIdentity.sameBook($0, t) }) ?? true { known = (pass, size, tp, bp, info) }
+      if let book, info.isSearch || BookIdentity.isOverview(of: book, info) { aside = (pass, size, tp, bp, info) }
       return info
     }
   }
@@ -117,8 +153,9 @@ public enum BookBands {
   }
 
   /// 帯の行から、本の窓か・書名・ページを取り出す。
-  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil) -> Info {
+  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil, pane: CGFloat? = nil) -> Info {
     var info = Info()
+    var left: CGFloat?, right: CGFloat?
     var chrome: [CGFloat] = [] // ページや % の行の字の高さ(柱も同じ小さい字)
     for line in bottom {
       var hit = false
@@ -133,28 +170,65 @@ public enum BookBands {
       } else if line.text.contains(/位置\s*No|(?i)\blocation\s*\d|(?i)\bloc\s*\d|残り|(?i)\bleft in\b/) {
         hit = true
       }
-      if let m = line.text.firstMatch(of: /^\s*(\d{1,3})\s*%\s*$/), let p = Int(m.1), p <= 100 {
+      if let m = line.text.firstMatch(of: /^\s*(\d{1,3})\s*[%％⅜]\s*$/), let p = Int(m.1), p <= 100 {
         info.percent = p
         hit = true
       }
-      if hit { chrome.append(line.box.height) }
+      if hit {
+        chrome.append(line.box.height)
+        if info.percent != nil, right == nil { right = line.box.maxX } else if left == nil { left = line.box.minX }
+      }
     }
     info.isBook = !chrome.isEmpty
     if info.isBook { info.chromeHeight = chrome.reduce(0, +) / CGFloat(chrome.count) }
+    // ページの行は左、% は右に、同じ余白で並ぶ。両端の和が本文側の幅
+    if let l = left, let r = right {
+      let rest = width - l - r
+      info.pane = rest >= paneMin ? rest : 0
+    }
     guard let h = info.chromeHeight ?? chromeHeight else { return info }
     // 書名(柱)は、本文より上の帯(headerBottom まで)の真ん中の行。字はページの行より少し大きいことがある
     // (字の大きさの設定で 1.2〜1.5 倍)。大きすぎる行(章の見出し)と小さすぎる行(ふりがな)は外す
-    info.title = top
-      .filter { line in
-        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && t.lowercased() != "kindle"
-          && abs(line.box.midX - width / 2) <= width * 0.06
-          && line.box.maxY <= headerBottom
-          && line.box.height >= h * 0.7 && line.box.height <= h * 2
-      }
-      .min { $0.box.minY < $1.box.minY }
-      .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let small = top.filter { line in
+      let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      return !t.isEmpty && t.lowercased() != "kindle" && line.box.maxY <= headerBottom && line.box.height >= h * 0.7 && line.box.height <= h * 2
+    }
+    // 書名は本文側の真ん中にある。% は読み損ねやすい(1倍の画面で「72⅜」など)ので、欄の幅は書名の位置で決める:
+    // ページの行と % から出た幅の真ん中 → 窓の真ん中(欄は無い)→ 左へ寄った行(右に欄がある)の順に探す
+    let centered = { (p: CGFloat) in
+      small.filter { abs($0.box.midX - (width - p) / 2) <= width * 0.06 }.min { $0.box.minY < $1.box.minY }.map { ($0, p) }
+    }
+    let shifted = {
+      small.map { ($0, width - 2 * $0.box.midX) }.filter { $0.1 >= paneMin && $0.1 <= width * paneMax }.min { $0.0.box.minY < $1.0.box.minY }
+    }
+    if let (line, p) = (pane ?? info.pane).flatMap(centered) ?? centered(0) ?? shifted() {
+      info.title = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      info.pane = p
+    }
     return info
+  }
+
+  /// 上の帯の右端に、検索をやめるボタンがあるか(語を入れると欄の案内の字は消えるので、ボタンで見分ける)。
+  /// 開く途中は、帯の下のほうから上がってくる。
+  static func hasCancel(_ lines: [Line], width: CGFloat) -> Bool {
+    lines.contains { $0.box.minX > width * 0.85 && $0.text.contains(/^\s*(?i)(cancel|キャンセル)\s*$/) }
+  }
+
+  /// 字のほとんど無い画面か(画面が替わる途中)。本棚なら、上に見出しと検索の欄、下に本の名が並ぶ。
+  static func isBlank(top: [Line], bottom: [Line]) -> Bool {
+    let words = { (lines: [Line]) in
+      lines.count { let t = $0.text.trimmingCharacters(in: .whitespacesAndNewlines); return t.count > 2 && t.lowercased() != "kindle" }
+    }
+    return words(bottom) == 0 && words(top) <= 1
+  }
+
+  /// ページの一覧の、ページ(位置)の表示の行の字の高さ。無ければ nil。行は本文側の真ん中にあり、右に注釈の欄があれば左へ寄り、
+  /// 左から目次がかぶさると頭が隠れる。本棚の「続きを読む」(書名・60%まで読んでいます)は、ページの表示が無いので当たらない。
+  static func overviewLine(_ lines: [Line], width: CGFloat) -> CGFloat? {
+    lines.first {
+      $0.box.minX < width / 2 && $0.box.maxX > width * 0.42
+        && $0.text.contains(/中の\s*\d+\s*ページ目|(?i)page\s*\d+\s*of\s*\d+|位置\s*No|(?i)\blocation\s*\d|(?i)\bloc\s*\d/)
+    }?.box.height
   }
 
   /// 2つの書名が読み違いの範囲か(正規化して、編集距離が長いほうの 1/4 以下)。

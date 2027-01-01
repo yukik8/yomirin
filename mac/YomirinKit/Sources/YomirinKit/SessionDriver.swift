@@ -325,6 +325,9 @@ public final class SessionDriver {
   /// 同じ窓が前にあるまま、本を離れたか(Kindle の本の一覧に戻った)。
   var hasLeft: Bool { live != nil && told == .away }
 
+  /// 始めた本の中で、ページの一覧・目次・検索を開いているか(離れてはいないが、本文は見えていない)。
+  var isAside: Bool { live?.identity.aside ?? false }
+
   private func verdict(_ l: Live, _ n: Int, shot: Shot? = nil) async -> BookVerdict? {
     let state = liveFront()
     var v: BookVerdict

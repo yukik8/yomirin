@@ -16,6 +16,7 @@ final class FlowRig {
   var clock = Date(timeIntervalSince1970: 5_000)
   /// あと何回、読み取りを失敗させるか
   var failReads = 0
+  var onRead: ((TextRect) -> Void)?
   private var names: [Int: String] = [:]
   private var seed = 0
 
@@ -30,6 +31,7 @@ final class FlowRig {
       read: { [weak self] shot, rect in
         guard let self else { throw CancellationError() }
         self.reads += 1
+        self.onRead?(rect)
         let name = self.names[Int(BookBands.pixels(shot.image, rows: 1)[0])] ?? "?"
         if let f = self.duringRead { await f() }
         if self.failReads > 0 { self.failReads -= 1; throw CancellationError() }
@@ -46,9 +48,9 @@ final class FlowRig {
   }
 
   /// 本のページを見せる(title が nil なら柱の無いページ)
-  func show(_ title: String?, page: Int, columns: Int = 8, across: Bool = false) {
+  func show(_ title: String?, page: Int, columns: Int = 8, across: Bool = false, pane: CGFloat = 0, percent: String = "%") {
     seed += 1
-    r.screen.show(title, page: page)
+    r.screen.show(title, page: page, pane: pane, percent: percent)
     let w = 200, h = 150
     var px = [UInt8](repeating: 250, count: w * h)
     if across { // 横書きの行
@@ -56,8 +58,10 @@ final class FlowRig {
         for y in (52 + l * 12)..<(59 + l * 12) { for x in 30..<170 where ink(x, y) { px[y * w + x] = 30 } }
       }
     }
+    let side = Int(pane / 2) // 欄は暗い地に白い横書きの字。本文は左へ寄り、組み直される
+    for y in 0..<(side > 0 ? h : 0) { for x in (w - side)..<w { px[y * w + x] = (60..<100).contains(y) && x % 3 == 0 && y % 10 < 6 ? 250 : 25 } }
     for c in 0..<(across ? 0 : columns) {
-      for y in 52..<115 { for x in (170 - c * 14)..<(178 - c * 14) where ink(x, y) { px[y * w + x] = 30 } }
+      for y in 52..<115 { for x in (170 - side - c * 14)..<(178 - side - c * 14) where ink(x, y) { px[y * w + x] = 30 } }
     }
     r.screen.scenes[r.screen.scenes.count - 1].frame = GrayFrame(width: w, height: h, pixels: px, scale: 0.5)
     names[r.screen.scenes.count - 1] = "\(title ?? "なし")・\(page)"
@@ -186,6 +190,37 @@ struct PageFlowTests {
     // 番号が2回進んだ画面(2 × screens 枚目)で決め直し、そこから数える
     #expect(f.turns == 12 - (2 * screens - 1))
     #expect(f.texts.count == 1 + f.turns)
+  }
+
+  @Test("横に注釈の欄を開いても、本を確かめられ、開け閉めの組み直しはめくりに数えず、欄の字は本文に入れない。欄を開いたままのめくりは数える。% を読み損ねても同じ", arguments: [false, true], ["%", "?"])
+  func sidePane(_ openFirst: Bool, _ percent: String) async throws {
+    let f = try await FlowRig()
+    var rects: [TextRect] = []
+    f.onRead = { rects.append($0) }
+    let go = { (page: Int, pane: CGFloat) in
+      f.show("作りものの本A", page: page, columns: pane > 0 ? 4 : 8, pane: pane, percent: percent)
+      f.clock += 5
+      await f.steps(6)
+      await f.r.poll()
+      await f.steps(3)
+      #expect(f.r.driver.live != nil && f.r.driver.isHere(f.r.driver.live!.pass), "\(page)・欄 \(pane)")
+    }
+    f.show("作りものの本A", page: 3, columns: openFirst ? 4 : 8, pane: openFirst ? 204 : 0, percent: percent)
+    await f.r.go(Rig.kindle())
+    try #require(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(6)
+    await go(3, openFirst ? 0 : 204) // 開ける(閉じる)
+    #expect(f.turns == 0)
+    await go(4, openFirst ? 0 : 204)
+    #expect(f.turns == 1)
+    await go(4, openFirst ? 204 : 0)
+    #expect(f.turns == 1)
+    await go(5, openFirst ? 204 : 0)
+    #expect(f.turns == 2)
+    #expect(f.texts == [3, 3, 4, 4, 5].map { "作りものの本A・\($0)" })
+    #expect(rects.allSatisfy { $0.right <= 400 && $0.vertical })
+    #expect(rects.enumerated().allSatisfy { i, r in ((i == 1 || i == 2) != openFirst) ? r.right <= 196 : true })
   }
 
   @Test("縦書きの扉から始まる横書きの本で、同じページ番号の画面が2〜3枚ずつ続いても、番号が4回進めば書き方を決め直す", arguments: [2, 3])
@@ -626,6 +661,37 @@ struct PageFlowTests {
     await f.steps(2)
     #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
     #expect(!f.texts.contains("?"))
+  }
+
+  @Test("最後のページで一覧を開いても、読み終えたと伝えない。閉じて読み終えた画面に替わったら伝える。開いている間は字を読み直さない")
+  func overviewAtEnd() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    let page = f.r.screen.scenes.last!.frame!
+    let dark = GrayFrame(width: page.width, height: page.height, pixels: page.pixels.map { $0 == 250 ? 110 : 20 }, scale: 0.5)
+    f.r.screen.showOverview("作りものの本A", page: 23)
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = dark
+    f.clock += 5
+    await f.steps(4)
+    #expect(!f.sent.contains { $0.type == "rs_book_end_screen" })
+    await f.r.poll()
+    var reads = 0
+    f.r.screen.duringRead = { reads += 1 }
+    for _ in 0..<5 { await f.r.poll() }
+    #expect(reads == 0)
+    f.r.screen.duringRead = nil
+    f.show("作りものの本A", page: 23)
+    await f.r.poll()
+    f.clock += 5
+    await f.steps(3)
+    f.r.screen.showLibrary()
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = dark
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
   }
 
   @Test("似た書名の別の本に替えたら: めくりも字も使わず待つ。元の本に戻れば続き", arguments: [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two")])

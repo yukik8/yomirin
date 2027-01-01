@@ -281,9 +281,9 @@ public final class AppModel {
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        // 同じ窓のまま本の一覧に戻ったら隠す。読み終えた画面も「本を離れた」になりうるので、フィナーレの間(4 秒)は残す
+        // 本の中のページの一覧・目次・検索を開いている間は隠す。同じ窓のまま本の一覧に戻ったときも隠す。読み終えた画面も「本を離れた」になりうるので、フィナーレの間(4 秒)は残す
         left = self.driver.hasLeft ? left + 1 : 0
-        let front = self.front.windowID == id && left < 8
+        let front = self.front.windowID == id && left < 8 && !self.driver.isAside
         overlay.follow(front ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
         if front != shown {
           shown = front
