@@ -15,6 +15,7 @@ Google Play ブックス専用の読書拡張(Chrome MV3・ビルド工程なし
 - **版とリリース:** `extension/` を変えたら manifest の version を上げ、docs/design.md の版の表に行を足す(CI の `version` が見る)。出すときは版のタグ(`v0.26.1` など)を push すると、zip が GitHub Release の下書きに付く(docs/release.md §2)
 - **テスト:** 拡張は `node --test "tests/extension/*.test.mjs"`(依存なし)、サーバは `cd server && ./.venv/bin/python -m pytest`。PR ごとに GitHub Actions(`.github/workflows/ci.yml`)で回る。制御の式や config の値を変えると replay のスナップショットが落ちる。わざとなら `--test-update-snapshots` を付けて書き直し、PR に理由と表の差分を書く
 - ラベルは英語、題と本文は日本語
+- **OCR の道具(`tools/ocr-bench/`)のテスト:** `python3 tools/ocr-bench/test_columns.py`(Pillow・numpy が要る)。CI の `ocr-columns` でも回す(OCR の精度は見ない)。上の merge の条件の3つには入っていない。赤のとき merge が止まるかは GitHub の設定しだいで、足した時点では未確認なので、merge の前に結果を目で見る
 
 ## プロジェクトボードを動かす
 

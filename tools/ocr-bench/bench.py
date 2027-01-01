@@ -33,6 +33,7 @@ MIN_PIXELS = 3  # 縦の筋に字の画素がこれより多ければ、字の�
 SURE_MIN = 0.7  # 列の幅の中央値に対して、これより太い山は列
 COL_MAX = 1.8  # これ以上の幅の山は挿絵など(列にしない)
 SHORT_MIN = 0.4  # 細い山のうち、これ以上の幅で、隣の列から1列分離れているものは短い列(字が少なく山が細る)
+CELL = 0.6  # 升(列の中心から左右)の幅。列の幅の中央値に対して。この中の細い山はその列の字、外のすぐ脇はふりがな
 RUBY_NEAR = 0.75  # 細い山が、いちばん近い列から列の間隔のこれ未満ならふりがな(列のすぐ脇にある)
 
 
@@ -62,10 +63,12 @@ def bands(g):
 def columns(img):
     """本文の列(左右の画素の範囲)・ふりがなの山・列の幅の中央値・列の間隔
 
-    太い山は列。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片。幅だけでは分けられないので位置で分ける:
-    ふりがなは列のすぐ脇(列の間隔の4割ほど)、短い列とその破片は隣の列からちょうど1列分離れている。
-    離れた細い山は、近いものどうしをまとめ(一字の列は字の形のすき間で割れる)、まとめた幅がある程度あれば短い列、
-    それより細ければ捨てる(列にもふりがなにもしない。塗らない)。
+    太い山は列。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片。幅だけでは分けられないので位置で分ける。
+    縦書きの列は同じ間隔で並ぶので、太い列から間隔の整数倍の所に升(CELL)を置く:
+    - 太い列の升の中は、その列の字の一部。何もしない(塗らない)
+    - 隣から先の升の中は、短い列の字か破片。升ごとにまとめ、まとめた幅がある程度あれば短い列、それより細ければ捨てる(塗らない)
+    - 升の外で、太い列か見つけた短い列のすぐ脇(列の間隔の4割ほど)はふりがな
+    - 残りの山(見開きの綴じ目で間隔がずれた・太い列が1本で間隔が分からない、など)は、近いものどうしをまとめ、幅で短い列か捨てるかを決める
     """
     bs = bands(gray(img))
     widths = [b - a for a, b in bs if b - a > 10]
@@ -75,20 +78,50 @@ def columns(img):
     sure = [(a, b) for a, b in bs if med * SURE_MIN < b - a < med * COL_MAX]
     centers = sorted((a + b) / 2 for a, b in sure)
     pitch = float(np.median(np.diff(centers))) if len(centers) > 1 else med
-    cols, ruby, far = list(sure), [], []
+    cols, ruby, cells, rest = list(sure), [], [], []
     for a, b in bs:
         if b - a > med * SURE_MIN:
             continue
-        near = min((abs((a + b) / 2 - c) for c in centers), default=float('inf'))
-        (ruby if near < pitch * RUBY_NEAR else far).append((a, b))
+        c = (a + b) / 2
+        near = min(centers, key=lambda s: abs(c - s), default=float('inf'))
+        k = round((c - near) / pitch) if len(centers) > 1 else 0
+        if abs(c - near - k * pitch) < med * CELL:
+            if k:
+                cells.append((near + k * pitch, a, b))
+        elif abs(c - near) < pitch * RUBY_NEAR:
+            ruby.append((a, b))
+        else:
+            rest.append((a, b))
+
+    def is_short(a, b):
+        return med * SHORT_MIN <= b - a < med * COL_MAX
+
+    groups = []  # 升ごと: (升の中心, 山)
+    for slot, a, b in sorted(cells):
+        if groups and slot - groups[-1][0] < pitch / 2:
+            groups[-1][1].append((a, b))
+        else:
+            groups.append((slot, [(a, b)]))
+    short, loose = [], []  # 見つけた短い列の升の中心 / 升だけでは短い列にならなかった山
+    for slot, parts in groups:
+        a, b = min(p[0] for p in parts), max(p[1] for p in parts)
+        if is_short(a, b):
+            short.append(slot)
+            cols.append((a, b))
+        else:
+            loose += parts
+    for a, b in rest:
+        by_short = any(abs((a + b) / 2 - slot) < pitch * RUBY_NEAR for slot in short)
+        (ruby if by_short else loose).append((a, b))
+
     merged = []
-    for a, b in sorted(far):
+    for a, b in sorted(loose):
         if merged and a - merged[-1][1] < med * 0.3:
             merged[-1] = (merged[-1][0], b)
         else:
             merged.append((a, b))
-    cols += [(a, b) for a, b in merged if med * SHORT_MIN <= b - a < med * COL_MAX]
-    return sorted(cols), ruby, med, pitch
+    cols += [(a, b) for a, b in merged if is_short(a, b)]
+    return sorted(cols), sorted(ruby), med, pitch
 
 
 def mask_ruby(img, ruby):
