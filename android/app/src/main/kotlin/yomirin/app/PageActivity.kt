@@ -3,7 +3,6 @@
 
 package yomirin.app
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -11,24 +10,15 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.webkit.JavascriptInterface
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
-import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import org.json.JSONArray
-import org.json.JSONObject
-import yomirin.shell.CoreHost
 import yomirin.shell.WebFiles
 
 class PageActivity : Activity() {
@@ -37,22 +27,14 @@ class PageActivity : Activity() {
     private set
   private var saving: String? = null // 書き出す中身(置き場を選んでもらう間だけ)
 
-  @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(saved: Bundle?) {
     super.onCreate(saved)
     val page = intent.getStringExtra(PAGE).takeIf { it in PAGES } ?: DASHBOARD
     web = WebView(this).apply {
-      settings.javaScriptEnabled = true
-      settings.blockNetworkLoads = true
-      settings.allowFileAccess = false
-      settings.allowContentAccess = false
       setBackgroundColor(getColor(R.color.bg))
-      addJavascriptInterface(Bridge(), "__bridge")
-      webViewClient = Client()
-      webChromeClient = object : WebChromeClient() { // confirm() を出す
-        override fun onCloseWindow(window: WebView) = finish()
-      }
+      webChromeClient = WebChromeClient() // confirm() を出す
     }
+    WebHost(web, shell.env, ui, head = "$PHONE<script>$EXTRAS</script>", ask = ::ask, onGone = ::finish, onLink = ::openOutside)
     val frame = FrameLayout(this).apply {
       addView(web, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
       setOnApplyWindowInsetsListener { v, insets ->
@@ -69,49 +51,6 @@ class PageActivity : Activity() {
     ui.cancel()
     web.destroy()
     super.onDestroy()
-  }
-
-  private inner class Client : WebViewClient() {
-    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-      val path = WebFiles.asset(request.url.toString())
-      val bytes = path?.let { runCatching { assets.open(it).use { f -> f.readBytes() } }.getOrNull() }
-        ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
-      // 口は、画面の JS が動く前に置く(head の一番上)
-      val body = if (path.endsWith(".html")) bytes.decodeToString().replaceFirst("<head>", "<head>$PHONE<script>$BOOT</script>").toByteArray() else bytes
-      return WebResourceResponse(WebFiles.mime(path), "utf-8", 200, "OK", mapOf("Cache-Control" to "no-cache"), ByteArrayInputStream(body))
-    }
-
-    /** 描画のプロセスが落ちた(裏にある間のメモリ不足など)。真を返さないと、計測ごとアプリが落ちる。 */
-    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-      Shell.debug("画面の描画が落ちた")
-      finish()
-      return true
-    }
-
-    /** 画面の中の移動は同梱のページだけ。https のリンクは、ふだんのブラウザで開く。 */
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-      if (WebFiles.asset(request.url.toString()) != null) return false
-      openOutside(request.url)
-      return true
-    }
-  }
-
-  private inner class Bridge {
-    // WebView のスレッドから来る
-    @JavascriptInterface
-    fun env(): String = shell.env.toString()
-
-    @JavascriptInterface
-    fun call(id: Int, method: String, args: String) {
-      ui.launch {
-        val code = try {
-          "__reply($id, ${CoreHost.json(CoreHost.json(ask(method, JSONArray(args))))}, null)"
-        } catch (e: Exception) {
-          "__reply($id, null, ${JSONObject.quote(e.message ?: "?")})"
-        }
-        web.evaluateJavascript(code, null)
-      }
-    }
   }
 
   private suspend fun ask(method: String, args: JSONArray): Any? = when (method) {
@@ -161,25 +100,9 @@ class PageActivity : Activity() {
     private const val PHONE =
       """<meta name="viewport" content="width=device-width, initial-scale=1"><style>main { grid-template-columns: minmax(0, 1fr); } select { min-width: 0; }</style>"""
 
-    /** 画面に置く口(apps/shared/shell/native.js が使う __native と __yomirin)。エラーは文言だけを殻の記録へ。 */
-    private val BOOT = """
+    /** 窓を閉じる・書き出しを、殻に頼む形に替える。 */
+    private val EXTRAS = """
       (() => {
-        const b = globalThis.__bridge, asked = new Map();
-        let next = 1;
-        globalThis.__yomirin = Object.freeze(JSON.parse(b.env()));
-        globalThis.__native = Object.freeze({
-          call: (method, ...args) => new Promise((ok, no) => {
-            const id = next++;
-            asked.set(id, [ok, no]);
-            b.call(id, String(method), JSON.stringify(args));
-          }),
-        });
-        globalThis.__reply = (id, json, error) => {
-          const pair = asked.get(id);
-          asked.delete(id);
-          if (!pair) return;
-          if (error == null) pair[0](JSON.parse(json)); else pair[1](new Error(error));
-        };
         globalThis.close = () => __native.call('ui.close');
         const click = HTMLAnchorElement.prototype.click;
         HTMLAnchorElement.prototype.click = function () {
@@ -187,9 +110,6 @@ class PageActivity : Activity() {
           const name = this.download;
           fetch(this.href).then((r) => r.text()).then((text) => __native.call('ui.save', name, text));
         };
-        const report = (m) => void __native.call('log', String(m).slice(0, 300)).catch(() => {});
-        addEventListener('error', (e) => report(e.message + ' @ ' + (e.filename || '').split('/').pop() + ':' + e.lineno));
-        addEventListener('unhandledrejection', (e) => report('unhandled: ' + (e.reason?.message ?? e.reason)));
       })();
     """.trimIndent()
   }

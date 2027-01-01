@@ -4,7 +4,7 @@
 
     <!-- 前のアプリが読書アプリかを見る(本人が設定で許す) -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
-    <!-- 計測中に読書アプリの画面に触れたかを見る。本の上の絵もここに描く(次の PR) -->
+    <!-- 計測中に読書アプリの画面に触れたかを見る(TouchWatch)・本の上に絵を重ねる(OverlayWindow) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
