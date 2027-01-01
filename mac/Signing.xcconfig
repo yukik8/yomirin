@@ -1,0 +1,6 @@
+// 署名。既定はその場の署名(CI・だれの Mac でも組める)。その場の署名は組むたびに別のアプリとみなされ、
+// 画面収録の許可が外れる。手元では Local.xcconfig(repo に入れない)に Apple Development の証明書とチームを書く
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

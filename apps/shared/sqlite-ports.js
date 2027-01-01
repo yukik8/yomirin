@@ -1,0 +1,217 @@
+// アプリ(Mac・Android)の記録の表(db の口)と、小さな値の置き場(kv の口)を、SQLite の上に作る(#74)。
+// 殻が出すのは SQL を1本通す口だけ: sql(statement, params, mode) → mode 'all' なら行の配列、'run' なら
+// { changes }。表の作り方・鍵・索引・並び順はここで決めるので、Mac と Android で同じになる。
+//
+// 拡張の IndexedDB(extension/src/background/store.js)と同じ関数・同じ振る舞いにする:
+//   - 置き場ごとに1つの表。行は JSON のまま v に入れ、鍵を k に置く(IndexedDB の object store と同じ)
+//   - 鍵を自動で振る置き場(events・quizzes …)は、読むときに鍵の項目(id・quiz_id …)を行に入れて返す
+//   - getAll は鍵の順、索引で引くときは索引の値の順(同じ値なら鍵の順)
+// 値は JSON で通すので、undefined の項目は消え、NaN・Infinity は null になる(記録は数・文字・真偽・null だけ)。
+
+import { STATE_KEY, withDefaults } from '../../extension/src/core/state.js';
+
+/** 置き場の鍵と索引(IndexedDB v5 と同じ。extension/src/background/store.js の openDb)。 */
+export const STORES = {
+  events: { key: 'id', auto: true, indexes: { by_session: 'session_id', by_t: 't' } },
+  sessions: { key: 'session_id', indexes: { by_date: 'date' } },
+  state: { key: 'key' },
+  pages: { key: 'page_id', indexes: { by_last_read: 'last_read_at' } },
+  quizzes: { key: 'quiz_id', auto: true, indexes: { by_page: 'page_id', by_hash: 'paragraph_hash' } },
+  quiz_attempts: { key: 'attempt_id', auto: true, indexes: { by_quiz: 'quiz_id', by_page: 'page_id' } },
+  questions: { key: 'question_id', auto: true, indexes: { by_page: 'page_id' } },
+  readings: { key: 'session_id', indexes: { by_page: 'page_id', by_started: 'started_at' } },
+  marks: { key: 'mark_id', auto: true, indexes: { by_page: 'page_id' } },
+  memory_items: { key: 'item_id', indexes: { by_due: 'due', by_page: 'page_id' } },
+  recalls: { key: 'recall_id', auto: true, indexes: { by_item: 'item_id', by_page: 'page_id' } },
+};
+
+const KV_TABLE = 'kv';
+const field = (name) => `json_extract(v, '$.${name}')`;
+
+/** 表と索引を作る SQL(何度流してもよい)。 */
+export function schema() {
+  const out = [];
+  for (const [name, s] of Object.entries(STORES)) {
+    out.push(
+      s.auto
+        ? `CREATE TABLE IF NOT EXISTS "${name}" (k INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT NOT NULL)`
+        : `CREATE TABLE IF NOT EXISTS "${name}" (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
+    );
+    for (const [index, path] of Object.entries(s.indexes ?? {})) {
+      out.push(`CREATE INDEX IF NOT EXISTS "${name}_${index}" ON "${name}" (${field(path)}, k)`);
+    }
+  }
+  out.push(`CREATE TABLE IF NOT EXISTS "${KV_TABLE}" (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
+  return out;
+}
+
+/**
+ * @param {(statement: string, params: unknown[], mode: 'all' | 'run') => Promise<any>} sql - 殻の SQL の口
+ * @returns {{ db: object, kv: object, ready: Promise<void>, restore: Function }} installPorts にそのまま渡せる db と kv。
+ *   restore(表, 行の配列) は行の鍵のまま入れる(拡張の書き出しの取り込み・apps/shared/import.js)
+ */
+export function sqlitePorts(sql) {
+  let ready = null;
+  const init = () =>
+    (ready ??= (async () => {
+      for (const statement of schema()) await sql(statement, [], 'run');
+    })().catch((err) => {
+      ready = null;
+      throw err;
+    }));
+  const all = async (statement, params = []) => {
+    await init();
+    return sql(statement, params, 'all');
+  };
+  const run = async (statement, params = []) => {
+    await init();
+    return sql(statement, params, 'run');
+  };
+
+  const rowOf = (name) => (r) => {
+    const value = JSON.parse(r.v);
+    if (STORES[name].auto) value[STORES[name].key] = Number(r.k);
+    return value;
+  };
+
+  /** add(IndexedDB の add): 鍵を振るか、行の鍵で入れる。鍵を返す。 */
+  async function add(name, value) {
+    const s = STORES[name];
+    if (s.auto) {
+      const { [s.key]: given, ...rest } = value;
+      // 鍵を持った行(書き出しから取り込むとき)はその鍵で入れる。同じ鍵があれば失敗する(IndexedDB の add と同じ)
+      const [r] =
+        given == null
+          ? await all(`INSERT INTO "${name}" (v) VALUES (?) RETURNING k`, [JSON.stringify(rest)])
+          : await all(`INSERT INTO "${name}" (k, v) VALUES (?, ?) RETURNING k`, [Number(given), JSON.stringify(rest)]);
+      return Number(r.k);
+    }
+    await run(`INSERT INTO "${name}" (k, v) VALUES (?, ?)`, [String(value[s.key]), JSON.stringify(value)]);
+    return value[s.key];
+  }
+
+  /** put(IndexedDB の put): 鍵が同じなら置き換える。鍵を返す。 */
+  async function put(name, value) {
+    const s = STORES[name];
+    if (s.auto && value[s.key] == null) return add(name, value);
+    const k = s.auto ? Number(value[s.key]) : String(value[s.key]);
+    const v = s.auto ? (({ [s.key]: _drop, ...rest }) => rest)(value) : value;
+    await run(`INSERT INTO "${name}" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [
+      k,
+      JSON.stringify(v),
+    ]);
+    return value[s.key];
+  }
+
+  async function get(name, key) {
+    const [r] = await all(`SELECT k, v FROM "${name}" WHERE k = ?`, [STORES[name].auto ? Number(key) : String(key)]);
+    return r ? rowOf(name)(r) : null;
+  }
+
+  async function getAll(name) {
+    return (await all(`SELECT k, v FROM "${name}" ORDER BY k`)).map(rowOf(name));
+  }
+
+  async function byIndex(name, index, value, { first = false } = {}) {
+    const path = STORES[name].indexes[index];
+    const rows = await all(
+      `SELECT k, v FROM "${name}" WHERE ${field(path)} = ? ORDER BY ${field(path)}, k${first ? ' LIMIT 1' : ''}`,
+      [value],
+    );
+    return rows.map(rowOf(name));
+  }
+
+  const db = {
+    // 計測層
+    appendEvent: (sessionId, type, payload, t = Date.now()) => add('events', { session_id: sessionId, t, type, payload }),
+    pruneEvents: async (before, types) => {
+      const kinds = [...new Set(types)];
+      if (kinds.length === 0) return;
+      await run(
+        `DELETE FROM "events" WHERE ${field('t')} < ? AND ${field('type')} IN (${kinds.map(() => '?').join(', ')})`,
+        [before, ...kinds],
+      );
+    },
+    putSession: (session) => put('sessions', session),
+    getAllSessions: () => getAll('sessions'),
+    getEventsBySession: (sessionId) => byIndex('events', 'by_session', sessionId),
+    // 制御層
+    getState: async () => withDefaults(await get('state', STATE_KEY)),
+    putState: (state) => put('state', { ...state, key: STATE_KEY, updated_at: Date.now() }),
+    // 記録層
+    getPage: (pageId) => get('pages', pageId),
+    putPage: (page) => put('pages', page),
+    addQuiz: (quiz) => add('quizzes', quiz),
+    getQuizByHash: async (hash) => (await byIndex('quizzes', 'by_hash', hash, { first: true }))[0] ?? null,
+    addQuizAttempt: (attempt) => add('quiz_attempts', attempt),
+    getAllPages: () => getAll('pages'),
+    getAllQuizzes: () => getAll('quizzes'),
+    getAllEvents: () => getAll('events'),
+    getAllQuizAttempts: () => getAll('quiz_attempts'),
+    addQuestion: (question) => add('questions', question),
+    getAllQuestions: () => getAll('questions'),
+    putReading: (reading) => put('readings', reading),
+    getAllReadings: () => getAll('readings'),
+    // 記憶層
+    addMark: (mark) => add('marks', mark),
+    getAllMarks: () => getAll('marks'),
+    getMemoryItem: (itemId) => get('memory_items', itemId),
+    putMemoryItem: (item) => put('memory_items', item),
+    getAllMemoryItems: () => getAll('memory_items'),
+    addRecall: (recall) => add('recalls', recall),
+    getAllRecalls: () => getAll('recalls'),
+    // 削除: 記録の表も、設定の置き場も全部消す(拡張の wipeAll と同じ)
+    wipeAll: async () => {
+      for (const name of [...Object.keys(STORES), KV_TABLE]) await run(`DELETE FROM "${name}"`);
+    },
+  };
+
+  const keysOf = async (keys) =>
+    keys == null
+      ? (await all(`SELECT k FROM "${KV_TABLE}" ORDER BY k`)).map((r) => r.k)
+      : Array.isArray(keys)
+        ? keys
+        : [keys];
+
+  const kv = {
+    get: async (keys) => {
+      const want = await keysOf(keys);
+      const out = {};
+      for (const k of want) {
+        const [r] = await all(`SELECT v FROM "${KV_TABLE}" WHERE k = ?`, [String(k)]);
+        if (r) out[k] = JSON.parse(r.v);
+      }
+      return out;
+    },
+    set: async (items) => {
+      for (const [k, v] of Object.entries(items)) {
+        // undefined は JSON にならない(chrome.storage も undefined の値は置かない)
+        if (v === undefined) continue;
+        await run(`INSERT INTO "${KV_TABLE}" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [
+          k,
+          JSON.stringify(v),
+        ]);
+      }
+    },
+    remove: async (keys) => {
+      for (const k of await keysOf(keys)) await run(`DELETE FROM "${KV_TABLE}" WHERE k = ?`, [String(k)]);
+    },
+    clear: () => run(`DELETE FROM "${KV_TABLE}"`),
+  };
+
+  /** 行の鍵のまま、まとめて入れる(同じ鍵は置き換える)。1つの transaction で。入れた数を返す。 */
+  async function restore(name, rows) {
+    if (!STORES[name] || name === 'state') throw new Error(`入れられない表: ${name}`);
+    await run('BEGIN');
+    try {
+      for (const row of rows) await put(name, row);
+      await run('COMMIT');
+    } catch (err) {
+      await run('ROLLBACK').catch(() => {});
+      throw err;
+    }
+    return rows.length;
+  }
+
+  return { db, kv, ready: init(), restore };
+}

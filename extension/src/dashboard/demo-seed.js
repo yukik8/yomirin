@@ -2,7 +2,7 @@
 // 「約10週間ドッグフーディングした茶帯の人」の履歴を一括投入する。
 // 実運用のプロファイルでは使わないこと(実データに追記される)。
 
-import { putState, putSession, putPage, addQuiz, addQuizAttempt } from '../background/store.js';
+import { putState, putSession, putPage, addQuiz, addQuizAttempt } from '../core/db.js';
 
 // 再現可能な疑似乱数(毎回同じ玄人ができる)
 function mulberry32(seed) {

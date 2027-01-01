@@ -14,6 +14,8 @@
 //   zoom 1ページの長さ(#33。Play ブックスのタブの倍率)。apply・retune・reapply・restore・restoreLater・
 //        flushRestore。アプリには無い(何もしない)
 //   env  殻の素性。version()・userAgent()
+//   ui   画面(ダッシュボード・オンボーディング)からの頼みごと。send(msg) → 返事(拡張は Service Worker へ)・
+//        openUrl(url)・openPage(name)。核のモジュールは使わない
 
 export const ports = {};
 

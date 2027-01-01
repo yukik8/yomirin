@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- App Store に出すので、最初からサンドボックスの中で動かす(#74・2026-12-15) -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!-- よみりんのサーバ(うんちく・クイズ・問い・使われ方の要約)へ -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- 拡張の書き出し(JSON)の取り込みと、記録の書き出し。本人が選んだファイルだけ -->
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+</dict>
+</plist>

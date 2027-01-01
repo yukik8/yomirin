@@ -1,0 +1,8 @@
+# 作るもの(xcodegen・xcodebuild・swift build)
+.build/
+.swiftpm/
+build/
+*.app
+Yomirin.xcodeproj/
+DerivedData/
+Local.xcconfig

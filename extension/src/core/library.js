@@ -14,12 +14,15 @@ import {
 } from './db.js';
 
 const BOOK_READER = 'https://play.google.com/books/reader';
+// アプリ(#74)の本の鍵の元は「アプリ:書名」(mac/Sources/YomirinKit/ReadingApps.swift の site と同じ語)
+const APP_BOOK = /^(kindle|books|play_books|pdf):/;
 // 残り時間を出すのに要る、ペースの素材(前へ進んだページ数の合計・今の尺度で)の最小値
 const MIN_PACE_PAGES = 3;
 
-/** pages の1行が Play ブックスの本か(本は id= 単位で1行。docs/design.md §8)。 */
+/** pages の1行が本か(拡張は Play ブックスの id= 単位で1行。docs/design.md §8。アプリは本のアプリと書名で1行)。 */
 export function isBookPage(page) {
-  return (page.url ?? '').startsWith(BOOK_READER);
+  const url = page.url ?? '';
+  return url.startsWith(BOOK_READER) || APP_BOOK.test(url);
 }
 
 /**

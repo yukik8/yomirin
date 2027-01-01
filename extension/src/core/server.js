@@ -31,14 +31,17 @@ export async function resetInstallId() {
 /**
  * 生成の受け口(/trivia・/quiz・/ask)へ POST して、返ってきた JSON を返す。
  * 届かない・タイムアウト・2xx でなければ null(呼び手は何も出さない)。
+ * alive が false なら(待っている間に計測が終わった)、送らずに null。送る直前に確かめる。
  */
-async function postJson(path, body) {
+async function postJson(path, body, alive = () => true) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), SERVER.timeoutMs);
   try {
+    const id = await installId();
+    if (!alive()) return null;
     const r = await fetch(`${SERVER.base}/${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-rs-install': await installId() },
+      headers: { 'content-type': 'application/json', 'x-rs-install': id },
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -55,13 +58,13 @@ async function postJson(path, body) {
  * 単語の候補からうんちくを1つ。話せることが無い・サーバに届かないときは null。
  * サーバが選んだ言葉が候補に無い・擬音らしい・言い切れないものは捨てる。
  */
-export async function serverTrivia(terms) {
+export async function serverTrivia(terms, alive) {
   const list = (terms ?? [])
     .map((t) => String(t).trim())
     .filter((t) => t && t.length <= SERVER.maxTermChars)
     .slice(0, SERVER.maxTerms);
   if (list.length === 0) return null;
-  const data = await postJson('trivia', { terms: list });
+  const data = await postJson('trivia', { terms: list }, alive);
   if (!data?.ok) return null;
   const trivia = acceptTrivia(data.trivia);
   return trivia && list.includes(trivia.term) ? trivia : null;
@@ -71,12 +74,12 @@ export async function serverTrivia(terms) {
  * 読み終えたページの本文から3択クイズを1問(focus はその中で最も難しい段落)。
  * 本文を送らない設定(オフ・まだ選んでいない)なら呼ばずに null。作れなければ null。
  */
-export async function serverQuiz(text, focus = '') {
+export async function serverQuiz(text, focus = '', alive) {
   if (!(await readTextConsent())) return null;
   const data = await postJson('quiz', {
     text: String(text ?? '').trim().slice(0, 2000),
     focus: String(focus ?? '').trim().slice(0, 600),
-  });
+  }, alive);
   return data?.ok ? acceptQuiz(data.quiz) : null;
 }
 
@@ -85,14 +88,14 @@ export async function serverQuiz(text, focus = '') {
  * judge なら、本と関係のない頼みごとかもサーバに決めさせる(関係なければ { off_topic: true })。
  * 本文を送らない設定なら呼ばずに null。答えられなければ null。
  */
-export async function serverAnswer({ question, selection = '', context = [], judge }) {
+export async function serverAnswer({ question, selection = '', context = [], judge, alive }) {
   if (!(await readTextConsent())) return null;
   const data = await postJson('ask', {
     question: String(question ?? '').trim().slice(0, 300),
     selection: String(selection ?? '').trim().slice(0, 500),
     context: context.slice(0, 8).map((c) => ({ i: Math.max(0, Number(c?.i) || 0), text: String(c?.text ?? '').slice(0, 800) })),
     judge: judge === true,
-  });
+  }, alive);
   if (data?.ok === false && data.error === 'off_topic') return { off_topic: true };
   if (!data?.ok || typeof data.answer !== 'string' || !data.answer.trim()) return null;
   return {
