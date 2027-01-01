@@ -147,7 +147,12 @@ public final class PageFlow {
     guard driver.gate.isOpen(b.pass) else { return }
     if b.events.contains(where: \.isOther) {
       // 本のページでない画面。最後のページのあとなら読み終えた。途中なら、見ていた間を標本にしない
-      let finished = atLastPage
+      var finished = atLastPage
+      if finished { // 最後のページで一覧や検索を開いただけなら、読み終えた画面ではない(フィナーレを使い切らない)
+        if let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil)) { _ = await driver.verify(shot, b.pass) }
+        guard driver.gate.isOpen(b.pass) else { return }
+        finished = !driver.isAside
+      }
       send(b.session, finished ? ["type": "rs_book_end_screen"] : ["type": "rs_visible", "on": false])
       if !finished, b.events.contains(.other(sideways: true)) { await lookSideways(b) }
       return

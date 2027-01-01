@@ -74,7 +74,15 @@ struct BookBandsTests {
     let info = BookBands.parse(top: [note, head], bottom: foot, width: width)
     #expect(info.title == "みどりの舟")
     #expect(abs((info.pane ?? 0) - 270) < 4)
-    // 欄が無ければ 0、% が読めなければ分からない
+    // % を読み損ねても、書名の位置で分かる。狭すぎる幅は欄とみなさない
+    let blind = BookBands.parse(top: [note, head], bottom: [foot[0]], width: width)
+    #expect(blind.title == "みどりの舟" && abs((blind.pane ?? 0) - 270) < 4)
+    let center = L("みどりの舟", CGRect(x: width / 2 - 48, y: 60, width: 96, height: 12))
+    #expect(BookBands.parse(top: [center], bottom: [foot[0]], width: width).pane == 0)
+    let near = L("56%", CGRect(x: width - left - 150 - 23, y: 600, width: 23, height: 10.3))
+    #expect(BookBands.parse(top: [], bottom: [foot[0], near], width: width).pane == 0)
+    #expect(BookBands.parse(top: [], bottom: [foot[0], L("72⅜", foot[1].box)], width: width).percent == 72)
+    // 欄が無ければ 0、書名も % も読めなければ分からない
     #expect(BookBands.parse(top: [], bottom: [pages, percent], width: 1111).pane == 0)
     #expect(BookBands.parse(top: [], bottom: [pages], width: 1111).pane == nil)
   }
@@ -86,8 +94,17 @@ struct BookBandsTests {
     #expect(at("23ページ中の23ページ目・98%・みどりの舟", 447, 278) != nil)
     #expect(at("ージ中の12ページ目・草を読み終えるまで：1分・50％・みどりの舟", 409, 384) != nil)
     #expect(at("Page 14 of 23 · 60% · みどりの舟", 447, 278) != nil)
+    #expect(at("23ページ中の13ページ目・草を読み終えるまで：1分・56％", 245, 409) != nil) // 右に注釈の欄
+    #expect(at("位置No. 1200/3000・60%", 447, 278) != nil)
+    #expect(at("Location 1200 of 3000 · 60%", 447, 278) != nil)
     #expect(at("みどりの舟・60%まで読んでいます", 447, 278) == nil)
     #expect(at("23ページ中の3ページ目", 144, 108) == nil)
+  }
+
+  @Test("検索の Cancel は、開く途中の低い位置でも分かる")
+  func cancel() {
+    #expect(BookBands.hasCancel([L("Cancel", CGRect(x: 1126, y: 108, width: 33, height: 10))], width: 1173))
+    #expect(!BookBands.hasCancel([L("Cancel", CGRect(x: 500, y: 60, width: 33, height: 10))], width: 1173))
   }
 
   @Test("一覧の書名は1字読み違えることがある。似ていれば待ち、似ていなければ離脱へ数える")

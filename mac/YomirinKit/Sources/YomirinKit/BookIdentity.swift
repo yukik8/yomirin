@@ -35,16 +35,17 @@ public struct BookIdentity: Sendable {
   public mutating func judge(_ info: BookBands.Info?) -> BookVerdict {
     guard let info else { return .unsure }
     // 始めた本の中で、本文でない画面を開いている。読んではいないので、数えずに待つ。検索の画面には書名が出ないので、
-    // 直前まで始めた本だったときだけ、その本の検索とみる
+    // 直前まで始めた本(かその一覧)だったときだけ、その本の検索とみる
     aside = Self.isOverview(of: title, info) || (info.isSearch && inBook)
     if aside {
       (notBook, inBook) = (0, true)
       return .unsure
     }
     guard info.isBook else {
-      inBook = false
       notBook += 1
-      return notBook >= Self.readsToLeave ? .away : .unsure
+      let left = notBook >= Self.readsToLeave
+      if left || !info.isBlank { inBook = false } // 画面が替わる途中の、何も読めない1枚では決めない
+      return left ? .away : .unsure
     }
     notBook = 0
     guard let t = info.title else { return .unsure }
