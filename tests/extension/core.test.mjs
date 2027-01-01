@@ -65,6 +65,20 @@ function fakeDb() {
   };
 }
 
+/** commit(まとめて書く)は、口の約束どおりに、ほかの関数で組み立てる。 */
+function withCommit(db, kv) {
+  db.getSession = async (id) => db.t.sessions.find((s) => s.session_id === id) ?? null;
+  db.commit = async ({ events = [], sessions = [], pages = [], readings = [], state = null, kv: items = {} }) => {
+    for (const e of events) await db.appendEvent(e.session_id, e.type, e.payload, e.t);
+    for (const s of sessions) await db.putSession(s);
+    for (const p of pages) await db.putPage(p);
+    for (const r of readings) await db.putReading(r);
+    if (state) await db.putState(state);
+    for (const [k, v] of Object.entries(items)) await (v === null ? kv.remove(k) : kv.set({ [k]: v }));
+  };
+  return db;
+}
+
 /** 小さな値の置き場の偽物(chrome.storage.local と同じ形)。 */
 function fakeKv(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -110,6 +124,7 @@ describe('核だけでセッションを1回まわせる(chrome の無い Node)'
     ({ EventType, EndReason } = await import('../../extension/src/core/events.js'));
     db = fakeDb();
     kv = fakeKv({ telemetry_consent: true });
+    withCommit(db, kv);
     host = fakeHost();
     // 拡大の口は差さない(アプリには無い。NO_ZOOM で何もしない)
     ports.installPorts({ db, kv, host, env: { version: () => '0.99.0', userAgent: () => 'yomirin-test' } });

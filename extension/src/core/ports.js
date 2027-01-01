@@ -5,7 +5,8 @@
 // 口に入れないもの: Web の標準の機能(fetch・setTimeout・URL・crypto・TextEncoder・structuredClone)は核から
 // そのまま使う。Chrome の Service Worker も、アプリの WebView も、テストの Node も持っている。
 //
-//   db   記録の表(いまの background/store.js の関数。appendEvent・putSession・getState …)。中身は core/db.js
+//   db   記録の表(いまの background/store.js の関数。appendEvent・putSession・getState …)。中身は core/db.js。
+//        commit は、いくつかの表と kv をまとめて書く(計測の始まりと終わりが途中までで止まらないように・#87)
 //   kv   小さな値の置き場(セッションの現在値・本の位置・設定・送り待ち)。get(key | keys) → { key: value }・
 //        set({ key: value })・remove(key | keys)。chrome.storage.local と同じ形
 //   host 本を開いている窓(拡張ではタブ)の操作。open(target) → 本の見分け { key, page_url, title, domain,

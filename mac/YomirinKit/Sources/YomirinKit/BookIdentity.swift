@@ -64,8 +64,9 @@ public struct BookIdentity: Sendable {
   /// 時間も本文も付けない画面なので、読み違いの範囲なら同じ本とみる(巻の印が違えば別の本)。
   static func isOverview(of title: String, _ info: BookBands.Info) -> Bool {
     guard info.isOverview, let t = info.title else { return false }
-    return sameBook(title, t) || mayBeMisread(title, t)
+    return mayBeOverview(of: title, t)
   }
+  static func mayBeOverview(of title: String, _ seen: String) -> Bool { sameBook(title, seen) || mayBeMisread(title, seen) }
 
   /// 前に聞いてから、違う(かもしれない)書名が見えたか。聞いたら忘れる。
   mutating func takeDoubt() -> Bool {

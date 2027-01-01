@@ -14,10 +14,11 @@ globalThis.fetch = async () => {
 };
 
 /** failAt: 書き込みの何本目で失敗させるか({ n } を途中で書き換えられる) */
-function shell(db = new DatabaseSync(':memory:'), failAt = { n: 0 }) {
+function shell(db = new DatabaseSync(':memory:'), failAt = { n: 0 }, hold = async () => {}) {
   return createAppShell({
     sql: async (s, p, m) => {
       if (/^(INSERT|COMMIT)/.test(s) && failAt.n > 0 && --failAt.n === 0) throw new Error('書き込めない');
+      await hold(s);
       return m === 'all' ? db.prepare(s).all(...p) : db.prepare(s).run(...p);
     },
     overlay: { attach: async () => {}, send: async () => {} },
@@ -104,13 +105,14 @@ test('取り込みの途中でアプリが落ちても、次に開いたとき�
   const file = join(dir, 'a.sqlite');
   try {
     const db = new DatabaseSync(file);
-    const app = shell(db);
+    let holding = () => {};
+    const app = shell(db, undefined, (s) => (s.includes('INTO "state"') ? holding() : undefined));
     await app.db.getAllSessions();
     // θ を入れる手前で落ちる(核の列は1つのプロセスに1本なので、閉じたあとに待ちをほどいて次へ進める)
     let reached;
     const there = new Promise((r) => (reached = r));
     let release;
-    app.db.putState = () => new Promise((_, reject) => ((release = () => reject(new Error('落ちた'))), reached()));
+    holding = () => new Promise((_, reject) => ((release = () => reject(new Error('落ちた'))), reached()));
     const dying = app.importExport(exported).catch(() => {});
     await there;
     db.close();

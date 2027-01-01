@@ -245,13 +245,15 @@ class SessionDriverTest {
 
   @Test fun `始め損ねの片付けにも失敗し、その間に離れて戻っても、次に始めた計測には混ざらない`() = rig {
     ready()
-    breakWrites("events")
+    attachFails = true // いまの計測を書いたあとで失敗する
     sql.execute("CREATE TRIGGER stuck BEFORE DELETE ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
     assertEquals(Start.FAILED, driver.read())
-    assertTrue("核に残っていない(この場合を試せていない)", current() != null)
+    val left = sql.execute("SELECT v FROM kv WHERE k = 'currentSession'", JSONArray(), all = true) as JSONArray
+    assertEquals("保存先に残っていない(この場合を試せていない)", 1, left.length())
+    assertNull("始まっていない計測が見えている", current())
     runCatching { front(OTHER, from = "test.kindle") }
     runCatching { front("test.kindle", from = OTHER) }
-    mendWrites()
+    attachFails = false
     sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
     poll()
     assertEquals(Start.STARTED, driver.read())
@@ -261,21 +263,46 @@ class SessionDriverTest {
     assertEquals(listOf(20_000), rows("sessions").map { it.getInt("read_ms") })
   }
 
-  @Test fun `終えるときに書けなければ計測中のまま。もう一度終えると、1回だけ記録に残る`() = rig {
+  @Test fun `計測中に落ち、次の起動で残りを読むのに失敗しても、起動はして記録が見られ、また始められる`() = rig {
     ready()
     driver.read()
     ticks(1)
-    sql.execute("CREATE TRIGGER stuck BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    var tried = 0
+    sql.refuses = { s, p -> (s.startsWith("SELECT") && "currentSession" in p.toString()).also { if (it) tried++ } }
+    Rig(sql).use { next -> // 同じ記録で起動し直す
+      assertTrue("読むのを失敗させていない", tried > 0)
+      sql.refuses = { _, _ -> false }
+      assertEquals(0, next.rows("sessions").size)
+      assertTrue(next.page("get_status").getBoolean("ok"))
+      next.front(OTHER) // 残りは、前の窓が替わったときに閉じる
+      assertNull(next.current())
+      assertEquals(listOf(20_000), next.rows("sessions").map { it.getInt("read_ms") })
+      assertEquals(listOf(0), next.rows("sessions").map { it.getInt("escapes") })
+      next.books.choose(next.kindle, "羅生門")
+      next.front("test.kindle", from = OTHER)
+      assertEquals(Start.STARTED, next.driver.read())
+    }
+  }
+
+  @Test fun `終えるときに書けなくても計測は終わり、あとの見張りで1回だけ記録に残る。その間の離脱は付かない`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    breakWrites("sessions")
     fails { driver.end() }
-    assertTrue(driver.measuring)
-    assertEquals(Start.BUSY, driver.read())
-    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    assertTrue(!driver.measuring)
+    assertEquals(0, rows("sessions").size)
+    assertEquals("途中まで書いた分が残った", 0, rows("events").count { it.getString("type") == "session_end" })
     front(OTHER, from = "test.kindle")
-    driver.end()
+    fails { core.invoke("onWatchdog") }
+    mendWrites()
+    core.invoke("onWatchdog")
+    core.invoke("onWatchdog")
     assertNull(current())
     val s = rows("sessions").single()
     assertEquals(20_000, s.getInt("read_ms"))
-    assertEquals(1, s.getInt("escapes"))
+    assertEquals(0, s.getInt("escapes"))
+    assertEquals(1, rows("events").count { it.getString("type") == "session_end" })
   }
 
   @Test fun `終えるときの最後の書き込みだけ失敗しても、また始められる`() = rig {
@@ -293,7 +320,7 @@ class SessionDriverTest {
     assertEquals(listOf(0, 20_000), rows("sessions").map { it.getInt("read_ms") }.sorted())
   }
 
-  @Test fun `出来事は書けて状態だけ書けなければ、行は増えるが、離脱の回数は1のまま`() = rig {
+  @Test fun `離脱の出来事と状態は一緒に書く。片方だけ書けなければ両方とも戻し、渡し直しても行も回数も1つ`() = rig {
     ready()
     driver.read()
     sql.execute("CREATE TRIGGER stuck BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
@@ -302,7 +329,7 @@ class SessionDriverTest {
     poll()
     driver.end()
     assertEquals(1, rows("sessions").single().getInt("escapes"))
-    assertEquals(2, rows("events").count { it.getString("type") == "tab_escape" })
+    assertEquals(1, rows("events").count { it.getString("type") == "tab_escape" })
   }
 
   @Test fun `「はい」と「読む」が重なっても、始まるのは1つだけ`() = rig {
