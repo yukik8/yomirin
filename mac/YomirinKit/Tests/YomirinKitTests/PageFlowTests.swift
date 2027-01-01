@@ -169,6 +169,69 @@ struct PageFlowTests {
     #expect(f.turns == 4)
   }
 
+  @Test("横書きの扉から始まり、同じページ番号の画面が2〜3枚ずつ続く本(字が大きい・窓が狭い)でも、書き方を決め直す", arguments: [2, 3])
+  func coverAcrossSlowNumbers(_ screens: Int) async throws {
+    let f = try await FlowRig()
+    f.show("作りものの本A", page: 1, across: true)
+    await f.r.go(Rig.kindle())
+    try #require(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(2)
+    for n in 1...12 {
+      f.show("作りものの本A", page: 1 + n / screens)
+      f.clock += 5
+      await f.steps(5)
+      await f.r.poll()
+    }
+    // 番号が2回進んだ画面(2 × screens 枚目)で決め直し、そこから数える
+    #expect(f.turns == 12 - (2 * screens - 1))
+    #expect(f.texts.count == 1 + f.turns)
+  }
+
+  @Test("縦書きの扉から始まる横書きの本で、同じページ番号の画面が2〜3枚ずつ続いても、番号が4回進めば書き方を決め直す", arguments: [2, 3])
+  func coverDownSlowNumbers(_ screens: Int) async throws {
+    let f = try await FlowRig()
+    f.show("作りものの本A", page: 1)
+    await f.r.go(Rig.kindle())
+    try #require(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(2)
+    for n in 1...16 {
+      f.show("作りものの本A", page: 1 + n / screens, across: true)
+      f.clock += 5
+      await f.steps(5)
+      await f.r.poll()
+    }
+    #expect(f.turns == 16 - (4 * screens - 1))
+    #expect(f.texts.count == 1 + f.turns)
+  }
+
+  @Test("縦書きの本の途中で横書きの一覧を送り、番号が 4→4→5 と進んでも、一覧を読まず、戻ったあとのめくりを落とさない", arguments: [[4, 4, 5], [3, 4, 4, 5]])
+  func overviewSlowNumbers(_ list: [Int]) async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    for n in 2...3 {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      await f.steps(4)
+      await f.r.poll()
+    }
+    for n in list {
+      f.show("作りものの本A", page: n, across: true)
+      f.clock += 5
+      await f.steps(4)
+      await f.r.poll()
+    }
+    for n in 5...6 {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      await f.steps(4)
+      await f.r.poll()
+    }
+    #expect(f.turns == 4)
+    #expect(f.texts == [1, 2, 3, 5, 6].map { "作りものの本A・\($0)" })
+  }
+
   @Test("本の途中で横書きの画面(ページの一覧)を開いて送っても、ページの表示が進まなければ、ページと数えず書き方も決め直さない")
   func overviewScrolled() async throws {
     let f = try await FlowRig()

@@ -44,8 +44,10 @@ public final class PageFlow {
   /// 下の帯のページ表示(無ければ nil)と、最後に確かめた画面のときのページ表示
   private var place: Int?
   private var seenPlace: Int?
-  /// 本の書き方と違う向きの画面が、始めた本のページだと続けて確かめられた回数
+  /// 本の書き方と違う向きの画面が、始めた本の進んだページだと確かめられた回数(本の書き方のページを見たら 0 に戻す)
   private var sideways = 0
+  /// そのうち、ページの表示が毎回進んで続いた数
+  private var inRow = 0
   /// stop のたびに増やす(前の計測で待ったままのものが、次の計測の列と読みを止めない)
   private var generation = 0
   /// 1ページの文字認識を待つ長さ(ふつうは 1〜2 秒)
@@ -87,7 +89,7 @@ public final class PageFlow {
     next = nil
     latest += 1
     atLastPage = false
-    (place, seenPlace, sideways) = (nil, nil, 0)
+    (place, seenPlace, sideways, inRow) = (nil, nil, 0, 0)
     generation += 1
     draining = false
     reading = false
@@ -150,7 +152,7 @@ public final class PageFlow {
     }
     watcher.confirm(b.pass, b.frame)
     seenPlace = place
-    sideways = 0
+    (sideways, inRow) = (0, 0)
     for e in b.events {
       switch e {
       case .text(let r): send(b.session, ["type": "rs_text", "rect": r.dict])
@@ -166,17 +168,27 @@ public final class PageFlow {
   }
 
   /// 本の書き方と違う向きの字の画面に替わった。ページの一覧か、書き方を決めた最初のページ(横書きの扉など)のほうが例外だったか。
-  /// 始めた本だと続けて確かめられ、ページの表示も進んでいれば、本のページとみなして書き方を決め直す
+  /// 始めた本だと確かめられ続け、その間にページの表示が2回進めば、本のページとみなして書き方を決め直す
   /// (ページの表示から番号を読めない本は、確かめられた画面が3つ続いたら)。
+  /// 番号が同じ画面は、同じ番号の続きのページか、一覧か分からない。一覧はいつも横書きなので、縦書きの画面なら続きのページとみて
+  /// 数を残す。横書きなら、続けて2回進んだときか、あわせて4回進んだときだけ決め直す(一覧を少し送っただけで、一覧を本文として読まない)。
   private func lookSideways(_ b: Batch) async {
     let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil))
-    guard let shot, await driver.verify(shot, b.pass), driver.gate.isOpen(b.pass), place == nil || place != seenPlace else {
-      sideways = 0
+    guard let shot, await driver.verify(shot, b.pass), driver.gate.isOpen(b.pass) else {
+      (sideways, inRow) = (0, 0)
+      return
+    }
+    guard place == nil || place != seenPlace else {
+      inRow = 0
       return
     }
     seenPlace = place
     sideways += 1
-    guard sideways >= (place == nil ? 3 : 2) else { return }
+    inRow += 1
+    let maybeList = watcher.vertical != false
+    let enough = place == nil ? sideways >= 3 : inRow >= 2 || sideways >= (maybeList ? 4 : 2)
+    guard enough else { return }
+    inRow = 0
     sideways = 0
     AppModel.debug("本の書き方を決め直す")
     watcher.redecide(b.pass)

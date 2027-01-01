@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import YomirinKit
 
@@ -42,5 +43,42 @@ struct ReadingAppsTests {
     let b = ReadingApps.book(bundleID: "com.apple.iBooksX", windowTitle: "abc の 本", windowID: 9, bounds: r)!
     #expect(a.key == b.key)
     #expect(a.key == "books:abc の 本")
+  }
+
+  @Test("Kindle の書名は文字認識で読むので、空白の有無と「一」「ー」の読み違いでも同じ本の鍵になる。見せる書名は読んだまま")
+  func readTitle() {
+    func key(_ title: String, _ site: String = "kindle") -> String { BookWindow(site: site, title: title, windowID: 1, bounds: r).key }
+    #expect(key("データ分析の教科書 第2版") == key("データ分析の教科書第2版"))
+    #expect(key("コーヒーの本") == key("コ一ヒ一の本"))
+    #expect(key("作りものの物語 上") != key("作りものの物語 下"))
+    #expect(key("作りものの本 2") != key("作りものの本 3"))
+    #expect(BookWindow(site: "kindle", title: "データ分析の教科書 第2版", windowID: 1, bounds: r).title == "データ分析の教科書 第2版")
+    // 窓の題から正確に取れるアプリは、空白の違いも別の物(ファイル名など)
+    #expect(key("記録 v1 0", "pdf") != key("記録 v10", "pdf"))
+    #expect(key("第一巻", "books") != key("第ー巻", "books"))
+  }
+
+  @Test("同じ本かの判定と本の鍵は、いつも同じ答え", arguments: [
+    ("データ分析の教科書 第2版", "データ分析の教科書第2版"), ("コーヒーの本", "コ一ヒ一の本"), ("ＡＢＣ の本", "abcの 本"),
+    ("作りものの物語 上", "作りものの物語 下"), ("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("本", "本2"),
+  ])
+  func sameRule(_ a: String, _ b: String) {
+    let keys = [a, b].map { BookWindow(site: "kindle", title: $0, windowID: 1, bounds: r).key }
+    #expect(BookIdentity.sameBook(a, b) == (keys[0] == keys[1]))
+  }
+
+  @Test("書名の空白の読み方だけが違う2回の計測は、本棚の同じ1行に付く")
+  @MainActor func oneRow() async throws {
+    let rig = try await Rig()
+    for title in ["データ分析の教科書 第2版", "データ分析の教科書第2版"] {
+      rig.screen.show(title)
+      await rig.go(Rig.kindle())
+      #expect(await rig.driver.read() == .started)
+      await rig.driver.tick()
+      await rig.driver.end()
+    }
+    let pages = try rig.rows("pages")
+    #expect(pages.count == 1)
+    #expect((pages.first?["total_read_ms"] as? NSNumber)?.intValue == 40_000)
   }
 }

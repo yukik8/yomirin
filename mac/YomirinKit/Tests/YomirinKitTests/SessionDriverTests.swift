@@ -71,6 +71,12 @@ final class Rig {
   var fetched = 0
   /// 最後の操作からの秒
   var idle = 1.0
+  /// 動き出した時計(間隔・鳴らす)と、止めた時計の番号
+  var clocks: [(interval: TimeInterval, fire: @MainActor () -> Void)] = []
+  var stopped: Set<Int> = []
+  /// 記録の書き込みを、数えて何本目で失敗させるか(1 から。nil なら失敗しない)
+  var failWrite: Int?
+  var writes = 0
 
   init(onboarded: Bool = true) async throws {
     db = try SQLiteBridge(path: nil)
@@ -82,14 +88,24 @@ final class Rig {
         guard let self else { return nil }
         return try await self.core.invoke(fn, args)
       },
-      liveFront: { [weak self] in self?.front ?? .none }, now: { [weak self] in self?.time ?? Date() }
+      liveFront: { [weak self] in self?.front ?? .none }, now: { [weak self] in self?.time ?? Date() },
+      every: { [weak self] interval, fire in
+        self?.clocks.append((interval, fire))
+        let n = (self?.clocks.count ?? 1) - 1
+        return { self?.stopped.insert(n) }
+      }
     )
     driver.onPrompt = { [weak self] b in if let b { self?.prompts.append(b.title) } }
     let prelude = try String(contentsOf: JSCoreHostTests.repo.appending(path: "apps/shared/shell/jsc-prelude.js"), encoding: .utf8)
     core = try JSCoreHost(prelude: prelude, bundle: try JSCoreHostTests.bundle(), env: ["version": "0", "store": false, "userAgent": "t"]) { [weak self] method, args in
       guard let self else { return nil }
       switch method {
-      case "sql": return try self.db.execute(args[0] as! String, params: args[1] as? [Any] ?? [], mode: SQLiteBridge.Mode(rawValue: args[2] as? String ?? "all") ?? .all)
+      case "sql":
+        if !(args[0] as! String).hasPrefix("SELECT") {
+          self.writes += 1
+          if self.writes == self.failWrite { throw CaptureGate.Refused.noWindow }
+        }
+        return try self.db.execute(args[0] as! String, params: args[1] as? [Any] ?? [], mode: SQLiteBridge.Mode(rawValue: args[2] as? String ?? "all") ?? .all)
       case "idleSeconds": return self.idle
       case "windowAlive": return true
       case "fetch": self.fetched += 1; throw ServerFetch.Refused(url: "test")
@@ -288,6 +304,78 @@ struct SessionDriverTests {
     let s = try #require(try await r.current())
     #expect((s["read_ms"] as? NSNumber)?.intValue == (wrong == nil ? 40_000 : 20_000))
     #expect(s["state"] as? String == "active" && (s["escapes"] as? NSNumber)?.intValue == 0)
+  }
+
+  @Test("鼓動の時計は、計測を始めたときに動き出し、終えたら止まる(始めて数秒の計測に 20 秒を付けない)。始め直したら新しい時計")
+  func clockPerSession() async throws {
+    let r = try await Rig()
+    r.driver.tickInterval = 20
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    #expect(r.clocks.isEmpty, "始める前から動いている")
+    for n in 0..<2 {
+      #expect(await r.driver.read() == .started)
+      #expect(r.clocks.count == n + 1 && r.clocks[n].interval == 20)
+      #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
+      r.clocks[n].fire()
+      for _ in 0..<500 where (try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0 { try await Task.sleep(for: .milliseconds(2)) }
+      #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+      await r.driver.end()
+      #expect(r.stopped == Set(0...n))
+    }
+    #expect(try r.books() == ["作りものの本A": 40_000])
+  }
+
+  @Test("始める途中で記録の書き込みに失敗しても、次から始められる。失敗した分は計測に残さない", arguments: 1...4)
+  func startWriteFails(_ n: Int) async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    (r.writes, r.failWrite) = (0, n)
+    let first = await r.driver.read()
+    if r.writes < n { return } // そこまで書かない
+    #expect(first != .started)
+    #expect(try await r.current() == nil && r.driver.live == nil && !r.driver.measuring)
+    #expect(await r.driver.read() == .started)
+    await r.driver.end()
+    #expect(try r.rows("sessions").count == 1)
+  }
+
+  @Test("離脱・戻りの記録の書き込みが1回失敗しても、次の見回りで伝え直し、鼓動も続く", arguments: [1, 2], [true, false])
+  func tellWriteFails(_ n: Int, leaving: Bool) async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    if leaving { (r.writes, r.failWrite) = (0, n) }
+    await r.go(.none)
+    await r.poll()
+    #expect(try await r.current()?["state"] as? String == "escaped")
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 1)
+    if !leaving { (r.writes, r.failWrite) = (0, n) }
+    await r.go(Rig.kindle())
+    await r.poll()
+    #expect(try await r.current()?["state"] as? String == "active")
+    await r.driver.tick()
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+  }
+
+  @Test("鼓動の書き込みが1回失敗しても、次の鼓動から数える。終えるときに失敗しても、次から始められ、読んだ時間は残る")
+  func tickAndEndWriteFail() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    (r.writes, r.failWrite) = (0, 1)
+    await r.driver.tick()
+    await r.driver.tick()
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+    (r.writes, r.failWrite) = (0, 1)
+    await r.driver.end()
+    #expect(await r.driver.read() == .started)
+    await r.driver.end()
+    #expect(try r.rows("sessions").count == 2)
+    #expect(try r.books() == ["作りものの本A": 20_000])
   }
 
   @Test("本を確かめられない間にほかのアプリへ移ったら離脱に数える。戻っても、確かめられるまでは離れたまま")
