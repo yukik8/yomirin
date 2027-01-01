@@ -59,14 +59,41 @@ export function sqlitePorts(sql) {
       ready = null;
       throw err;
     }));
-  const all = async (statement, params = []) => {
+  // まとめて書いている間(BEGIN〜COMMIT)は、ほかの読み書きを待たせる。殻の SQL は1本の接続なので、間に来た書き込みは
+  // 同じ transaction に入り、失敗したときに一緒に戻ってしまう
+  let busy = Promise.resolve();
+  const open = async (statement, params, mode) => {
     await init();
-    return sql(statement, params, 'all');
+    for (let seen = null; seen !== busy; ) {
+      seen = busy;
+      await seen;
+    }
+    return sql(statement, params, mode);
   };
-  const run = async (statement, params = []) => {
-    await init();
-    return sql(statement, params, 'run');
-  };
+  /** fn(raw) の書き込みを1つの transaction にする。raw は待たずに流す口。失敗したら全部戻す。 */
+  function together(fn) {
+    const before = busy;
+    const result = (async () => {
+      await init();
+      await before;
+      await sql('BEGIN', [], 'run');
+      try {
+        const out = await fn(sql);
+        await sql('COMMIT', [], 'run');
+        return out;
+      } catch (err) {
+        await sql('ROLLBACK', [], 'run').catch(() => {});
+        throw err;
+      }
+    })();
+    busy = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+  const all = (statement, params = [], via = open) => via(statement, params, 'all');
+  const run = (statement, params = [], via = open) => via(statement, params, 'run');
 
   const rowOf = (name) => (r) => {
     const value = JSON.parse(r.v);
@@ -75,36 +102,36 @@ export function sqlitePorts(sql) {
   };
 
   /** add(IndexedDB の add): 鍵を振るか、行の鍵で入れる。鍵を返す。 */
-  async function add(name, value) {
+  async function add(name, value, via) {
     const s = STORES[name];
     if (s.auto) {
       const { [s.key]: given, ...rest } = value;
       // 鍵を持った行(書き出しから取り込むとき)はその鍵で入れる。同じ鍵があれば失敗する(IndexedDB の add と同じ)
       const [r] =
         given == null
-          ? await all(`INSERT INTO "${name}" (v) VALUES (?) RETURNING k`, [JSON.stringify(rest)])
-          : await all(`INSERT INTO "${name}" (k, v) VALUES (?, ?) RETURNING k`, [Number(given), JSON.stringify(rest)]);
+          ? await all(`INSERT INTO "${name}" (v) VALUES (?) RETURNING k`, [JSON.stringify(rest)], via)
+          : await all(`INSERT INTO "${name}" (k, v) VALUES (?, ?) RETURNING k`, [Number(given), JSON.stringify(rest)], via);
       return Number(r.k);
     }
-    await run(`INSERT INTO "${name}" (k, v) VALUES (?, ?)`, [String(value[s.key]), JSON.stringify(value)]);
+    await run(`INSERT INTO "${name}" (k, v) VALUES (?, ?)`, [String(value[s.key]), JSON.stringify(value)], via);
     return value[s.key];
   }
 
   /** put(IndexedDB の put): 鍵が同じなら置き換える。鍵を返す。 */
-  async function put(name, value) {
+  async function put(name, value, via) {
     const s = STORES[name];
-    if (s.auto && value[s.key] == null) return add(name, value);
+    if (s.auto && value[s.key] == null) return add(name, value, via);
     const k = s.auto ? Number(value[s.key]) : String(value[s.key]);
     const v = s.auto ? (({ [s.key]: _drop, ...rest }) => rest)(value) : value;
     await run(`INSERT INTO "${name}" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [
       k,
       JSON.stringify(v),
-    ]);
+    ], via);
     return value[s.key];
   }
 
-  async function get(name, key) {
-    const [r] = await all(`SELECT k, v FROM "${name}" WHERE k = ?`, [STORES[name].auto ? Number(key) : String(key)]);
+  async function get(name, key, via) {
+    const [r] = await all(`SELECT k, v FROM "${name}" WHERE k = ?`, [STORES[name].auto ? Number(key) : String(key)], via);
     return r ? rowOf(name)(r) : null;
   }
 
@@ -121,7 +148,19 @@ export function sqlitePorts(sql) {
     return rows.map(rowOf(name));
   }
 
+  const stateRow = (state) => ({ ...state, key: STATE_KEY, updated_at: Date.now() });
+
   const db = {
+    /** まとめて書く(#87)。記録の表も kv も1つの transaction なので、全部入るか何も入らない。kv は値が null なら消す。 */
+    commit: ({ events = [], sessions = [], pages = [], readings = [], state = null, kv: items = {} }) =>
+      together(async (via) => {
+        for (const row of events) await add('events', row, via);
+        for (const row of sessions) await put('sessions', row, via);
+        for (const row of pages) await put('pages', row, via);
+        for (const row of readings) await put('readings', row, via);
+        if (state) await put('state', stateRow(state), via);
+        for (const [k, v] of Object.entries(items)) await (v === null ? dropKey(k, via) : setKey(k, v, via));
+      }),
     // 計測層
     appendEvent: (sessionId, type, payload, t = Date.now()) => add('events', { session_id: sessionId, t, type, payload }),
     pruneEvents: async (before, types) => {
@@ -133,11 +172,12 @@ export function sqlitePorts(sql) {
       );
     },
     putSession: (session) => put('sessions', session),
+    getSession: (sessionId) => get('sessions', sessionId),
     getAllSessions: () => getAll('sessions'),
     getEventsBySession: (sessionId) => byIndex('events', 'by_session', sessionId),
     // 制御層
     getState: async () => withDefaults(await get('state', STATE_KEY)),
-    putState: (state) => put('state', { ...state, key: STATE_KEY, updated_at: Date.now() }),
+    putState: (state) => put('state', stateRow(state)),
     // 記録層
     getPage: (pageId) => get('pages', pageId),
     putPage: (page) => put('pages', page),
@@ -173,6 +213,10 @@ export function sqlitePorts(sql) {
         ? keys
         : [keys];
 
+  const setKey = (k, v, via) =>
+    run(`INSERT INTO "${KV_TABLE}" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [k, JSON.stringify(v)], via);
+  const dropKey = (k, via) => run(`DELETE FROM "${KV_TABLE}" WHERE k = ?`, [String(k)], via);
+
   const kv = {
     get: async (keys) => {
       const want = await keysOf(keys);
@@ -187,14 +231,11 @@ export function sqlitePorts(sql) {
       for (const [k, v] of Object.entries(items)) {
         // undefined は JSON にならない(chrome.storage も undefined の値は置かない)
         if (v === undefined) continue;
-        await run(`INSERT INTO "${KV_TABLE}" (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [
-          k,
-          JSON.stringify(v),
-        ]);
+        await setKey(k, v);
       }
     },
     remove: async (keys) => {
-      for (const k of await keysOf(keys)) await run(`DELETE FROM "${KV_TABLE}" WHERE k = ?`, [String(k)]);
+      for (const k of await keysOf(keys)) await dropKey(k);
     },
     clear: () => run(`DELETE FROM "${KV_TABLE}"`),
   };
@@ -208,15 +249,10 @@ export function sqlitePorts(sql) {
     for (const name of Object.keys(tables)) {
       if (!STORES[name] || name === 'state') throw new Error(`入れられない表: ${name}`);
     }
-    await run('BEGIN');
-    try {
-      for (const [name, rows] of Object.entries(tables)) for (const row of rows) await put(name, row);
-      if (state) await db.putState({ ...(await db.getState()), ...state });
-      await run('COMMIT');
-    } catch (err) {
-      await run('ROLLBACK').catch(() => {});
-      throw err;
-    }
+    await together(async (via) => {
+      for (const [name, rows] of Object.entries(tables)) for (const row of rows) await put(name, row, via);
+      if (state) await put('state', stateRow({ ...withDefaults(await get('state', STATE_KEY, via)), ...state }), via);
+    });
     return Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.length]));
   }
 

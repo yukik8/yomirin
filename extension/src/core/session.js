@@ -41,8 +41,9 @@ import {
 } from './config.js';
 import { dateKey } from './time.js';
 import {
+  commit,
   appendEvent,
-  putSession,
+  getSession,
   getState,
   putState,
   getPage,
@@ -50,7 +51,6 @@ import {
   addQuizAttempt,
   getAllSessions,
   getEventsBySession,
-  putReading,
   pruneEvents,
 } from './db.js';
 import { sha256Hex } from './hash.js';
@@ -80,6 +80,14 @@ const zoom = () => ports.zoom ?? NO_ZOOM;
 // book_progress だけが書くので、別キーなら取りこぼさない。
 const BOOK_POS_KEY = 'bookPosition';
 
+// 書き込みの失敗(#87)。計測の始まり・終わり・出来事は commit でまとめて書き、途中までで止まらないようにする。
+// 終わりは「終える途中」の印(state: ended と ending)→ 記録をまとめて書く → 印を消す、の順。印が残っていれば、次の見張り・
+// 開始・起動で続きを済ませる(settle)。記録が済んだかは sessions の行で分かるので、二重に数えない。
+// 印を書くのにも失敗したときのために、終えると決めたセッションをメモリにも持つ
+let ending = null;
+// 始められずに捨てたのに、消すのにも失敗したセッションの id(無いものとして扱う)
+let dropped = null;
+
 // セッションを閉じたあとに走らせる処理(service-worker.js が、使われ方の要約を送る・#28。
 // 無操作で閉じたら「計測しますか?」の印を外す・#32)。閉じたセッションと終了理由を渡す。
 // 1本の列の外で、待たずに走らせる(送るのを待って次の開始や終了を止めない)
@@ -89,9 +97,14 @@ export function onSessionEnded(fn) {
 }
 
 export async function getCurrent() {
-  const got = await store.get(CURRENT_KEY);
-  return got[CURRENT_KEY] ?? null;
+  const current = (await store.get(CURRENT_KEY))[CURRENT_KEY] ?? null;
+  if (!current || current.session_id === dropped) return null;
+  return current.session_id === ending?.session_id ? { ...ending } : current;
 }
+
+const eventOf = (session, type, payload) => ({ session_id: session.session_id, t: Date.now(), type, payload });
+/** セッションのいまの値を、それと一緒に起きた出来事とまとめて書く。 */
+const save = (session, events = []) => commit({ events, kv: { [CURRENT_KEY]: session } });
 
 function setCurrent(session) {
   if (session === null) return store.remove(CURRENT_KEY);
@@ -184,14 +197,6 @@ async function startSessionImpl(target) {
     backs: 0,
     zoom: null, // 1ページの長さ(#33): 掛けた倍率と、戻すための元の倍率・設定
   };
-  await setCurrent(session);
-  await appendEvent(session.session_id, EventType.SESSION_START, {
-    url_domain: domain,
-    article_len_words: null,
-    theta: session.theta,
-    theta_base: session.theta_base,
-  });
-
   // 記録層: pagesをupsert(読書メモリの台帳。ローカルのみ)
   const page = (await getPage(pageId)) ?? {
     page_id: pageId,
@@ -209,31 +214,50 @@ async function startSessionImpl(target) {
   };
   if (book.title) page.title = book.title;
   page.last_read_at = now;
-  await putPage(page);
+  const started = eventOf(session, EventType.SESSION_START, {
+    url_domain: domain,
+    article_len_words: null,
+    theta: session.theta,
+    theta_base: session.theta_base,
+  });
+  await commit({ events: [started], pages: [page] });
 
-  // 1ページの長さ(#33): 補助の多いうちは、このタブを大きく映して1ページに入る字数を減らす(実効θで決める)。
-  // 掛けたら、Play ブックスがページを組み直すのを待ってから注入する(本文と位置は組み直した後のものを読む)
-  await noteZoom(session, await zoom().apply(target, session.theta));
-  if (session.zoom) {
-    await setCurrent(session);
-    await sleep(PAGE_ZOOM.settleMs);
-  }
-
-  // 重ねた絵(拡張では content script)をつなぐのはセッション保存の後。つないだ絵は起動直後に
-  // GET_STATUSでθを取りに来るため、先につなぐとセッション未保存の瞬間に
-  // 問い合わせが届いて θ=0 になる(ヒントが一枚も出なくなる)。
+  // ここから先で失敗したら、計測を残さない(残すと、次を始められず、読んでいない回が θ に入る・#87)
+  let zoomed = null;
   try {
+    // 1ページの長さ(#33): 補助の多いうちは、このタブを大きく映して1ページに入る字数を減らす(実効θで決める)。
+    // 掛けたら、Play ブックスがページを組み直すのを待ってから注入する(本文と位置は組み直した後のものを読む)
+    zoomed = await zoom().apply(target, session.theta);
+    await noteZoom(session, zoomed);
+    await setCurrent(session);
+    if (session.zoom) await sleep(PAGE_ZOOM.settleMs);
+
+    // 重ねた絵(拡張では content script)をつなぐのはセッション保存の後。つないだ絵は起動直後に
+    // GET_STATUSでθを取りに来るため、先につなぐとセッション未保存の瞬間に
+    // 問い合わせが届いて θ=0 になる(ヒントが一枚も出なくなる)。
     await host().attach(target, session.session_id);
+
+    // 無操作・未復帰の監視(拡張では SW が止まっても alarm で起こされる)と、計測中の印(拡張ではバッジ)
+    await host().watchdog(true);
+    await host().indicator(true);
   } catch (err) {
-    await setCurrent(null); // つなげなかった。セッションを残さない
-    await zoom().restore(target, session.zoom);
+    dropped = session.session_id;
+    await setCurrent(null).catch(() => {});
+    await quietly(() => host().watchdog(false));
+    await quietly(() => host().indicator(false));
+    await zoom().restore(target, zoomed);
     throw err;
   }
-
-  // 無操作・未復帰の監視(拡張では SW が止まっても alarm で起こされる)と、計測中の印(拡張ではバッジ)
-  await host().watchdog(true);
-  await host().indicator(true);
   return session;
+}
+
+/** 画面の片付けなど、失敗しても先へ進むもの。 */
+async function quietly(fn) {
+  try {
+    await fn();
+  } catch {
+    /* 片付けの失敗は、記録を妨げない */
+  }
 }
 
 /**
@@ -243,37 +267,68 @@ async function startSessionImpl(target) {
  */
 async function endSessionImpl(reason, { at = Date.now(), notify = true } = {}) {
   const session = await getCurrent();
-  if (!session || session.state === SessionState.ENDED) return null;
+  if (!session) return null;
+  if (session.state === SessionState.ENDED) {
+    await settle(session);
+    return null;
+  }
 
   // 離脱したまま終わった場合、その離脱時間も「離れていた累計」に足す(すぐ戻ったには数えない)
   if (session.state === SessionState.ESCAPED && session.escaped_at) {
     session.away_total_ms = (session.away_total_ms ?? 0) + Math.max(0, at - session.escaped_at);
   }
-  // 最初に「終了中」を保存する: 終了が二重に走らない(SW の再起動を跨いでも)・
-  // 終了処理の途中に届いた報告でセッションが生き返らない
+  // 読了お祝いは「セッション成功、かつθ>0」のときだけ。演出もθの配下にあり、
+  // θ=0では何も出さない — 補助なし読書時間の定義を汚さないため。
+  // デモ中だけは成功条件を待たず必ず出す(見せるためのモード)。
+  // ページに届けられない終わり方(取り残されたセッション)では出さない — 出していない演出を数えない
+  const celebrate = notify && (succeeded(session) || (await readDemoFlag())) && session.theta > 0;
+  // 最初に「終える途中」を残す: 終了が二重に走らない(SW の再起動を跨いでも)・終了処理の途中に届いた報告で
+  // セッションが生き返らない・記録に失敗したら、あとで同じ理由と時刻で続きから済ませる
   session.state = SessionState.ENDED;
-  await setCurrent(session);
-  let celebrated = false;
+  session.ending = { reason, at, celebrate };
+  ending = session;
+  await quietly(() => setCurrent(session));
+  await quietly(() => host().indicator(false));
   try {
-    const ended = await finishSession(session, reason, { at, notify });
-    celebrated = ended.celebrate;
-    return ended;
+    return await record(session);
   } finally {
-    // 記録の書き込みが途中で失敗しても、セッションは必ず閉じる(次の開始・全消去を塞がない)
-    await setCurrent(null);
+    // 記録に失敗しても、画面は片付ける。タブが既に無ければそれでよい
+    if (notify) {
+      await quietly(() => host().send(session.tab_id, { type: 'rs_stop', celebrate, read_min: Math.round(session.read_ms / 60_000) }));
+    }
     // 1ページの長さ(#33)を元の倍率に戻す(本人が途中で変えていたら触らない)。お祝いは出し終えてから
-    await zoom().restoreLater(session.tab_id, session.zoom, celebrated ? PAGE_ZOOM.afterCelebrateMs : 0);
-    afterEnd(session, reason);
+    await zoom().restoreLater(session.tab_id, session.zoom, celebrate ? PAGE_ZOOM.afterCelebrateMs : 0);
   }
 }
 
-/** 終了の本体: 記録・制御器・content script への片付けの依頼。 */
-async function finishSession(session, reason, { at, notify }) {
-  await host().watchdog(false);
-  await host().indicator(false);
+/** 終える途中で止まっていたセッションの記録を済ませる(画面の片付けは済んでいる)。まだ書けなければ投げ、次の機会に残す。 */
+async function settle(session) {
+  session.ending ??= { reason: EndReason.CLOSE, at: session.last_event_at ?? Date.now(), celebrate: false };
+  await record(session);
+}
 
-  const success =
-    session.read_ms >= SUCCESS.minReadMs && session.escapes <= SUCCESS.maxEscapes;
+/** 成功条件(SUCCESS)を満たしたか。 */
+const succeeded = (session) => session.read_ms >= SUCCESS.minReadMs && session.escapes <= SUCCESS.maxEscapes;
+
+/**
+ * 終了の本体: 集計・読んだ区間・本の累計・θ を、まとめて1回だけ記録する。もう記録してあれば(記録のあと、印を消す前に
+ * 止まっていた)、印を消すだけ。
+ */
+async function record(session) {
+  const { reason, at, celebrate } = session.ending;
+  const done = (await getSession(session.session_id)) !== null;
+  const ended = done ? null : await recordOnce(session, reason, { at, celebrate });
+  if (done) await commit({ kv: { [CURRENT_KEY]: null, [BOOK_POS_KEY]: null } });
+  ending = null;
+  await quietly(() => host().watchdog(false)); // 記録が済むまでは見張りを残し、続きを済ませに来させる
+  afterEnd(session, reason);
+  return ended;
+}
+
+async function recordOnce(ended, reason, { at, celebrate }) {
+  const session = { ...ended }; // 書けなければやり直すので、渡されたものは書き換えない
+  const events = [];
+  const success = succeeded(session);
   // 読む速さの要約(ページごとの語数/分)。S の steady 項と、ダッシュボードの事実表示に使う
   const pace = paceSummary(session.pace_samples);
   session.pace_cv = pace?.cv ?? null;
@@ -281,25 +336,14 @@ async function finishSession(session, reason, { at, notify }) {
   const stability = stabilityScore(session, reason);
   session.stability = stability;
 
-  // 読了お祝いは「セッション成功、かつθ>0」のときだけ。演出もθの配下にあり、
-  // θ=0では何も出さない — 補助なし読書時間の定義を汚さないため。
-  // デモ中だけは成功条件を待たず必ず出す(見せるためのモード)。
-  // ページに届けられない終わり方(取り残されたセッション)では出さない — 出していない演出を数えない
-  const demoEnabled = await readDemoFlag();
-  const celebrate = notify && (success || demoEnabled) && session.theta > 0;
   if (celebrate) {
     session.effects_shown += 1;
-    await appendEvent(session.session_id, EventType.EFFECT_SHOWN, {
-      effect_id: 'session_success',
-    });
+    events.push(eventOf(session, EventType.EFFECT_SHOWN, { effect_id: 'session_success' }));
   }
-
-  await appendEvent(session.session_id, EventType.SESSION_END, {
-    reason,
-    read_ms: session.read_ms,
-    completion_pct: session.completion_pct,
-  });
-  const record = {
+  events.push(
+    eventOf(session, EventType.SESSION_END, { reason, read_ms: session.read_ms, completion_pct: session.completion_pct }),
+  );
+  const row = {
     session_id: session.session_id,
     date: dateKey(session.started_at),
     started_at: session.started_at,
@@ -328,68 +372,50 @@ async function finishSession(session, reason, { at, notify }) {
     fast_pages: pace?.fast ?? 0,
     backs: session.backs ?? 0,
   };
-  await putSession(record);
-
-  // 読む速さの持ち越し(v0.24): 次のセッションの最初のページから、速さに合わせた出し方ができるように。
-  // 制御には使わない(state.pace は content script が GET_STATUS で読むだけ)
-  if (pace && pace.pages >= 2) {
-    try {
-      const st = await getState();
-      st.pace = blendPace(st.pace, pace, PAGE_EVENTS.paced.priorWeight);
-      await putState(st);
-    } catch {
-      /* 持ち越せなくても終了処理は続ける */
-    }
-  }
 
   // 記録層: 読んだ区間(Play ブックスで位置が読めたセッションだけ)
-  const endedAt = at;
   const bookPos = await readBookPos(session.session_id);
-  await store.remove(BOOK_POS_KEY);
   // 読了: このセッションで、1ページずつ進んで最後のページに着いた(pager の book_end)。
   // スライダーや目次で最後へ飛んだ・最後のページで開き直した、では読了にしない
   const reachedEnd = Boolean(session.book_end_at);
+  const past = await getEventsBySession(session.session_id);
+  const readings = [];
   if (bookPos && session.page_id) {
-    try {
-      const events = await getEventsBySession(session.session_id);
-      await putReading({
-        session_id: session.session_id,
-        page_id: session.page_id,
-        date: dateKey(session.started_at),
-        started_at: session.started_at,
-        ended_at: endedAt,
-        range: {
-          from: bookPos.from,
-          to: bookPos.page,
-          furthest: bookPos.furthest,
-          total: bookPos.total,
-        },
-        page_turns: events.filter((e) => e.type === EventType.PAGE_TURN).length,
-        read_ms: session.read_ms,
-        reached_end: reachedEnd,
-      });
-    } catch {
-      /* 記録失敗は終了処理を妨げない */
-    }
+    readings.push({
+      session_id: session.session_id,
+      page_id: session.page_id,
+      date: dateKey(session.started_at),
+      started_at: session.started_at,
+      ended_at: at,
+      range: {
+        from: bookPos.from,
+        to: bookPos.page,
+        furthest: bookPos.furthest,
+        total: bookPos.total,
+      },
+      page_turns: past.filter((e) => e.type === EventType.PAGE_TURN).length,
+      read_ms: session.read_ms,
+      reached_end: reachedEnd,
+    });
   }
 
   // 記録層: pagesへ累計を積む
-  if (session.page_id) {
-    try {
-      const page = await getPage(session.page_id);
-      if (page) {
-        page.read_count += 1;
-        page.total_read_ms += session.read_ms;
-        page.best_completion_pct = Math.max(page.best_completion_pct, session.completion_pct);
-        page.last_read_at = endedAt;
-        if (bookPos) page.book_position = { page: bookPos.page, total: bookPos.total };
-        if (reachedEnd && !page.finished_at) page.finished_at = endedAt;
-        await putPage(page);
-      }
-    } catch {
-      /* 記録失敗は終了処理を妨げない */
-    }
+  const pages = [];
+  const page = session.page_id ? await getPage(session.page_id) : null;
+  if (page) {
+    page.read_count += 1;
+    page.total_read_ms += session.read_ms;
+    page.best_completion_pct = Math.max(page.best_completion_pct, session.completion_pct);
+    page.last_read_at = at;
+    if (bookPos) page.book_position = { page: bookPos.page, total: bookPos.total };
+    if (reachedEnd && !page.finished_at) page.finished_at = at;
+    pages.push(page);
   }
+
+  // 読む速さの持ち越し(v0.24): 次のセッションの最初のページから、速さに合わせた出し方ができるように。
+  // 制御には使わない(state.pace は content script が GET_STATUS で読むだけ)
+  let st = await getState();
+  if (pace && pace.pages >= 2) st.pace = blendPace(st.pace, pace, PAGE_EVENTS.paced.priorWeight);
 
   // W3: タペリング制御器。セッションの成否で基準θを乗算的に動かす。
   // 本人には通知しない(気づかれない速度で減らす)。変化はtheta_updateとして記録。
@@ -398,7 +424,6 @@ async function finishSession(session, reason, { at, notify }) {
   if (CONTROLLER.enabled) {
     try {
       const now = Date.now();
-      const st = await getState();
       // 固定則(fixed)か閾値推定(staircase)か。切り替えは config の CONTROLLER.policy だけ。
       // 固定則のあいだも、階段法の事後分布だけは並走で更新して残す(θ は動かさない。切り替えたとき、
       // それまでの成否から始められる・#3)
@@ -417,40 +442,45 @@ async function finishSession(session, reason, { at, notify }) {
           ? // 再展開からの再卒業: ベースラインは最初の卒業のものを使い続ける
             { ...st.homeostat, active: false, graduated_at: now }
           : // 卒業の瞬間: 見守りのベースライン(直近4週の補助なし読書時間の週平均)を記録
-            { baseline: await unassistedWeeklyAvgMin(), active: false, graduated_at: now };
+            { baseline: await unassistedWeeklyAvgMin(row), active: false, graduated_at: now };
       }
       // 卒業後(と再展開中)の見守り
       if (next.theta === 0 || next.homeostat?.active) {
-        const after = applyHomeostat(next, await unassistedWeeklyAvgMin(), now);
+        const after = applyHomeostat(next, await unassistedWeeklyAvgMin(row), now);
         if (after.theta !== next.theta) {
           reason = after.homeostat.active ? 'homeostat_redeploy' : 'homeostat_recover';
         }
         next = after;
       }
       if (next.theta !== st.theta || reason === 'explore_hold') {
-        await appendEvent(session.session_id, EventType.THETA_UPDATE, {
-          from: st.theta,
-          to: next.theta,
-          reason,
-        });
+        events.push(eventOf(session, EventType.THETA_UPDATE, { from: st.theta, to: next.theta, reason }));
       }
-      await putState(next);
+      st = next;
       control = { theta_after: next.theta, controller_reason: reason };
     } catch {
       /* 制御の失敗は終了処理を妨げない */
     }
   }
 
+  await commit({
+    events,
+    sessions: [row],
+    readings,
+    pages,
+    state: st,
+    kv: { [CURRENT_KEY]: null, [BOOK_POS_KEY]: null },
+  });
+
   // 使われ方の要約(#28): 同意があれば、この回の要約を送り待ちに積む。送るのはセッションを閉じたあと(afterEnd)。
   // 行の項目は telemetry.js の表のとおりで、本・本文・問いの中身は入らない。制御器には何も戻らない
   try {
     if (await readTelemetryConsent()) {
       await queueTelemetry(
-        sessionRow(record, {
+        sessionRow(row, {
           ext: ports.env.version(),
           userAgent: ports.env.userAgent(),
           ...control,
-          ...sessionCounts(await getEventsBySession(session.session_id)),
+          ...sessionCounts([...past, ...events]),
           position_read: Boolean(bookPos),
           reached_end: reachedEnd,
         }),
@@ -468,19 +498,6 @@ async function finishSession(session, reason, { at, notify }) {
     /* 掃除の失敗は終了処理を妨げない */
   }
 
-  // content scriptに片付けを頼む。タブが既に無ければそれでよい。
-  if (notify) {
-    try {
-      await host().send(session.tab_id, {
-        type: 'rs_stop',
-        celebrate,
-        read_min: Math.round(session.read_ms / 60_000),
-      });
-    } catch {
-      /* タブclose済み */
-    }
-  }
-
   return { ...session, state: SessionState.ENDED, success, reason, celebrate };
 }
 
@@ -493,6 +510,7 @@ async function onReportImpl(event, payload, from, sessionId) {
 
   const now = Date.now();
   session.last_event_at = now;
+  const events = []; // この報告で起きた出来事。いまの値と一緒に書く
 
   switch (event) {
     case 'content_ready':
@@ -524,9 +542,9 @@ async function onReportImpl(event, payload, from, sessionId) {
           : SESSION.dwellTickMs;
         session.last_dwell_at = now;
         session.longest_streak_ms = Math.max(session.longest_streak_ms ?? 0, session.cur_streak_ms);
-        await appendEvent(session.session_id, EventType.DWELL_TICK, {
+        events.push(eventOf(session, EventType.DWELL_TICK, {
           visible_paragraph_range: payload.visible_paragraph_range ?? null,
-        });
+        }));
       }
       break;
 
@@ -599,7 +617,7 @@ async function onReportImpl(event, payload, from, sessionId) {
       const d = Number.isFinite(Number(payload.d)) ? Math.min(1, Math.max(0, Number(payload.d))) : null;
       if (!Array.isArray(session.pace_samples)) session.pace_samples = [];
       if (session.pace_samples.length < PACE.maxSamples) session.pace_samples.push({ words, ms, d });
-      await appendEvent(session.session_id, EventType.PAGE_READ, { words, ms, d, turn: turnOf(payload.turn) });
+      events.push(eventOf(session, EventType.PAGE_READ, { words, ms, d, turn: turnOf(payload.turn) }));
       break;
     }
 
@@ -609,35 +627,35 @@ async function onReportImpl(event, payload, from, sessionId) {
       if (session.site !== 'play_books') {
         session.completion_pct = Math.max(session.completion_pct, payload.completion_pct ?? 0);
       }
-      await appendEvent(session.session_id, EventType.SCROLL, {
+      events.push(eventOf(session, EventType.SCROLL, {
         depth_pct: payload.depth_pct ?? 0,
-      });
+      }));
       break;
 
     case EventType.HINT_SHOWN:
       session.hints_shown += 1;
-      await appendEvent(session.session_id, EventType.HINT_SHOWN, {
+      events.push(eventOf(session, EventType.HINT_SHOWN, {
         hint_id: payload.hint_id,
         kind: payload.kind ?? 'canned',
         // くま・うんちくの出し方(v0.24): めくった直後(turn)か、読む速さに合わせて(paced)か
         ...(payload.timing ? { timing: payload.timing } : {}),
-      });
+      }));
       break;
 
     case EventType.HINT_CLICKED:
-      await appendEvent(session.session_id, EventType.HINT_CLICKED, {
+      events.push(eventOf(session, EventType.HINT_CLICKED, {
         hint_id: payload.hint_id,
-      });
+      }));
       break;
 
     case EventType.QUIZ_ANSWERED: {
       // 突然クイズの作ったページ(このセッションで何ページ目か)と、何ページ前に読んだか(#60)。他の出し方では null
       const source = { source_turn: turnOf(payload.source_turn), turns_ago: turnOf(payload.turns_ago) };
-      await appendEvent(session.session_id, EventType.QUIZ_ANSWERED, {
+      events.push(eventOf(session, EventType.QUIZ_ANSWERED, {
         quiz_id: payload.quiz_id ?? null,
         correct: payload.correct === true,
         ...source,
-      });
+      }));
       // 記録層: 回答の記録
       try {
         await addQuizAttempt({
@@ -665,18 +683,18 @@ async function onReportImpl(event, payload, from, sessionId) {
 
     case EventType.QUIZ_DRAW:
       // めくるたびの突然クイズの抽選(#60): 実際に使った確率と、0 のときの理由。記録だけで、数には入れない
-      await appendEvent(session.session_id, EventType.QUIZ_DRAW, drawDetail(payload));
+      events.push(eventOf(session, EventType.QUIZ_DRAW, drawDetail(payload)));
       break;
 
     case EventType.EFFECT_SHOWN: // レア演出・めくりの演出など。補助の一種として数える
       session.effects_shown += 1;
-      await appendEvent(session.session_id, EventType.EFFECT_SHOWN, effectDetail(payload));
+      events.push(eventOf(session, EventType.EFFECT_SHOWN, effectDetail(payload)));
       break;
 
     default:
       return; // 未知の報告は捨てる
   }
-  await setCurrent(session);
+  await save(session, events);
 }
 
 /**
@@ -685,8 +703,7 @@ async function onReportImpl(event, payload, from, sessionId) {
  */
 async function onPageTurn(session) {
   session.last_event_at = Date.now();
-  await appendEvent(session.session_id, EventType.PAGE_TURN, {});
-  await setCurrent(session);
+  await save(session, [eventOf(session, EventType.PAGE_TURN, {})]);
   try {
     await host().send(session.tab_id, { type: 'rs_page_turn' });
   } catch {
@@ -699,6 +716,10 @@ async function onWatchdogImpl() {
   const session = await getCurrent();
   if (!session) {
     await host().watchdog(false); // 迷子の見張りを掃除
+    return;
+  }
+  if (session.state === SessionState.ENDED) {
+    await settle(session); // 終えるときに記録できなかった分
     return;
   }
   // 窓を閉じた知らせを取りこぼしていたら(SW の停止中など)、最後の記録の時点で閉じる
@@ -721,7 +742,7 @@ async function recoverImpl() {
   const session = await getCurrent();
   if (!session) return;
   if (session.state === SessionState.ENDED) {
-    await setCurrent(null); // 終了処理の途中で止まっていた
+    await settle(session); // 終了処理の途中で止まっていた
     await zoom().restore(session.tab_id, session.zoom);
     return;
   }
@@ -741,7 +762,7 @@ async function setThetaImpl(value) {
   await putState(state);
 
   const session = await getCurrent();
-  if (session) {
+  if (session && session.state !== SessionState.ENDED) {
     session.theta_base = clamped;
     session.theta = clamped; // 手動時はノイズなしの直値(ダイヤルの体感確認用)
     await noteZoom(session, await zoom().retune(session.tab_id, session.zoom ?? null, clamped));
@@ -756,8 +777,8 @@ async function setThetaImpl(value) {
 }
 
 /** 補助なし読書時間の週平均(直近4週・分)。ホメオスタットの入力。 */
-async function unassistedWeeklyAvgMin() {
-  const sessions = await getAllSessions();
+async function unassistedWeeklyAvgMin(latest) {
+  const sessions = [...(await getAllSessions()), latest]; // latest: いま終えた回(まだ書いていない)
   const cutoff = Date.now() - CONTROLLER.homeostatWindowWeeks * 7 * 86_400_000;
   let ms = 0;
   for (const s of sessions) {
@@ -774,22 +795,20 @@ async function escape(session, toDomain) {
   session.last_event_at = session.escaped_at;
   session.escapes += 1;
   session.cur_streak_ms = 0; // 離脱で連続は途切れる
-  await appendEvent(session.session_id, EventType.TAB_ESCAPE, { to_domain: toDomain });
-  await setCurrent(session);
+  await save(session, [eventOf(session, EventType.TAB_ESCAPE, { to_domain: toDomain })]);
 }
 
 async function returnFromEscape(session) {
   if (session.state !== SessionState.ESCAPED) return;
   const now = Date.now();
   const awayMs = now - session.escaped_at;
-  await appendEvent(session.session_id, EventType.TAB_RETURN, { away_ms: awayMs });
   // S の素材: 離れていた累計と、すぐ戻った回数
   session.away_total_ms = (session.away_total_ms ?? 0) + awayMs;
   if (awayMs <= STABILITY.quickReturnMs) session.quick_returns = (session.quick_returns ?? 0) + 1;
   session.state = SessionState.ACTIVE;
   session.escaped_at = null;
   session.last_event_at = now;
-  await setCurrent(session);
+  await save(session, [eventOf(session, EventType.TAB_RETURN, { away_ms: awayMs })]);
 }
 
 // ---- 1本の列に並べる ---------------------------------------------------------
@@ -822,7 +841,7 @@ export const startSession = serial(startSessionImpl);
 // 「計測しますか?」の「はい」(#32)。セッションが無いときだけ始める(ページ側から、ほかのタブの
 // セッションを終わらせない)。あれば null。確かめてから始めるまでを列の中で1つにする
 export const startSessionIfIdle = serial(async (target) =>
-  (await getCurrent()) ? null : startSessionImpl(target),
+  (await getCurrent().then((s) => s && s.state !== SessionState.ENDED)) ? null : startSessionImpl(target),
 );
 export const endSession = serial(endSessionImpl);
 export const onReport = serial(onReportImpl);
