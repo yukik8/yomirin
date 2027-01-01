@@ -21,6 +21,16 @@ public struct ReadingApp: Sendable, Equatable {
   /// 窓の題に書名が出ないので、窓の帯を読んで見分ける(Kindle)。
   public var readsBands: Bool { site == "kindle" }
 
+  /// 本文を探すときに外す、窓の上と下の帯(pt)。Kindle は窓の題・柱(上から 61〜73pt)とページ表示(下から 24〜35pt)、
+  /// Chrome は題とタブとアドレスの欄、ほかは窓の題と道具の帯。
+  public var bodyInsets: BodyInsets {
+    switch site {
+    case "kindle": BodyInsets(top: 90, bottom: 50)
+    case "play_books": BodyInsets(top: 90, bottom: 0)
+    default: BodyInsets(top: 52, bottom: 0)
+    }
+  }
+
   public static func == (a: ReadingApp, b: ReadingApp) -> Bool { a.site == b.site }
 }
 

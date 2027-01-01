@@ -37,50 +37,67 @@ public enum BookBands {
 
   /// 撮る帯の高さ(pt)。上は窓の題と柱、下はページと %(本文の下の端にかからない高さ)。
   static let topHeight: CGFloat = 120
+  /// 柱(書名)が出る帯の下の端(pt)。ここより下は本文(ReadingApps の本文の上の余白と同じ)
+  static let headerBottom: CGFloat = 90
   static let bottomHeight: CGFloat = 50
-
-  /// 柱(書名)が出る帯の下の端(pt)。前と同じ絵かを見るのはここまで(下は本文なので、めくるたびに替わる)
-  static let titleBottom: CGFloat = 90
 
   /// 絵の中の文字を読む(テストでは作りものに替える)。
   public typealias Recognize = @MainActor (_ image: CGImage, _ rect: CGRect) async throws -> [Line]
 
   /// 計測中の本の窓の帯を読む。撮るのは必ず入口(CaptureGate)から。文字認識は重い(帯1本で 0.2 秒ほど)ので、
-  /// 上の帯の柱と下の帯の絵がどちらも前と同じなら読み直さない。計測が終わったら forget で絵も字も捨てる。
+  /// 始めた本だと確かめられたときの柱の絵を1組だけ覚え、柱が同じ絵の間は、その書名のままとする(ページをめくっても柱の絵は
+  /// 替わらない)。読めなかった・違う・似ているだけの結果は覚えず、次に見たときに必ず読み直す。計測が終わったら forget で捨てる。
   @MainActor
   public final class Reader {
     private let gate: CaptureGate
     private let recognize: Recognize
-    private var last: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
+    /// 帯1本の文字認識を待つ長さ(ふつうは 0.2 秒ほど。初めの1回は読み込みで遅い)
+    var limit: Duration = .seconds(10)
+    private var known: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
 
     public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.lines(in: $0, rect: $1) }) {
       self.gate = gate
       self.recognize = recognize
     }
 
-    public func forget() { last = nil }
+    public func forget() { known = nil }
 
     /// 下の帯で本の窓かを、上の帯で書名を読む。書名は毎回確かめる(同じ窓で本が替わったのを見落とさない)。
-    public func read(_ pass: CaptureGate.Pass) async throws -> Info {
+    /// book は始めた本の書名。nil なら、ここで読めた書名が始めた本になる(「読む」を押したとき)。
+    public func read(_ pass: CaptureGate.Pass, book: String? = nil) async throws -> Info {
       let bottom = try await gate.shoot(pass, .bottom(bottomHeight))
       let top = try await gate.shoot(pass, .top(topHeight))
-      return try await read(pass, top: top, bottom: bottom)
+      return try await read(pass, top: top, bottom: bottom, book: book)
     }
 
-    func read(_ pass: CaptureGate.Pass, top: Shot, bottom: Shot) async throws -> Info {
+    /// 窓全体を撮った1枚から読む。本文と書名が同じ瞬間の絵なので、「この本文はこの本のもの」と言える。
+    func read(_ pass: CaptureGate.Pass, whole: Shot, book: String?) async throws -> Info {
+      guard let top = whole.crop(.top(topHeight)), let bottom = whole.crop(.bottom(bottomHeight)) else { return Info() }
+      return try await read(pass, top: top, bottom: bottom, book: book)
+    }
+
+    private func seen(_ band: Shot) async throws -> [Line] {
+      let recognize = self.recognize, image = band.enlarged().image
+      return try await within(limit) { try await recognize(image, band.rect) }
+    }
+
+    func read(_ pass: CaptureGate.Pass, top: Shot, bottom: Shot, book: String?) async throws -> Info {
       let size = bottom.window
-      let tp = BookBands.pixels(top.image, rows: Int(titleBottom * top.scale)), bp = BookBands.pixels(bottom.image)
-      if let last, last.pass == pass, last.size == size, last.top == tp, last.bottom == bp { return last.info }
-      var info = parse(top: [], bottom: try await recognize(bottom.image, bottom.rect), width: size.width)
-      if info.isBook, let last, last.pass == pass, last.size == size, last.top == tp, last.info.isBook, last.info.chromeHeight == info.chromeHeight {
-        info.title = last.info.title // めくっただけ(下の帯だけが替わった)。柱の絵は同じ
-      } else if info.isBook {
-        let lines = try await recognize(top.image, top.rect)
-        info.title = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
+      let tp = BookBands.pixels(top.image, rows: Int(headerBottom * top.scale)), bp = BookBands.pixels(bottom.image)
+      let same = known.flatMap { $0.pass == pass && $0.size == size && $0.top == tp ? $0 : nil }
+      if let same, same.bottom == bp { return same.info }
+      var info = parse(top: [], bottom: try await seen(bottom), width: size.width)
+      if info.isBook {
+        if let same {
+          info.title = same.info.title
+        } else {
+          let lines = try await seen(top)
+          info.title = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
+        }
       }
       // 読んでいる間に終わっていたら、何も残さず、結果も渡さない
       guard gate.isOpen(pass) else { throw CaptureGate.Refused.closed }
-      last = (pass, size, tp, bp, info)
+      if info.isBook, let t = info.title, book.map({ BookIdentity.sameBook($0, t) }) ?? true { known = (pass, size, tp, bp, info) }
       return info
     }
   }
@@ -125,12 +142,15 @@ public enum BookBands {
     info.isBook = !chrome.isEmpty
     if info.isBook { info.chromeHeight = chrome.reduce(0, +) / CGFloat(chrome.count) }
     guard let h = info.chromeHeight ?? chromeHeight else { return info }
+    // 書名(柱)は、本文より上の帯(headerBottom まで)の真ん中の行。字はページの行より少し大きいことがある
+    // (字の大きさの設定で 1.2〜1.5 倍)。大きすぎる行(章の見出し)と小さすぎる行(ふりがな)は外す
     info.title = top
       .filter { line in
         let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !t.isEmpty && t.lowercased() != "kindle"
           && abs(line.box.midX - width / 2) <= width * 0.06
-          && abs(line.box.height - h) <= h * 0.3
+          && line.box.maxY <= headerBottom
+          && line.box.height >= h * 0.7 && line.box.height <= h * 2
       }
       .min { $0.box.minY < $1.box.minY }
       .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
