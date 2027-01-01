@@ -1,5 +1,8 @@
 package yomirin.shell
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -300,6 +303,16 @@ class SessionDriverTest {
     driver.end()
     assertEquals(1, rows("sessions").single().getInt("escapes"))
     assertEquals(2, rows("events").count { it.getString("type") == "tab_escape" })
+  }
+
+  @Test fun `「はい」と「読む」が重なっても、始まるのは1つだけ`() = rig {
+    ready()
+    val key = prompts.last()!!.key
+    val got = coroutineScope { listOf(async { driver.answeredYes(key) }, async { driver.read() }, async { driver.read() }).awaitAll() }
+    assertEquals(listOf(Start.STARTED, Start.BUSY, Start.BUSY), got)
+    assertEquals(1, rows("events").count { it.getString("type") == "session_start" })
+    driver.end()
+    assertEquals(1, rows("sessions").size)
   }
 
   @Test fun `触れたかを見られなければ、始めない`() = rig {
