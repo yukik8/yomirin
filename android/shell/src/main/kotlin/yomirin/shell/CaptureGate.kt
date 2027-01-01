@@ -1,0 +1,71 @@
+// 画面を撮ってよいか(#79)。端末の API に触らない。Mac の CaptureGate にあたる。
+//
+// 守ること: **撮るのは、計測中で、始めた読書アプリが前にある間だけ**(不変条件 2・約束 11)。画面の共有の許しが生きていても、
+// それ以外の間は絵を受け取らない。迷ったら撮らない側に倒す。
+//   - 共有の許しは、計測を始める前にもらう(「はい」→ 共有の画面 → 計測)。もらったのに計測が始まらなければ、START_MS で手放す
+//   - 計測が終わったら、共有ごと終わらせる
+//   - 共有が切れた(本人が止めた・画面のロック・ほかのアプリの共有)ら、撮るのをやめる。計測は続く(時間と離脱だけ)。同じ許しでは
+//     撮り直せないので、次の計測まで戻らない
+//   - 初めに断られたときも、計測は同じ形で始まる
+
+package yomirin.shell
+
+class CaptureGate(private val upMs: () -> Long) {
+  /** 1回の計測の印。前の計測の絵が、次の計測に混ざらないようにする。 */
+  class Pass internal constructor()
+
+  private var grantedAt: Long? = null
+  private var reading = false
+  private var visible = true
+
+  /** 開いている印。計測が始まっていない・共有が無いなら null。 */
+  var pass: Pass? = null
+    private set
+
+  /** 共有を持っているか(持っていれば、端末には「共有中」の印が出ている)。 */
+  val sharing: Boolean get() = grantedAt != null || pass != null
+
+  /** いま、絵を受け取ってよいか。 */
+  val shooting: Boolean get() = pass != null && reading && visible
+
+  /** 本人が共有を許した。計測はこのあと始まる。 */
+  fun granted() {
+    pass = null
+    visible = true
+    grantedAt = upMs()
+  }
+
+  /** 計測が始まった。許しがあれば、印を出す。 */
+  fun started(): Pass? {
+    if (grantedAt == null) return null
+    grantedAt = null
+    return Pass().also { pass = it }
+  }
+
+  /** 始めた読書アプリが前にあると、いま分かっているか。 */
+  fun reading(on: Boolean) {
+    reading = on
+  }
+
+  /** 共有しているアプリが見えているか(1つのアプリだけを共有しているとき、端末が知らせる)。 */
+  fun visible(on: Boolean) {
+    visible = on
+  }
+
+  /** 計測が終わった・始められなかった・共有が切れた。真なら、持っていた共有を手放す。 */
+  fun close(): Boolean = sharing.also {
+    grantedAt = null
+    pass = null
+  }
+
+  /** 許しをもらったまま、計測が始まらない。手放すべきなら真。 */
+  fun overdue(): Boolean = grantedAt?.let { upMs() - it > START_MS } == true
+
+  /** この印で撮った絵を、いま使ってよいか(撮ってから縮めるまでの間に、終わった・離れた・次の計測になったものは捨てる)。 */
+  fun accepts(p: Pass): Boolean = p === pass && shooting
+
+  companion object {
+    /** 共有の画面を閉じてから、読書アプリが前に戻り、計測が始まるまで待つ長さ。 */
+    const val START_MS = 15_000L
+  }
+}
