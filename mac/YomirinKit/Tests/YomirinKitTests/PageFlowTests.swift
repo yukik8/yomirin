@@ -724,6 +724,40 @@ struct PageFlowTests {
     #expect(f.turns == 2)
   }
 
+  @Test("一覧をページと取り違えた1枚を確かめている間に本へ戻っても、めくりを数えない。別のページへ戻ったら1回", arguments: [23, 20])
+  func backWhileChecking(_ back: Int) async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    #expect(f.turns == 1)
+    let last = f.r.screen.scenes.last!
+    f.show("作りものの本A", page: 24)
+    let opening = f.r.screen.scenes.last!.frame
+    f.r.screen.showOverview("作りものの本A", page: 23)
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = opening
+    var checking = false, go = false
+    f.r.screen.duringRead = {
+      checking = true
+      while !go { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+    await f.steps(3, settle: false)
+    await f.until { checking }
+    if back == 23 { f.r.screen.scenes.append(last) } else { f.show("作りものの本A", page: back) }
+    await f.steps(4, settle: false) // 一覧の1枚は、まだ確かめ終わっていない
+    go = true
+    await f.idle()
+    f.r.screen.duringRead = nil
+    await f.r.poll()
+    await f.steps(4)
+    #expect(f.turns == (back == 23 ? 1 : 2))
+    #expect(f.texts.last == (back == 23 ? "?" : "作りものの本A・\(back)")) // 足し直した同じ絵には名前が付かない。読み直してはいる
+    f.show("作りものの本A", page: 22)
+    await f.steps(4)
+    #expect(f.turns == (back == 23 ? 2 : 3))
+  }
+
   @Test("似た書名の別の本に替えたら: めくりも字も使わず待つ。元の本に戻れば続き", arguments: [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two")])
   func lookalike(_ a: String, _ b: String) async throws {
     let f = try await FlowRig()

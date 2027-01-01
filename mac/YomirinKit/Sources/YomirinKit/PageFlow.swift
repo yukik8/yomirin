@@ -169,13 +169,14 @@ public final class PageFlow {
     }
     // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
     guard b.layout == layout else { return }
-    watcher.confirm(b.pass, b.frame)
+    let moved = watcher.confirm(b.pass, b.frame)
     seenPlace = place
     (sideways, inRow) = (0, 0)
     for e in b.events {
       switch e {
       case .text(let r): send(b.session, ["type": "rs_text", "rect": r.dict])
       case .turn:
+        guard moved else { break } // 比べた1枚が捨てられていた。前に確かめたページのまま
         AppModel.debug("めくり")
         _ = try? await core("onTurn", [b.pass.windowID, b.session])
       case .page(let r):

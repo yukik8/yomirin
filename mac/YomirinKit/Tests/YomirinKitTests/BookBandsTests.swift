@@ -103,43 +103,75 @@ struct BookBandsTests {
     #expect(at("23ページ中の3ページ目", 144, 108) == nil)
   }
 
-  @Test("広い帯は、どの 420pt の行も切れ端のどれかに丸ごと入るように分ける。狭い帯は分けない", arguments: [900, 1173, 1400, 1900, 2560, 3440] as [CGFloat])
+  @Test("広い帯は、どの 500pt の行も切れ端のどれかに丸ごと入るように分ける。狭い帯は分けない", arguments: [900, 1001, 1173, 1400, 1900, 2560, 3440] as [CGFloat])
   func tiles(_ width: CGFloat) {
     let xs = BookBands.tiles(width)
-    #expect(xs.first == 0 && (xs.count == 1) == (width <= 1200))
+    #expect(xs.first == 0 && (xs.count == 1) == (width <= 1000))
     guard xs.count > 1 else { return }
-    #expect(xs.last == width - 1200)
-    for x in stride(from: CGFloat(0), through: width - 420, by: 10) { #expect(xs.contains { x >= $0 && x + 420 <= $0 + 1200 }) }
+    #expect(xs.last == width - 1000)
+    for x in stride(from: CGFloat(0), through: width - 500, by: 10) { #expect(xs.contains { x >= $0 && x + 499 <= $0 + 1000 }) }
   }
 
-  @Test("重ねた所で2度読んだ行は1つにし、切れた行より丸ごと読めた行を採る。別の行は残す")
+  @Test("重ねた所で2度読んだ行は1つにし、切れた行より丸ごと読めた行を採る。どこでも切れた行は、範囲をつなぐ。別の行は残す")
   func merged() {
-    let cut = L("23ページ中の11ペー", CGRect(x: 1_050, y: 20, width: 90, height: 10)), full = L("23ページ中の11ページ目", CGRect(x: 1_050, y: 20, width: 113, height: 10))
-    let again = L("23ページ中の1ページ目", CGRect(x: 1_051, y: 20, width: 112, height: 10)), other = L("44%", CGRect(x: 1_735, y: 20, width: 23, height: 10))
-    let below = L("本文", CGRect(x: 1_050, y: 50, width: 40, height: 10))
-    #expect(Set(BookBands.merged([(cut, true), (again, false), (full, false), (other, false), (below, false)]).map(\.text)) == [full.text, other.text, below.text])
-    #expect(BookBands.merged([(cut, true)]) == [cut])
+    let box = { (x: CGFloat, w: CGFloat) in CGRect(x: x, y: 20, width: w, height: 10) }
+    let full = L("23ページ中の11ページ目", box(1_050, 113)), other = L("44%", box(1_735, 23)), below = L("本文", CGRect(x: 1_050, y: 50, width: 40, height: 10))
+    let got = BookBands.sorted([
+      .init(line: L("23ページ中の11ペー", box(1_050, 90)), openRight: true), .init(line: L("23ページ中の1ページ目", box(1_051, 112))), .init(line: full), .init(line: other), .init(line: below),
+      .init(line: L("とても長い書名の", box(300, 300)), openRight: true), .init(line: L("長い書名の終わり", box(400, 500)), openLeft: true),
+    ])
+    #expect(Set(got.whole.map(\.text)) == [full.text, other.text, below.text])
+    #expect(got.cut == [box(300, 600)])
+  }
+
+  @Test("書名のすぐ横の印や見出しは、書名に付けない。真ん中からずれていない割れた書名は、つないだまま")
+  func neighbour() {
+    let read = { (lines: [BookBands.Line]) in BookBands.parse(top: lines, bottom: [], width: 1_000, chromeHeight: 10).title }
+    let long = L("長い書名の本", CGRect(x: 350, y: 60, width: 300, height: 11))
+    #expect(read([long, L("Aa", CGRect(x: 680, y: 60, width: 16, height: 11))]) == "長い書名の本")
+    #expect(read([L("目次", CGRect(x: 300, y: 60, width: 22, height: 11)), long]) == "長い書名の本")
+    #expect(read([L("長い書名", CGRect(x: 420, y: 60, width: 60, height: 11)), L("上", CGRect(x: 510, y: 60, width: 11, height: 11)), L("改訂版の本", CGRect(x: 540, y: 60, width: 40, height: 11))]) == "長い書名 上 改訂版の本")
+  }
+
+  /// 字の小さい帯(2px/pt)を描く。x は行の真ん中
+  private func band(_ w: Int, _ items: [(text: String, x: CGFloat)]) -> CGImage {
+    let ctx = CGContext(data: nil, width: w * 2, height: 240, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(gray: 0.15, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w * 2, height: 240))
+    for (text, x) in items {
+      let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+        NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("HiraginoSans-W3" as CFString, 24, nil),
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.95, alpha: 1),
+      ]))
+      ctx.textPosition = CGPoint(x: x * 2 - CTLineGetTypographicBounds(line, nil, nil, nil) / 2, y: 110)
+      CTLineDraw(line, ctx)
+    }
+    return ctx.makeImage()!
   }
 
   @Test("とても広い帯でも、小さい字の書名と端の行を、正しい位置で読める(本物の文字認識)", arguments: [1900, 2560, 3440])
   func wideBand(_ w: Int) async throws {
-    let ctx = CGContext(data: nil, width: w * 2, height: 240, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    ctx.setFillColor(CGColor(gray: 0.15, alpha: 1))
-    ctx.fill(CGRect(x: 0, y: 0, width: w * 2, height: 240))
-    func put(_ text: String, _ x: CGFloat) {
-      let font = CTFontCreateWithName("HiraginoSans-W3" as CFString, 24, nil)
-      let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
-        NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.95, alpha: 1),
-      ]))
-      ctx.textPosition = CGPoint(x: x * 2, y: 110)
-      CTLineDraw(line, ctx)
-    }
-    put("みどりの舟", CGFloat(w) / 2 - 30)
-    put("23ページ中の14ページ目", 143)
-    let got = try await BookBands.lines(in: ctx.makeImage()!, rect: CGRect(x: 0, y: 1_000, width: w, height: 120))
+    let got = try await BookBands.lines(in: band(w, [("みどりの舟", CGFloat(w) / 2), ("23ページ中の14ページ目", 203)]), rect: CGRect(x: 0, y: 1_000, width: w, height: 120))
     let title = try #require(got.first { $0.text == "みどりの舟" })
     #expect(abs(title.box.midX - CGFloat(w) / 2) < 6 && abs(title.box.midY - 1_060) < 10)
     #expect(got.filter { $0.text.contains("ページ目") }.count == 1 && got.count == 2)
+  }
+
+  @Test("短い書名も読める(本物の文字認識)", arguments: [1100, 1173, 1210, 1400, 1700], ["草枕", "道草", "こころ"])
+  func shortTitle(_ w: Int, _ title: String) async throws {
+    let got = try await BookBands.lines(in: band(w, [(title, CGFloat(w) / 2), ("Kindle", 255)]), rect: CGRect(x: 0, y: 0, width: w, height: 120))
+    #expect(got.contains { $0.text == title })
+  }
+
+  @Test("重なりより長い書名と一覧の行も、切れずに1行で読める(本物の文字認識)", arguments: [1210, 1400, 1600, 1700, 1800, 1900, 2560], [40, 55, 75])
+  func longLine(_ w: Int, _ n: Int) async throws {
+    let title = String("山の上の小さな図書館で見つけた古い手紙と海の町へ向かう長い旅の記録そして雨の夜に聞いた歌の続きを探しに行くふたりの子どもと青い鳥の物語をもう一度はじめから".prefix(n))
+    let rect = CGRect(x: 0, y: 0, width: w, height: 120)
+    let head = try await BookBands.lines(in: band(w, [(title, CGFloat(w) / 2)]), rect: rect)
+    #expect(head.count == 1 && BookBands.similar(head[0].text, title) && head[0].text.count == n && abs(head[0].box.midX - CGFloat(w) / 2) < 8)
+    let low = try await BookBands.lines(in: band(w, [("23ページ中の14ページ目・60%・" + title, CGFloat(w) / 2)]), rect: rect)
+    let line = try #require(BookBands.overviewLine(low, width: CGFloat(w)))
+    #expect(low.count == 1 && BookBands.titleInOverview(line.text).map { BookBands.similar($0, title) && $0.count == n } == true)
   }
 
   @Test("一覧の行の終わりから書名を取り出す")
