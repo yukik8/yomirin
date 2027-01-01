@@ -199,6 +199,17 @@ class FrontTracker(private val apps: ReadingApps) {
     return tell(lastMs)
   }
 
+  /**
+   * 端末にたずねた、いまの画面と鍵の状態に合わせる。出来事が抜けても、鍵の画面の間を読書に数え続けない。時刻は進めない
+   * (この後に、少し前の出来事が届いてもよい)。
+   */
+  fun correct(screenOn: Boolean, locked: Boolean): FrontSignal? {
+    screenOff = !screenOn
+    this.locked = locked
+    front = look()
+    return tell(lastMs)
+  }
+
   /** この画面の「止まった」を待っていたか。待っていたら、いちばん古い1つを済みにする。 */
   private fun waited(screen: Screen, atMs: Long): Boolean {
     val since = leaving[screen] ?: return false
