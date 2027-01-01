@@ -1,4 +1,4 @@
-// めくったあとのページの本文を読む(#75・アーキテクチャの ⑦⑧⑨)。読み方は #68 で決めたもの(tools/ocr-bench の bench.py を移した):
+// めくったあとのページの本文を読む(#75・アーキテクチャの ⑦⑧⑨)。読み方は #68 で決めたもの(tools/ocr-bench の bench.py のやり方を移した。違う所は tools/ocr-bench/README.md):
 //   1. 本の窓を撮った1枚から、本文の枠だけを切り出す(撮るのは CaptureGate・渡すのは PageFlow)
 //   2. 縦書きなら列を見つける: 縦の筋ごとに字の画素を数え、山を列にする。細い山は、字の少ない短い列か、ふりがな
 //      (ふりがなは列のすぐ脇、短い列は隣の列からちょうど1列分離れている)。ふりがなは地の色で塗りつぶす
@@ -51,13 +51,13 @@ public struct ReadPage: Sendable {
 }
 
 public enum PageReader {
-  // bench.py と同じ決まり(列の幅の中央値に対する割合)
+  // 下の5つの値は、#70 で入った版の bench.py(2930ad3)と同じ。割合は、rubyNear だけが列の間隔に、ほかは列の幅の中央値に対するもの
   static let minPixels = 3 // 縦の筋に字の画素がこれより多ければ、字のある筋
   static let sureMin = 0.7 // これより太い山は列
   static let colMax = 1.8 // これ以上の幅の山は挿絵など(列にしない)
   static let shortMin = 0.4 // 細い山のうち、これ以上の幅で、隣の列から1列分離れているものは短い列
   static let rubyNear = 0.75 // 細い山が、いちばん近い列から列の間隔のこれ未満ならふりがな
-  /// 字とみなす明るさの差(地の色から)
+  /// 字とみなす明るさの差(地の色から)。bench.py とは決め方が違う(あちらは地の色との差でなく、明るさそのもので見る)
   static let inkLevel = 60
 
   public struct Columns: Equatable, Sendable {
@@ -91,7 +91,7 @@ public enum PageReader {
     return out
   }
 
-  /// 山を、列とふりがなに分ける(bench.py の columns)。
+  /// 山を、列とふりがなに分ける(#70 で入った版の bench.py の columns と同じ決まり。#72 の直しは入っていない)。
   public static func columns(_ bands: [Range<Int>]) -> Columns {
     let widths = bands.map(\.count).filter { $0 > 10 }.sorted()
     guard !widths.isEmpty else { return Columns(cols: [], ruby: [], median: 0, pitch: 0) }

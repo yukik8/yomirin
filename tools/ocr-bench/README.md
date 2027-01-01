@@ -83,6 +83,12 @@ python3 tools/ocr-bench/bench.py --work /tmp/ocr-work 画像...
 
 ## Mac アプリに移したもの(#75)
 
-列の見つけ方・ふりがなの塗りつぶし・列への振り分け・読み直しは、Mac アプリの `mac/YomirinKit/Sources/YomirinKit/PageReader.swift` に移した。
+列の見つけ方・ふりがなの塗りつぶし・列への振り分け・読み直しは、`bench.py` のやり方を Mac アプリの `mac/YomirinKit/Sources/YomirinKit/PageReader.swift` に移した。
+コードを見比べると、次のとおり(測って確かめたことではない):
+
+- 列とふりがなの分け方は、#70 で入った版の `bench.py`(`2930ad3`)と同じ決まり。#72 の直しは入っていないので、一字だけの列が割れた細い破片(幅が列の幅の中央値の 0.4 倍未満)は、ふりがなとして塗る
+- 字とみなす明るさ・読む範囲・読み直しで切り出す幅の決め方は、`bench.py` と違う
+
 同じ画像を Swift で読むには `cd mac/YomirinKit && swift run -c release yomirin-frames --out 道 画像...`(読んだ本文を1ページ1ファイルで書く)。
-2026-12-21、同じ本の Kindle の4ページ(白い背景)で、bench.py の誤り率 0.36%(3,027字中11字)に対して Swift は 0.26%(3,026字中8字)。
+2026-12-21、同じ本の Kindle の4ページ(白い背景)で、`bench.py` の誤り率 0.36%(3,027字中11字)に対して Swift は 0.26%(3,026字中8字)。
+このときの `bench.py` がどの版だったか(#72 の直しの前か後か)は、この数を足したコミット(`f8abdc8`)に書かれていないので、分からない。

@@ -2,7 +2,7 @@ import CoreGraphics
 import Testing
 @testable import YomirinKit
 
-// 縦書きの列とふりがなの見分け(tools/ocr-bench の bench.py と同じ決まり)。山の幅と位置は作りもの(px)。
+// 縦書きの列とふりがなの見分け(#70 で入った版の tools/ocr-bench/bench.py と同じ決まり。#72 の直しは入っていない)。山の幅と位置は作りもの(px)で、字の誤り率は確かめない。
 @Suite("撮った本文から、列とふりがなを見分け、読んだ行を列に振り分ける")
 struct PageReaderTests {
   @Test("太い山は列、列のすぐ脇の細い山はふりがな、隣の列から1列分離れた細めの山は短い列")
