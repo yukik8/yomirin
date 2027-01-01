@@ -694,6 +694,36 @@ struct PageFlowTests {
     #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
   }
 
+  @Test("最後のページで一覧を開き、開く途中の画面をページと取り違えても、戻ったときにめくりを数えない。続けてのめくりは数える")
+  func overviewAtEndOpening() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    #expect(f.turns == 1)
+    let last = f.r.screen.scenes.last!
+    f.show("作りものの本A", page: 24) // 開く途中: 本と同じ向きの字に見える画面
+    let opening = f.r.screen.scenes.last!.frame
+    f.r.screen.showOverview("作りものの本A", page: 23)
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = opening
+    await f.steps(4)
+    f.show("作りものの本A", page: 23, across: true) // 開いた一覧: 横書き
+    let list = f.r.screen.scenes.last!.frame
+    f.r.screen.showOverview("作りものの本A", page: 23)
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = list
+    await f.steps(6)
+    await f.r.poll()
+    f.r.screen.scenes.append(last)
+    await f.steps(3)
+    await f.r.poll()
+    await f.steps(3)
+    #expect(f.turns == 1)
+    f.show("作りものの本A", page: 22)
+    await f.steps(4)
+    #expect(f.turns == 2)
+  }
+
   @Test("似た書名の別の本に替えたら: めくりも字も使わず待つ。元の本に戻れば続き", arguments: [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two")])
   func lookalike(_ a: String, _ b: String) async throws {
     let f = try await FlowRig()
