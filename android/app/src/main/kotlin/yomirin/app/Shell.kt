@@ -37,6 +37,7 @@ import yomirin.shell.BookChoice
 import yomirin.shell.CoreHost
 import yomirin.shell.Front
 import yomirin.shell.FrontRelay
+import yomirin.shell.PageTracker
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
@@ -108,6 +109,23 @@ class Shell(private val context: Context) {
   /** 本の上の絵(メインスレッドから使う)。 */
   internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
+  private val _sharing = MutableStateFlow(false)
+  val sharing: StateFlow<Boolean> = _sharing
+
+  /**
+   * 読書アプリの画面を撮る所。**見つけたことは、まだ核にも本の上の絵にも渡さない。** 撮ったのが始めた本のページかを、確かめられない
+   * (文字認識が決まってから・#79)。許しをもらう画面(ShareActivity)も、まだどこからも開かない。
+   */
+  internal val capture = ScreenCapture(context, onEvents = { found(it) }, onSharing = { _sharing.value = it })
+
+  /** 撮った画面から見つけたこと(テスト用)。 */
+  @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null
+
+  private fun found(events: List<PageTracker.Event>) {
+    debug("画面: ${events.joinToString { it.javaClass.simpleName }}")
+    onFoundForTest?.invoke(events)
+  }
+
   init {
     scope.launch { booting.withLock { boot() } }
   }
@@ -130,6 +148,7 @@ class Shell(private val context: Context) {
       driver.onPrompt = { book -> prompt(book) }
       driver.onMeasuring = { on ->
         beat(on)
+        capture.measuring(on)
         publish()
       }
       duringBootForTest?.invoke()
@@ -158,6 +177,7 @@ class Shell(private val context: Context) {
     watch?.cancel()
     watchdog?.cancel()
     beat(false)
+    capture.measuring(false)
     polling.withLock { // 読んでいる途中なら、終わるのを待つ
       core.close()
       db.close()
@@ -229,6 +249,7 @@ class Shell(private val context: Context) {
     watch?.cancel()
     watch = null
     hideWindows()
+    capture.measuring(false) // 許しをもらったまま、まだ始まっていない共有も手放す
     scope.launch {
       ready.await()
       if (driver.live != null) end()
@@ -261,6 +282,7 @@ class Shell(private val context: Context) {
   private fun placeWindows() {
     val reading = wanted && driver.reading
     val site = (feed.front as? Front.Reading)?.app?.site
+    capture.reading(reading)
     val overBook = wanted && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
     main.post {
       touch.show(reading)
@@ -268,9 +290,12 @@ class Shell(private val context: Context) {
     }
   }
 
-  private fun hideWindows() = main.post {
-    touch.show(false)
-    overlay.follow(false)
+  private fun hideWindows() {
+    capture.reading(false)
+    main.post {
+      touch.show(false)
+      overlay.follow(false)
+    }
   }
 
   /** 繰り返しの1回分。失敗しても(記録に書けなかったなど)繰り返しは止めず、次の周でやり直す。失敗している間は、通知にそう出す。 */

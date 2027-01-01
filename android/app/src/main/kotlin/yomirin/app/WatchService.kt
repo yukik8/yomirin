@@ -3,6 +3,7 @@
 
 package yomirin.app
 
+import android.app.Activity
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -10,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
@@ -33,8 +35,9 @@ class WatchService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    startForeground(Notices.WATCH_ID, Notices.watch(this, shell.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+    foreground(sharing = false)
     registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) })
+    ui.launch { shell.sharing.collect { if (!it) foreground(sharing = false) } }
     ui.launch {
       shell.state.collect { getSystemService(NotificationManager::class.java).notify(Notices.WATCH_ID, Notices.watch(this@WatchService, it)) }
     }
@@ -48,8 +51,26 @@ class WatchService : Service() {
       READ -> begin { it.read() }
       NO -> ui.launch { shell.run { it.answeredNo() } }
       END -> ui.launch { shell.end()?.let(::say) }
+      SHARE -> intent.getParcelableExtra(DATA, Intent::class.java)?.let(::shared)
     }
     return START_STICKY
+  }
+
+  /** 「画面の共有」の種類になれるのは、本人が許したあとだけ。その種類でないと、共有は始められない。 */
+  private fun foreground(sharing: Boolean) = startForeground(
+    Notices.WATCH_ID, Notices.watch(this, shell.state.value),
+    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or if (sharing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0,
+  )
+
+  /** 本人が画面の共有を許した。始められなければ、共有なしのまま(計測はできる)。 */
+  private fun shared(data: Intent) {
+    try {
+      foreground(sharing = true)
+      getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)?.let(shell.capture::granted)
+    } catch (e: RuntimeException) { // 許しを使い終えている・もう切れている
+      Log.w("yomirin", "共有を始められない: ${e.javaClass.simpleName}")
+      foreground(sharing = false)
+    }
   }
 
   /** 押したいま、読書アプリが前にあるかを確かめてから始める。 */
@@ -90,6 +111,12 @@ class WatchService : Service() {
     const val READ = "read"
     const val END = "end"
     const val KEY = "key"
+    private const val SHARE = "share"
+    private const val DATA = "data"
+
+    fun share(c: Context, data: Intent) {
+      c.startForegroundService(Intent(c, WatchService::class.java).setAction(SHARE).putExtra(DATA, data))
+    }
 
     fun set(c: Context, on: Boolean) {
       val i = Intent(c, WatchService::class.java)
