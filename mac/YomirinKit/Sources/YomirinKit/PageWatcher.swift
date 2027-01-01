@@ -440,8 +440,9 @@ public struct PageTracker: Sendable {
     guard settled != .none else { return [] }
     if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
     // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
-    // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)
-    let turned = pageFrame.map { isTurn($0, frame) } ?? true
+    // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)。
+    // 渡したページを使えなかったあと(一覧が開く途中をページと取り違えた)は、最後に確かめたページと比べる
+    let turned = (pageFrame ?? base).map { isTurn($0, frame) } ?? true
     return accept(frame, turn: turned, changed: turned || settled == .turn)
   }
 
