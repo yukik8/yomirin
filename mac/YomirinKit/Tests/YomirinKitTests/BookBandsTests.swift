@@ -66,6 +66,38 @@ struct BookBandsTests {
     #expect(BookBands.parse(top: [titleBar, head], bottom: [], width: width, chromeHeight: 11.5).title == "みどりの舟")
   }
 
+  // 以下の位置は、1173×805pt と 900×650pt の窓(Kindle for Mac)で読めたもの
+  @Test("横に注釈の欄を開いた窓: ページの行と % の並びから本文の幅を出し、その真ん中の書名を読む", arguments: [(1173, 143, 760, 452), (900, 120, 510, 314)] as [(CGFloat, CGFloat, CGFloat, CGFloat)])
+  func pane(_ width: CGFloat, _ left: CGFloat, _ right: CGFloat, _ mid: CGFloat) {
+    let head = L("みどりの舟", CGRect(x: mid - 48, y: 60, width: 96, height: 12)), note = L("注釈", CGRect(x: width - 148, y: 40, width: 27, height: 15.5))
+    let foot = [L("23ページ中の13ページ目", CGRect(x: left, y: 600, width: 113, height: 10.3)), L("56%", CGRect(x: right - 23, y: 600, width: 23, height: 10.3))]
+    let info = BookBands.parse(top: [note, head], bottom: foot, width: width)
+    #expect(info.title == "みどりの舟")
+    #expect(abs((info.pane ?? 0) - 270) < 4)
+    // 欄が無ければ 0、% が読めなければ分からない
+    #expect(BookBands.parse(top: [], bottom: [pages, percent], width: 1111).pane == 0)
+    #expect(BookBands.parse(top: [], bottom: [pages], width: 1111).pane == nil)
+  }
+
+  @Test("本の中のページの一覧: ページの表示が下の帯より上の真ん中にある。目次で頭が隠れていても分かる。本棚の「続きを読む」とは取り違えない")
+  func overviewLine() {
+    let at = { (t: String, x: CGFloat, w: CGFloat) in BookBands.overviewLine([L(t, CGRect(x: x, y: 704, width: w, height: 15.5))], width: 1173) }
+    #expect(at("23ページ中の14ページ目・草を読み終えるまで：1分・60%・みどりの舟", 378, 415) != nil)
+    #expect(at("23ページ中の23ページ目・98%・みどりの舟", 447, 278) != nil)
+    #expect(at("ージ中の12ページ目・草を読み終えるまで：1分・50％・みどりの舟", 409, 384) != nil)
+    #expect(at("Page 14 of 23 · 60% · みどりの舟", 447, 278) != nil)
+    #expect(at("みどりの舟・60%まで読んでいます", 447, 278) == nil)
+    #expect(at("23ページ中の3ページ目", 144, 108) == nil)
+  }
+
+  @Test("一覧の書名は1字読み違えることがある。似ていれば待ち、似ていなければ離脱へ数える")
+  func overviewIdentity() {
+    let list = { (t: String?) in BookBands.Info(title: t, isOverview: true) }
+    var t = BookIdentity(title: "セロのひきかた入門")
+    #expect((0..<5).allSatisfy { _ in t.judge(list("セロのびきかた入門")) == .unsure })
+    #expect([nil, "まったく別の話", nil].map { t.judge(list($0)) } == [.unsure, .unsure, .away])
+  }
+
   @Test("書名の読み違いは同じ本、大きく違えば別の本")
   func similar() {
     #expect(BookBands.similar("みどりの舟", "みどりの舟"))

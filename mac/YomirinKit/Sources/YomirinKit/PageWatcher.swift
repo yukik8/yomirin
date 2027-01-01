@@ -23,6 +23,12 @@ public struct GrayFrame: Equatable, Sendable {
     self.scale = scale
   }
 
+  /// 左から w px だけ(横に開いた欄を外す)。
+  func cropped(_ w: Int) -> GrayFrame {
+    guard w > 0, w < width else { return self }
+    return GrayFrame(width: w, height: height, pixels: (0..<height).flatMap { pixels[($0 * width)..<($0 * width + w)] }, scale: scale)
+  }
+
   @inline(__always) func at(_ x: Int, _ y: Int) -> UInt8 { pixels[y * width + x] }
 }
 
@@ -495,6 +501,9 @@ public final class PageWatcher {
   /// 1pt を何 px で撮るか(字の外枠とめくりが分かれば足りる)
   static let pxPerPt: CGFloat = 0.5
 
+  /// 欄の幅は字の位置から出すので数 pt ずれる。欄の縁を字と数えないよう、余白の分だけ内側で切る
+  static let paneEdge: CGFloat = 12
+
   private let gate: CaptureGate
   private var timer: Timer?
   private var pass: CaptureGate.Pass?
@@ -502,6 +511,8 @@ public final class PageWatcher {
   private var isInFront: (() -> Bool)?
   private var tracker: PageTracker?
   private var busy = false
+  /// 窓の右に開いている欄の幅(pt)
+  private var pane: CGFloat = 0
   /// start・stop のたびに増やす(前の計測で待ったままの1枚が、次の計測の見張りを止めない)
   private var generation = 0
 
@@ -533,14 +544,27 @@ public final class PageWatcher {
     isHere = nil
     isInFront = nil
     tracker = nil
+    pane = 0
     generation += 1
     busy = false
+  }
+
+  /// 撮った1枚の、本文側だけのコマ。
+  private func frame(_ shot: Shot) -> GrayFrame? {
+    guard let f = PageFrames.gray(shot.image, scale: shot.scale) else { return nil }
+    return pane > 0 ? f.cropped(Int((shot.window.width - pane - Self.paneEdge) * f.scale)) : f
+  }
+
+  /// 横の欄(注釈)の幅が替わった。本文が組み直されるので、次に落ち着いたコマを、めくりでない新しいページとして出す。
+  func setPane(_ width: CGFloat) {
+    pane = width
+    tracker?.forget()
   }
 
   /// いま見えているのが、最後に知らせたページのままか(同じ大きさのコマを1枚撮って比べる)。
   func stillShowing(_ pass: CaptureGate.Pass) async -> Bool {
     guard let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt)), self.pass == pass,
-          let f = PageFrames.gray(shot.image, scale: shot.scale) else { return false }
+          let f = frame(shot) else { return false }
     return tracker?.shows(f) ?? false
   }
 
@@ -565,9 +589,9 @@ public final class PageWatcher {
   /// めくりの動きの途中か。
   var moving: Bool { tracker?.moving ?? false }
 
-  /// 本の書き方を決め直す。
   /// 本の書き方(縦書きか)。まだ決まっていなければ nil。
   var vertical: Bool? { tracker?.vertical }
+  /// 本の書き方を決め直す。
   func redecide(_ pass: CaptureGate.Pass) { if self.pass == pass { tracker?.redecide() } }
 
   func step(at now: Date) async {
@@ -583,7 +607,7 @@ public final class PageWatcher {
     let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt))
     guard self.pass == pass else { return } // 撮っている間に止めた・始め直した
     // 撮っている間に本が替わった・前から外れたコマは使わない
-    let frame = isHere?() == true ? shot.flatMap { PageFrames.gray($0.image, scale: $0.scale) } : nil
+    let frame = isHere?() == true ? shot.flatMap(frame) : nil
     let events = tracker?.feed(frame, at: now) ?? []
     if !events.isEmpty { onEvents?(pass, events) }
   }
