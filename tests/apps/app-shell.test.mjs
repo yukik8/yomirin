@@ -90,6 +90,32 @@ test('始める → 鼓動 → 離れる → 戻る → 窓を閉じると終わ
   assert.ok(types.includes(EventType.TAB_ESCAPE) && types.includes(EventType.TAB_RETURN));
 });
 
+test('めくり(#75): 計測中の窓が前にあるときだけ記録し、本の上の絵に知らせる', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.onFront(kokoro);
+  assert.equal(await app.onTurn(11), false, 'セッションの外のめくりは数えない');
+  const s = await app.start();
+  native.calls.length = 0;
+  assert.equal(await app.onTurn(11), true);
+  assert.deepEqual(native.calls, [['send', 11, 'rs_page_turn']]);
+  assert.equal(await app.onTurn(12), false, 'ほかの窓のめくりは数えない');
+  await app.onFront(null); // 離れている間
+  assert.equal(await app.onTurn(11), false);
+  await app.onFront(kokoro);
+  assert.equal(await app.onTurn(11), true);
+  await app.end();
+  const turns = (await app.db.getEventsBySession(s.session_id)).filter((e) => e.type === EventType.PAGE_TURN);
+  assert.equal(turns.length, 2);
+});
+
+test('本の上の絵の設定: デモとめくりの置き場所(既定は余白)', async () => {
+  const app = createAppShell(fakeNative());
+  assert.deepEqual(await app.overlaySettings(), { demo: false, turn_mode: 'edge' });
+  await app.kv.set({ turn_fx_mode: 'full' });
+  assert.equal((await app.overlaySettings()).turn_mode, 'full');
+});
+
 test('前が本でなければ「読む」は始めない。見張りで窓が消えていたら最後の記録の時点で閉じる', async () => {
   const native = fakeNative();
   const app = createAppShell(native);

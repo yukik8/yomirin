@@ -226,3 +226,18 @@ test('同じ窓で始め直したあとに、前の絵から届いた報告・�
   await app.fromOverlay(page, 1, n.sid); // いまの絵からなら受ける
   assert.equal((await app.getCurrent()).pace_samples.length, 1);
 });
+
+test('めくり: 本を確かめられない間・前のセッションのものは数えない', async () => {
+  const { app, n } = await setup();
+  await app.fromMenu(A);
+  const old = n.sid;
+  assert.equal(await app.onTurn(1, old), true);
+  await app.onUnsure(1);
+  assert.equal(await app.onTurn(1, old), false);
+  await app.onFront(A);
+  assert.equal(await app.onTurn(1, old), true);
+  await app.onBookChanged(1);
+  await app.fromMenu(B);
+  assert.equal(await app.onTurn(1, old), false);
+  assert.equal(await app.onTurn(1, n.sid), true);
+});

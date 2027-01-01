@@ -26,8 +26,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         "store": !Self.debugBuild,
         "userAgent": "Yomirin/\(version) macOS/\(ProcessInfo.processInfo.operatingSystemVersionString)",
       ]
-      let m = try AppModel(webRoot: web, database: support.appending(path: "Yomirin/yomirin.sqlite"), env: env)
+      var file = "yomirin.sqlite"
+      #if DEBUG
+      // 開発版だけ: 試しの記録(本人の記録・θ を動かさない)。外からの合図で読む・終える・θ を置ける(下の listenDebug)
+      let test = CommandLine.arguments.contains("--test-profile")
+      if test { file = "yomirin-test.sqlite" }
+      ServerFetch.localOnly = test
+      #endif
+      let m = try AppModel(webRoot: web, database: support.appending(path: "Yomirin/\(file)"), env: env)
       m.onIndicator = { [weak self] on in self?.setIcon(measuring: on) }
+      #if DEBUG
+      m.testProfile = test
+      if test { listenDebug(m) }
+      #endif
       try m.start()
       model = m
       #if DEBUG
@@ -41,6 +52,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   #if DEBUG
+  /// 試しの記録のときだけ、外からの合図(Distributed Notification)を受ける: 読む・終える・θ(0〜8)。
+  /// 名前だけで渡す(サンドボックスのアプリには userInfo が届かない)。
+  private func listenDebug(_ m: AppModel) {
+    let center = DistributedNotificationCenter.default()
+    let prefix = "io.github.yukik8.yomirin.debug."
+    let names = ["read", "end", "show.quiz", "show.trivia", "show.peek", "show.finale", "show.paced"] + (0...8).map { "theta.\($0)" }
+    for name in names {
+      center.addObserver(forName: Notification.Name(prefix + name), object: nil, queue: .main) { [weak m] _ in
+        MainActor.assumeIsolated {
+          guard let m else { return }
+          NSLog("yomirin: 試し: 合図 %@", name)
+          switch name {
+          case "read": Task { _ = await m.read() }
+          case "end": Task { await m.end() }
+          case let n where n.hasPrefix("show."): m.debugShow(String(n.dropFirst("show.".count)))
+          default: if let n = Double(name.dropFirst("theta.".count)) { Task { await m.debugTheta(n) } }
+          }
+        }
+      }
+    }
+  }
+
   static let debugBuild = true
   #else
   static let debugBuild = false
@@ -76,8 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
     menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
     if !CGPreflightScreenCaptureAccess() {
-      // 窓の題(書名)を読むのと、「読む」から終えるまで Kindle の窓の上下の帯を撮って本を見分けるのに要る
-      menu.addItem(withTitle: "画面収録の許可(本の題と、計測中の Kindle の本を見分ける)…", action: #selector(askScreen), keyEquivalent: "").target = self
+      // 窓の題(書名)を読むのと、「読む」から終えるまで本の窓を撮って、本の見分け・めくり・本文の読み取りをするのに要る
+      menu.addItem(withTitle: "画面収録の許可(本の題と、計測中の本のページを読む)…", action: #selector(askScreen), keyEquivalent: "").target = self
     }
     menu.addItem(.separator())
     menu.addItem(withTitle: "よみりんを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

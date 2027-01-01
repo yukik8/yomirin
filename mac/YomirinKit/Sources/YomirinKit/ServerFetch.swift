@@ -9,6 +9,12 @@ public enum ServerFetch {
     public var description: String { "よみりんのサーバ以外へは送らない: \(url)" }
   }
 
+  #if DEBUG
+  /// 開発版の試験用の記録(--test-profile)では、本番のサーバへ送らず、同じ道で手元の uvicorn へ送る
+  /// (自分で試すときに AI の代金を本番に付けない・試験の要約を本番に混ぜない)
+  @MainActor public static var localOnly = false
+  #endif
+
   /// 送ってよい先(スキーム・ホスト・ポート)。開発版だけ、手元の uvicorn(server/README.md)も。
   static func allowed(_ url: URL) -> Bool {
     if url.scheme == "https", url.host == "reading-scaffold.vercel.app", url.port == nil { return true }
@@ -22,7 +28,15 @@ public enum ServerFetch {
   @MainActor
   public static func perform(_ req: [String: Any], session: URLSession = .shared) async throws -> [String: Any] {
     let raw = req["url"] as? String ?? ""
-    guard let url = URL(string: raw), allowed(url), url.user == nil, url.password == nil else { throw Refused(url: raw) }
+    guard var url = URL(string: raw), allowed(url), url.user == nil, url.password == nil else { throw Refused(url: raw) }
+    #if DEBUG
+    if localOnly, url.scheme == "https", var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+      c.scheme = "http"
+      c.host = "127.0.0.1"
+      c.port = 8787
+      url = c.url ?? url
+    }
+    #endif
     var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
     r.httpMethod = (req["method"] as? String ?? "GET").uppercased()
     for (k, v) in req["headers"] as? [String: String] ?? [:] { r.setValue(v, forHTTPHeaderField: k) }

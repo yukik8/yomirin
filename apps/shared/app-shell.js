@@ -6,6 +6,9 @@
 //   ① onFront(book)       前の窓が替わった。book は本の窓 { window_id, site, title, key } か null(本でない。題は渡さない)
 //   ⑭ 鼓動の見回り        計測中で本の窓が前のときだけ、殻に「最後の操作からの秒」をたずねる(セッションの外では聞かない)
 //      onClosed(window_id) 本の窓が閉じた
+//      onTurn(window_id, session_id) 本の窓でめくった(殻が撮ったコマで見つけ、始めた本のままだと確かめた・#75)。
+//                          計測中の窓なら、記録してから本の上の絵に知らせる
+//      overlaySettings()   本の上の絵が始めにたずねる、θ 以外の設定(デモ・めくりの演出の置き場所)
 //      onUnsure(window_id) 計測中の窓の本が、始めた本のままか確かめられない(次の onFront まで数えない。離脱にもしない)
 //      onBookChanged(window_id) 計測中の窓で別の本を開いた(前の本の計測を終える)
 //      fromMenu(book)      メニューの「読む」/ fromPrompt(window_id, key) 「計測しますか?」の「はい」(どちらも最初の設定のあとだけ)
@@ -22,7 +25,7 @@ import { installPorts } from '../../extension/src/core/ports.js';
 import * as core from '../../extension/src/core/session.js';
 import { EventType, EndReason, SessionState, Msg } from '../../extension/src/core/events.js';
 import { createHandlers } from '../../extension/src/core/handlers.js';
-import { SESSION, readStartPrompt } from '../../extension/src/core/config.js';
+import { SESSION, readStartPrompt, readDemoFlag, readTurnFxMode } from '../../extension/src/core/config.js';
 import { sqlitePorts } from './sqlite-ports.js';
 import { importExtensionExport } from './import.js';
 
@@ -112,6 +115,18 @@ export function createAppShell(native) {
     if (s && s.state !== SessionState.ENDED && s.tab_id === windowId) await core.inner.endSession(EndReason.CLOSE);
   });
 
+  /**
+   * めくった(#75)。拡張で Play ブックスのページ送りを見たときと同じく、無操作の判定を延ばして記録し、
+   * 本の上の絵に rs_page_turn を送る。計測中の窓が前にあるときだけ(離脱中・本を確かめられない間のめくりは数えない)。
+   */
+  const onTurn = core.serial(async (windowId, sessionId) => {
+    const s = await core.inner.getCurrent();
+    if (!s || s.state !== SessionState.ACTIVE || s.tab_id !== windowId || front !== windowId || unsure === windowId) return false;
+    if (sessionId !== undefined && (s.session_id !== sessionId || live !== sessionId)) return false;
+    await core.inner.pageTurn(s);
+    return true;
+  });
+
   /** 計測中の窓の本が確かめられない。次の onFront まで数えない(推し量って前の本に付けない)。 */
   const onUnsure = core.serial(async (windowId) => {
     unsure = windowId;
@@ -142,6 +157,8 @@ export function createAppShell(native) {
     onFront,
     onUnsure,
     onBookChanged,
+    onTurn,
+    overlaySettings: async () => ({ demo: await readDemoFlag(), turn_mode: await readTurnFxMode() }),
     tick,
     onClosed,
     /** メニューの「読む」。book は殻が見分けた、前の本の窓。 */
