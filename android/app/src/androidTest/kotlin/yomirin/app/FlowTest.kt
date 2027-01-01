@@ -38,7 +38,10 @@ class FlowTest {
 
   private fun sh(c: String) = ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(c)).use { it.readBytes().decodeToString() }
 
-  private fun openChrome() = sh("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.chrome")
+  private fun openChrome() {
+    sh("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.chrome")
+    waitFor("Chrome が本当に前に出る") { ui.currentPackageName == "com.android.chrome" }
+  }
 
   private fun page(type: String, vararg extra: Pair<String, Any>) = runBlocking {
     app.shell.pageAsks("ui.send", JSONArray().put(JSONObject().put("type", type).apply { extra.forEach { (k, v) -> put(k, v) } })) as JSONObject
@@ -78,6 +81,8 @@ class FlowTest {
   @Before fun setUp() {
     assertTrue("使用状況へのアクセスの許可が無い", app.shell.device.canSeeUsage())
     ui.pressHome()
+    // 前のテストの「Chrome が前」が残ったまま始めると、まだ開いていないのに開いたと取り違える
+    if (app.shell.state.value.watching) waitFor("ホームに戻ったと分かる") { app.shell.state.value.front == null }
   }
 
   @Test fun 前に出してから終えるまでが記録に残る() {
