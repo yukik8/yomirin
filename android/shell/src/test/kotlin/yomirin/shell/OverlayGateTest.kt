@@ -91,4 +91,21 @@ class OverlayGateTest {
     assertTrue(g.done("a"))
     assertFalse(g.alive)
   }
+
+  @Test fun `全体が触れる最中に片付けたら手放し、次のセッションは枠が来てから出す`() {
+    val g = gate()
+    g.hits("a", listOf(all))
+    assertTrue(g.done("a"))
+    assertFalse(g.alive || g.visible)
+    g.hits("a", listOf(all)) // 前の絵から遅れて届いた
+    assertEquals(emptyList<Box>(), g.touchable)
+    g.attach("b"); g.front(true); g.resized(1080, 2400)
+    assertFalse("前の枠を使い回さない", g.visible)
+    g.text(1080, 2400)
+    g.hits("a", listOf(all))
+    assertTrue(g.visible)
+    assertEquals(emptyList<Box>(), g.touchable)
+    assertFalse("前の絵の片付けで、いまの窓を外さない", g.done("a"))
+    assertTrue(g.visible)
+  }
 }

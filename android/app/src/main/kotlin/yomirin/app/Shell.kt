@@ -284,6 +284,12 @@ class Shell(private val context: Context) {
   /** 確かに見た最後の操作からの秒(テスト用)。 */
   internal suspend fun secondsSinceTouch(): Double? = run { clock.seconds() }
 
+  /** 動いている間に、記録のファイルが壊れていると分かったことにする(テスト用)。 */
+  internal suspend fun breakForTest() = run {
+    broken = true
+    publish()
+  }
+
   // MARK: 画面から
 
   /** 「終える」。果たせなかったら、本人に見せる言葉を返す。 */

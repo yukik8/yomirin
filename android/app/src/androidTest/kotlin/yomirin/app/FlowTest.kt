@@ -177,6 +177,57 @@ class FlowTest {
     assertNull(current())
   }
 
+  /** 画面に出ている、重ねた窓の数(端末の側で数える)。 */
+  private fun overlays() = sh("dumpsys window windows").lines().count { it.trim().startsWith("Window #") && "よみりん" in it }
+
+  private fun <T> main(body: () -> T): T {
+    var out: Result<T>? = null
+    inst.runOnMainSync { out = runCatching(body) }
+    return out!!.getOrThrow()
+  }
+
+  private fun startWithOverlay() {
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.run { watching && front == chrome.name } }
+    runBlocking { app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) } }
+    val rect = JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620)
+    waitFor("重ねた窓が見える") {
+      main { if (!app.shell.overlay.isOpen) app.shell.overlay.send(JSONObject().put("type", "rs_text").put("rect", rect)) }
+      main { app.shell.overlay.isVisible }
+    }
+    assertEquals(1, overlays())
+  }
+
+  @Test fun 記録が壊れて起動し直したら_重ねた窓も閉じ_次の計測で1つだけ出る() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "起動し直すときの本") }
+    val before = rows("sessions").size
+    WatchService.set(app, true)
+    openChrome()
+    startWithOverlay()
+    val first = current()!!.getString("session_id")
+    // 全体が触れるとき(残ると、読書アプリに触れなくなる)に起こす
+    SystemClock.sleep(1_200)
+    main { app.shell.overlay.evaluate("__overlay({type:'rs_debug', show:'finale'})") }
+    waitFor("全体が触れる") { main { app.shell.overlay.touchable.isNotEmpty() } }
+
+    runBlocking { app.shell.breakForTest() }
+    assertEquals(Shell.Failure.BROKEN, app.shell.state.value.failed)
+    runBlocking { app.shell.retry() }
+    waitFor("古い窓が閉じる", 2_000) { main { !app.shell.overlay.isOpen && app.shell.overlay.touchable.isEmpty() } }
+    waitFor("端末からも消える", 2_000) { overlays() == 0 }
+    assertNull("前の計測が続いている", current())
+    assertEquals("close", rows("sessions").single { it.getString("session_id") == first }.getString("reason"))
+
+    startWithOverlay()
+    assertTrue(current()!!.getString("session_id") != first)
+    SystemClock.sleep(2_500) // 見回りが何度か来ても、増えず、消えない
+    assertEquals(1, overlays())
+    assertTrue(main { app.shell.overlay.isVisible })
+    assertNull(runBlocking { app.shell.end() })
+    waitFor("終えたら窓も無い", 12_000) { overlays() == 0 }
+    assertEquals(before + 2, rows("sessions").size)
+  }
+
   @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
     val page = inst.startActivitySync(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PageActivity
     assertNotNull(ui.wait(Until.findObject(By.clazz("android.webkit.WebView").pkg(app.packageName)), 15_000))
