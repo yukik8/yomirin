@@ -97,7 +97,7 @@ class SessionDriver(
       clock.touched() // 始めるのに押した
       val (fn, args) = call(book)
       if ((core(fn, args) as? JSONObject)?.optBoolean("ok") == true) return Start.STARTED
-      finish() // 核に残ったセッションは、共有の app-shell.js が捨てる(計測にも θ にも入れない)
+      finish() // 始め損ねたセッションは核が残さない(計測にも θ にも入らない・#87)
       return Start.FAILED
     } catch (e: CoreHost.JsError) {
       finish()
