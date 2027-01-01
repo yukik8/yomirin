@@ -1,0 +1,219 @@
+package yomirin.shell
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import yomirin.shell.Rig.Companion.OTHER
+import yomirin.shell.SessionDriver.Start
+
+/** 前のアプリの出来事から記録まで。核も SQLite も本物で、端末の出来事と時計だけが作りもの。 */
+class SessionDriverTest {
+  private suspend fun Rig.ready(title: String = "羅生門") {
+    onboard()
+    books.choose(kindle, title)
+    front("test.kindle")
+  }
+
+  private suspend fun Rig.ticks(n: Int, touch: Boolean = true) = repeat(n) {
+    pass(20_000)
+    if (touch) clock.touched()
+    driver.tick()
+  }
+
+  @Test fun `前に出す → たずねる → はい → 離れて戻る → 終える が記録に残る`() = rig {
+    ready()
+    assertEquals("羅生門", prompts.last()!!.title)
+    assertEquals(Start.STARTED, driver.answeredYes(prompts.last()!!.key))
+    assertEquals(listOf(true), marks)
+    ticks(3)
+    pass(5_000)
+    front(OTHER, from = "test.kindle")
+    assertEquals("escaped", current()!!.getString("state"))
+    ticks(2) // 離れている間は数えない
+    front("test.kindle", from = OTHER)
+    ticks(1)
+    driver.end()
+    assertEquals(listOf(true, false), marks)
+    val s = rows("sessions").single()
+    assertEquals(80_000, s.getInt("read_ms"))
+    assertEquals(1, s.getInt("escapes"))
+    assertEquals("manual", s.getString("reason"))
+    assertEquals(40_000.0, s.getDouble("away_total_ms"), 500.0)
+    assertEquals(
+      listOf("session_start", "dwell_tick", "dwell_tick", "dwell_tick", "tab_escape", "tab_return", "dwell_tick", "session_end"),
+      rows("events").map { it.getString("type") }.filter { it != "theta_update" && it != "effect_shown" },
+    )
+    val book = page("get_library").getJSONArray("library").getJSONObject(0)
+    assertEquals("羅生門", book.getString("title"))
+    assertTrue("ほかのアプリの名前が残った", listOf("sessions", "events", "pages", "kv").none { "secret" in sql.execute("SELECT * FROM $it").toString() })
+    assertTrue("サーバを呼んだ", "fetch" !in asked)
+  }
+
+  @Test fun `本を選んでいなければ、たずねず、始めず、本を作らない`() = rig {
+    onboard()
+    front("test.kindle")
+    assertTrue(prompts.all { it == null })
+    assertEquals(Start.NO_BOOK, driver.read())
+    assertNull(current())
+    assertEquals(emptyList<Any>(), rows("pages"))
+  }
+
+  @Test fun `最初の設定の前は始めない`() = rig {
+    books.choose(kindle, "羅生門")
+    front("test.kindle")
+    assertEquals(Start.NEEDS_ONBOARDING, driver.read())
+    assertNull(current())
+  }
+
+  @Test fun `読書アプリが前だと分からなければ始めない`() = rig {
+    ready()
+    val key = prompts.last()!!.key
+    front(OTHER, from = "test.kindle")
+    assertNull("離れたら引っ込める", prompts.last())
+    assertEquals(Start.NOT_IN_FRONT, driver.answeredYes(key))
+    assertEquals(Start.NOT_IN_FRONT, driver.read())
+    event(RawEvent.Kind.PAUSED, OTHER)
+    poll()
+    assertEquals(Start.NOT_IN_FRONT, driver.read())
+    front("test.kindle")
+    assertEquals(Start.STARTED, driver.read())
+    assertEquals(Start.BUSY, driver.read())
+  }
+
+  @Test fun `たずねた後で本を選び直したら、前の問いの「はい」では始めない`() = rig {
+    ready()
+    val key = prompts.last()!!.key
+    driver.chose(kindle, "こころ")
+    assertEquals(Start.NOT_IN_FRONT, driver.answeredYes(key))
+    assertEquals(Start.STARTED, driver.read())
+    assertEquals("こころ", rows("pages").single().getString("title"))
+  }
+
+  @Test fun `操作を見ていない間は、読んだ時間に数えない`() = rig {
+    ready()
+    driver.read()
+    ticks(4, touch = false) // 始めるのに押してから 80 秒まで
+    assertEquals(80_000, current()!!.getInt("read_ms"))
+    ticks(3, touch = false)
+    assertEquals(80_000, current()!!.getInt("read_ms"))
+    ticks(1)
+    assertEquals(100_000, current()!!.getInt("read_ms"))
+  }
+
+  @Test fun `計測の外では、操作の秒をたずねない`() = rig {
+    ready()
+    ticks(3)
+    driver.read()
+    driver.end()
+    ticks(3)
+    assertTrue("idleSeconds" !in asked)
+  }
+
+  @Test fun `画面が消えている間は数えず、離脱にもしない。すぐ点ければ続き`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    event(RawEvent.Kind.SCREEN_OFF)
+    event(RawEvent.Kind.PAUSED, "test.kindle")
+    poll()
+    ticks(2)
+    event(RawEvent.Kind.SCREEN_ON)
+    event(RawEvent.Kind.RESUMED, "test.kindle")
+    poll()
+    ticks(1)
+    val s = current()!!
+    assertEquals(listOf(40_000, 0, "active"), listOf(s.getInt("read_ms"), s.getInt("escapes"), s.getString("state")))
+  }
+
+  @Test fun `端末が眠って 3 分を過ぎたら、起きたときに前の計測を閉じ、あらためてたずねる`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    event(RawEvent.Kind.SCREEN_OFF)
+    poll()
+    pass(3_600_000)
+    event(RawEvent.Kind.SCREEN_ON)
+    driver.woke()
+    poll()
+    assertNull(current())
+    assertEquals("idle", rows("sessions").single().getString("reason"))
+    assertEquals(20_000, rows("sessions").single().getInt("read_ms"))
+    assertEquals("羅生門", prompts.last()!!.title)
+  }
+
+  @Test fun `計測中に別の本を選んだら、前の本の計測を終える。同じ本なら続ける`() = rig {
+    ready()
+    driver.read()
+    driver.chose(kindle, " 羅生門 ")
+    assertEquals("active", current()!!.getString("state"))
+    driver.chose(play, "こころ") // ほかの読書アプリの本
+    assertEquals("active", current()!!.getString("state"))
+    driver.chose(kindle, "こころ")
+    assertNull(current())
+    assertEquals(listOf(true, false), marks)
+    assertEquals("close", rows("sessions").single().getString("reason"))
+  }
+
+  @Test fun `別の読書アプリへ移ったら離脱で、そこではたずねない`() = rig {
+    ready()
+    books.choose(play, "こころ")
+    driver.read()
+    val n = prompts.size
+    front("test.play", from = "test.kindle")
+    assertEquals("escaped", current()!!.getString("state"))
+    assertTrue(prompts.drop(n).all { it == null })
+  }
+
+  @Test fun `答えていない問いは、読書アプリの中の切り替わりでは消えず、画面を消したら引っ込めて、点けたら出し直す`() = rig {
+    ready()
+    val n = prompts.size
+    event(RawEvent.Kind.PAUSED, "test.kindle")
+    event(RawEvent.Kind.RESUMED, "test.kindle", "page")
+    poll()
+    assertEquals("問いに触らない", n, prompts.size)
+    event(RawEvent.Kind.SCREEN_OFF)
+    poll()
+    assertNull(prompts.last())
+    event(RawEvent.Kind.SCREEN_ON)
+    poll()
+    assertEquals("羅生門", prompts.last()!!.title)
+    driver.answeredNo()
+    event(RawEvent.Kind.SCREEN_OFF)
+    poll()
+    event(RawEvent.Kind.SCREEN_ON)
+    poll()
+    assertNull("「いいえ」のあとは出さない", prompts.last())
+  }
+
+  @Test fun `離れた問いは出し直さず、選び直した本は新しくたずねる`() = rig {
+    ready()
+    front(OTHER, from = "test.kindle")
+    front("test.kindle", from = OTHER)
+    assertNull(prompts.last())
+    front(OTHER, from = "test.kindle")
+    driver.chose(kindle, "こころ")
+    front("test.kindle", from = OTHER)
+    assertEquals("こころ", prompts.last()!!.title)
+  }
+
+  @Test fun `許可が切れたら数えるのをやめ、離脱にはしない。戻れば続き`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    readable = false
+    poll()
+    ticks(2)
+    readable = true
+    poll()
+    ticks(1)
+    val s = current()!!
+    assertEquals(listOf(40_000, 0), listOf(s.getInt("read_ms"), s.getInt("escapes")))
+  }
+
+  @Test fun `全消去で、選んだ本も消える`() = rig {
+    ready()
+    page("wipe_all")
+    assertNull(books.current(kindle))
+  }
+}

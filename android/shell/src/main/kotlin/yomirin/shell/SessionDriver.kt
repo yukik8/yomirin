@@ -1,0 +1,165 @@
+// 計測の始まりから終わりまでの境(#78)。前のアプリの知らせ・「はい」「読む」・鼓動・終わりを、核に渡す前にここで受ける。
+// Mac の SessionDriver にあたる。画面にも端末の API にも触らないので、本物の核につないで JVM でテストできる。
+//
+//   - 始まりは本人の操作だけ。本を選んであり、その読書アプリがいま前にあると分かっているときだけ始める
+//   - 読書アプリが前か分からない間は、核に onUnsure を伝えて数えさせない(離脱にも戻りにもしない)
+//   - 待っている間に前のアプリが替わった結果は捨てる
+//
+// 呼ぶのは1本のスレッドから。核を待つ間にほかの呼び出しが入ることはある。
+
+package yomirin.shell
+
+import org.json.JSONObject
+
+class SessionDriver(
+  private val apps: ReadingApps,
+  private val books: BookChoice,
+  private val clock: TouchClock,
+  private val front: () -> Front,
+  private val core: suspend (fn: String, args: Array<Any?>) -> Any?,
+) {
+  enum class Start { STARTED, NEEDS_ONBOARDING, NO_BOOK, NOT_IN_FRONT, BUSY, FAILED }
+
+  /** 計測中の本(核がセッションを持っている間だけ)。 */
+  var live: Book? = null
+    private set
+  val measuring: Boolean get() = live != null && started
+  private var started = false
+  private var starting = false
+
+  /** 前のアプリの知らせが来るたびに増やす(待っている間に替わった結果を捨てる)。 */
+  private var number = 0
+
+  /** たずねて、まだ答えていない本。核は同じ本を2回たずねないので、画面が消えて引っ込めた問いは、ここから出し直す。 */
+  private var unanswered: Book? = null
+
+  /** 「計測しますか?」を出す(null なら引っ込める)。 */
+  var onPrompt: (Book?) -> Unit = {}
+
+  /** 計測中かどうかが替わった。 */
+  var onMeasuring: (Boolean) -> Unit = {}
+
+  // MARK: 前のアプリ
+
+  suspend fun frontChanged(signal: FrontSignal) {
+    number += 1
+    onPrompt(null)
+    when (signal) {
+      is FrontSignal.ReadingAppInFront -> {
+        val n = number
+        // 計測中の読書アプリに戻ったなら、始めた本のまま(別の本を選び直したときは chose で終えている)
+        val book = live?.takeIf { it.site == signal.app.site } ?: books.current(signal.app)
+        val reply = core("onFront", arrayOf(book?.json())) as? JSONObject
+        if (n != number || live != null || starting) return
+        if (reply?.optJSONObject("prompt") != null || unanswered?.key != book?.key) unanswered = book.takeIf { reply?.optJSONObject("prompt") != null }
+        unanswered?.let(onPrompt)
+      }
+      is FrontSignal.NoReadingAppInFront -> {
+        unanswered = null // 離れたら、その問いは終わり(「読む」からは始められる)
+        core("onFront", arrayOf(null))
+      }
+      is FrontSignal.Unsure -> core("onUnsure", arrayOf(apps.windowId(signal.app)))
+    }
+  }
+
+  /** いま前にある読書アプリと、そこで読む本。分からない・選んでいないなら null。 */
+  private fun bookInFront(): Book? = (front() as? Front.Reading)?.let { books.current(it.app) }
+
+  /** 「いいえ」。 */
+  fun answeredNo() {
+    unanswered = null
+    onPrompt(null)
+  }
+
+  // MARK: 始める
+
+  /** 通知の「読む」。 */
+  suspend fun read(): Start = begin { book -> "fromMenu" to arrayOf<Any?>(book.json()) }
+
+  /** 「計測しますか?」の「はい」。たずねた本([key])が、まだ前にあるときだけ。 */
+  suspend fun answeredYes(key: String): Start = begin(key) { book -> "fromPrompt" to arrayOf<Any?>(book.windowId, book.key) }
+
+  private suspend fun begin(key: String? = null, call: (Book) -> Pair<String, Array<Any?>>): Start {
+    if (starting || live != null) return Start.BUSY
+    starting = true
+    try {
+      unanswered = null
+      onPrompt(null)
+      if (!onboarded()) return Start.NEEDS_ONBOARDING // 最初の設定の前は測らない
+      if (front() !is Front.Reading) return Start.NOT_IN_FRONT
+      val book = bookInFront() ?: return Start.NO_BOOK
+      if (key != null && key != book.key) return Start.NOT_IN_FRONT
+      live = book
+      clock.touched() // 始めるのに押した
+      val (fn, args) = call(book)
+      val ok = (core(fn, args) as? JSONObject)?.optBoolean("ok") == true
+      if (!ok) finish()
+      return if (ok) Start.STARTED else Start.FAILED
+    } catch (e: CoreHost.JsError) {
+      finish()
+      return Start.FAILED
+    } finally {
+      starting = false
+    }
+  }
+
+  suspend fun onboarded(): Boolean {
+    val r = core("fromPage", arrayOf(JSONObject().put("type", "get_status"))) as? JSONObject
+    return r?.optJSONObject("state")?.let { !it.isNull("onboarded_at") } ?: false
+  }
+
+  /** 核が、本の上の絵をつなげと言ってきた(セッションを作ったところ)。本人が始めた本でなければ断る。 */
+  fun attach(windowId: Int) {
+    check(live?.windowId == windowId) { "始めていない本" }
+  }
+
+  /** 核から: 計測中の印。 */
+  fun indicator(on: Boolean) {
+    if (on) {
+      if (live == null) return
+      started = true
+      onMeasuring(true)
+    } else {
+      finish()
+    }
+  }
+
+  // MARK: 終わる
+
+  suspend fun end() {
+    core("end", emptyArray())
+  }
+
+  private fun finish() {
+    live = null
+    clock.forget()
+    if (started) {
+      started = false
+      onMeasuring(false)
+    }
+  }
+
+  /** 本人が「いま読む本」を選んだ。計測中の読書アプリで別の本にしたなら、前の本の計測を終える。 */
+  suspend fun chose(app: ReadingApp, title: String?): Book? {
+    val before = live
+    val book = books.choose(app, title)
+    if (before != null && before.site == app.site && before.key != book?.key) core("onBookChanged", arrayOf(before.windowId))
+    return book
+  }
+
+  // MARK: 計測の間
+
+  /** 計測中の読書アプリが、いま前にあると分かっているか。 */
+  val reading: Boolean get() = measuring && (front() as? Front.Reading)?.app?.site == live?.site
+
+  /** 鼓動の見回り。 */
+  suspend fun tick(): Boolean = reading && core("tick", emptyArray()) == true
+
+  /**
+   * 見回りが止まっていた(端末が眠っていた)あと、前のアプリの知らせより先に呼ぶ。無操作 3 分を過ぎていれば、ここで終わる
+   * (先に知らせを渡すと、眠る前のセッションの続きになる)。
+   */
+  suspend fun woke() {
+    if (live != null) core("onWatchdog", emptyArray())
+  }
+}

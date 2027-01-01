@@ -1,0 +1,54 @@
+package yomirin.app
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** 端末に入っている SQLite で、核が使う書き方が通るか。 */
+@RunWith(AndroidJUnit4::class)
+class SqliteDbTest {
+  private fun SqliteDb.rows(s: String, vararg p: Any?) = execute(s, JSONArray(p.map { it ?: JSONObject.NULL })) as JSONArray
+
+  @Test fun 行と型を保ち_RETURNINGは1回だけ入る() = SqliteDb(null).use { db ->
+    db.execute("CREATE TABLE t (k INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT NOT NULL)", all = false)
+    assertEquals(1, db.rows("INSERT INTO t (v) VALUES (?) RETURNING k", """{"a":1.5,"b":"𠮷 字","n":5}""").getJSONObject(0).getInt("k"))
+    assertEquals(1, db.rows("SELECT k FROM t").length())
+    val r = db.rows("SELECT json_extract(v,'$.a') AS a, json_extract(v,'$.b') AS b, NULL AS z FROM t WHERE json_extract(v,'$.n') = ?", 5.0).getJSONObject(0)
+    assertEquals(1.5, r.getDouble("a"), 0.0)
+    assertEquals("𠮷 字", r.getString("b"))
+    assertTrue(r.isNull("z"))
+    assertEquals(1, (db.execute("DELETE FROM t WHERE k = ?", JSONArray("[1]"), all = false) as JSONObject).getInt("changes"))
+  }
+
+  @Test fun まとめて入れて途中で失敗したら全部戻り_多くの行も読める() {
+    val file = InstrumentationRegistry.getInstrumentation().targetContext.getDatabasePath("test-${System.nanoTime()}.sqlite")
+    val thread = Executors.newSingleThreadExecutor()
+    try {
+      thread.submit {
+        SqliteDb(file).use { db ->
+          db.execute("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)", all = false)
+          db.execute("BEGIN", all = false)
+          db.rows("INSERT INTO t VALUES ('a', 'b') RETURNING k")
+          db.execute("ROLLBACK", all = false)
+          assertEquals(0, db.rows("SELECT k FROM t").length())
+          db.execute("BEGIN", all = false)
+          for (i in 0 until 3_000) db.execute("INSERT INTO t VALUES (?, ?)", JSONArray().put("$i").put("字".repeat(500)), all = false)
+          db.execute("COMMIT", all = false)
+          assertEquals(3_000, db.rows("SELECT k, v FROM t").length())
+          assertEquals("wal", db.rows("PRAGMA journal_mode").getJSONObject(0).getString("journal_mode"))
+          assertThrows(Exception::class.java) { db.rows("SELEC 1") }
+        }
+      }.get()
+    } finally {
+      thread.shutdown()
+      android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+    }
+  }
+}

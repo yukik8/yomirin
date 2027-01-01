@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">よみりん</string>
+    <string name="fgs_reason">読書アプリが前に来たら計測するかをたずね、本人が始めた計測の間、離れたことと戻ったことを記録する</string>
+</resources>

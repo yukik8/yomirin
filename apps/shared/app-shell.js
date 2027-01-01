@@ -16,7 +16,7 @@
 //   sql(statement, params, mode)          SQLite(sqlite-ports.js)
 //   overlay.attach(window_id, session_id)  本の窓に重ねる窓を出す / overlay.send(window_id, msg) 合図を送る
 //   windowAlive(window_id) → 真偽          / watchdog(on) 30 秒ごとに onWatchdog を呼ぶ / indicator(on) 計測中の印
-//   idleSeconds() → 最後の操作からの秒      / version() / userAgent()
+//   idleSeconds() → 最後の操作からの秒(分からなければ null。その間は数えない)/ version() / userAgent()
 
 import { installPorts } from '../../extension/src/core/ports.js';
 import * as core from '../../extension/src/core/session.js';
@@ -98,8 +98,10 @@ export function createAppShell(native) {
   async function tick() {
     const s = await core.getCurrent();
     if (!s || s.state !== SessionState.ACTIVE || front !== s.tab_id || unsure === s.tab_id) return false;
-    const idle = Number(await native.idleSeconds());
-    if (!(idle * 1000 <= SESSION.pagedActivityWindowMs)) return false;
+    const idle = await native.idleSeconds();
+    // null は「分からない」(Number(null) は 0 = 「いま操作した」になってしまう)
+    if (idle == null || !(Number(idle) * 1000 <= SESSION.pagedActivityWindowMs)) return false;
+    if (unsure === s.tab_id) return false; // たずねている間に、確かめられなくなった
     await core.onReport(EventType.DWELL_TICK, {}, s.tab_id);
     return true;
   }

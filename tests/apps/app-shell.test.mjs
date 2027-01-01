@@ -59,6 +59,29 @@ test('本の窓が初めて前に来たら1回だけたずね、セッション�
   assert.equal(await off.onFront(kokoro), null);
 });
 
+test('操作からの秒が分からない・たずねている間に本を確かめられなくなった鼓動は、読書時間に数えない', async () => {
+  const native = fakeNative();
+  const app = createAppShell(native);
+  await app.onFront(kokoro);
+  await app.start();
+  for (const unknown of [null, undefined, NaN, Infinity]) {
+    native.idle = unknown;
+    assert.equal(await app.tick(), false, String(unknown));
+  }
+  native.idle = 1;
+  const ask = native.idleSeconds;
+  native.idleSeconds = async () => {
+    await app.onUnsure(11);
+    return ask();
+  };
+  assert.equal(await app.tick(), false);
+  assert.equal((await app.getCurrent()).read_ms, 0);
+  native.idleSeconds = ask;
+  await app.onFront(kokoro);
+  assert.equal(await app.tick(), true);
+  assert.equal((await app.getCurrent()).read_ms, 20_000);
+});
+
 test('始める → 鼓動 → 離れる → 戻る → 窓を閉じると終わる', async () => {
   const native = fakeNative();
   const app = createAppShell(native);
