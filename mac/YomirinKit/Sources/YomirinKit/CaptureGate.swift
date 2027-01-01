@@ -11,13 +11,18 @@ public enum ShotArea: Equatable, Sendable {
   /// 上から h pt / 下から h pt の帯
   case top(CGFloat)
   case bottom(CGFloat)
+  /// 窓全体。pxPerPt が nil なら画面の細かさのまま
+  case whole(pxPerPt: CGFloat?)
 
   func rect(in size: CGSize) -> CGRect {
     switch self {
     case .top(let h): CGRect(x: 0, y: 0, width: size.width, height: min(h, size.height))
     case .bottom(let h): CGRect(x: 0, y: max(0, size.height - h), width: size.width, height: min(h, size.height))
+    case .whole: CGRect(origin: .zero, size: size)
     }
   }
+
+  var pxPerPt: CGFloat? { if case .whole(let s) = self { s } else { nil } }
 }
 
 /// 撮った絵(メモリの中だけ)。
@@ -34,6 +39,34 @@ public struct Shot: Sendable {
     self.window = window
     self.rect = rect
     self.scale = scale
+  }
+
+  /// 窓全体の絵から、窓の中の所を切り出す。
+  func crop(_ area: ShotArea) -> Shot? { crop(area.rect(in: window)) }
+
+  func crop(_ r: CGRect) -> Shot? {
+    let r = r.intersection(rect)
+    guard !r.isEmpty else { return nil }
+    let px = CGRect(x: (r.minX - rect.minX) * scale, y: (r.minY - rect.minY) * scale, width: r.width * scale, height: r.height * scale)
+    return image.cropping(to: px).map { Shot(image: $0, window: window, rect: r, scale: scale) }
+  }
+
+  /// 文字認識にかける細かさ(1pt あたりの px)
+  static let readable: CGFloat = 2
+
+  /// 文字認識にかける前に、2px/pt より粗い絵(Retina でないディスプレイ)を広げる。細かい絵はそのまま。
+  /// 1倍のままだと、書名は9ページのうち2ページで外れ、本文の字の誤りは 1.08%。2倍に広げると 0 ページと 0.63%(3倍でも 0.62%・#75)
+  func enlarged() -> Shot {
+    let f = Self.readable / scale
+    guard f > 1 else { return self }
+    let w = Int((CGFloat(image.width) * f).rounded()), h = Int((CGFloat(image.height) * f).rounded())
+    guard let ctx = CGContext(
+      data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return self }
+    ctx.interpolationQuality = .high
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage().map { Shot(image: $0, window: window, rect: rect, scale: Self.readable) } ?? self
   }
 }
 
@@ -53,6 +86,8 @@ public final class CaptureGate {
   public enum Refused: Error, Equatable { case closed, noPermission, noWindow }
 
   private let source: any ScreenSource
+  /// 撮るのを待つ長さ。ふつうは 0.2 秒もかからない。返ってこなければ諦め、次の見回りで撮り直す
+  var limit: Duration = .seconds(5)
   private var number = 0
   public private(set) var current: Pass?
 
@@ -75,9 +110,44 @@ public final class CaptureGate {
   /// 撮る。閉じていれば撮らずに投げ、撮っている間に閉じたら絵を捨てて投げる。
   public func shoot(_ pass: Pass, _ area: ShotArea) async throws -> Shot {
     guard isOpen(pass) else { throw Refused.closed }
-    let shot = try await source.shoot(windowID: pass.windowID, area: area) { [weak self] in self?.isOpen(pass) ?? false }
+    let source = self.source
+    let shot = try await within(limit) { [weak self] in
+      try await source.shoot(windowID: pass.windowID, area: area) { self?.isOpen(pass) ?? false }
+    }
     guard isOpen(pass) else { throw Refused.closed }
     return shot
+  }
+}
+
+struct TimedOut: Error {}
+
+/// 時間までに終わらなければ TimedOut を投げて先へ進む。撮影や文字認識の中で止まったものは取り消しても返らないことがあるので、
+/// 終わるのは待たない(遅れて届いた結果は捨てる)。
+@MainActor
+func within<T: Sendable>(_ limit: Duration, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+  let race = Race<T>()
+  return try await withCheckedThrowingContinuation { c in
+    race.waiting = c
+    race.work = Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } }
+    race.clock = Task {
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      race.finish(.failure(TimedOut()))
+    }
+  }
+}
+
+@MainActor
+private final class Race<T: Sendable> {
+  var waiting: CheckedContinuation<T, any Error>?
+  var work: Task<Void, Never>?
+  var clock: Task<Void, Never>?
+
+  func finish(_ r: Result<T, any Error>) {
+    guard let c = waiting else { return }
+    waiting = nil
+    work?.cancel()
+    clock?.cancel()
+    c.resume(with: r)
   }
 }
 
@@ -95,9 +165,9 @@ public struct LiveScreen: ScreenSource {
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let size = window.frame.size
     let rect = area.rect(in: size)
-    let scale = CGFloat(filter.pointPixelScale)
+    let scale = area.pxPerPt ?? CGFloat(filter.pointPixelScale)
     let config = SCStreamConfiguration()
-    config.sourceRect = rect
+    if case .whole = area {} else { config.sourceRect = rect } // 窓全体は切り出しを指定しない(本物の Kindle で確かめた撮り方・#75)
     config.width = max(1, Int(rect.width * scale))
     config.height = max(1, Int(rect.height * scale))
     config.showsCursor = false

@@ -52,9 +52,17 @@ public final class SessionDriver {
   private var checking: Task<BookVerdict?, Never>?
   private var checkedAt = Date.distantPast
   static let checkInterval: TimeInterval = 2
+  /// めくりの動きの途中なら見回りを待つ長さ(動きが続いても、これより先へは延ばさない)
+  static let movingGrace: TimeInterval = 2
 
   /// 「計測しますか?」を出す(nil なら引っ込める)。
   public var onPrompt: ((BookWindow?) -> Void)?
+  /// 撮るのをやめた(終わり・始められなかった)。
+  public var onStop: (() -> Void)?
+  /// 始めた本の画面だと言えなくなった(離れた・確かめられない)。いまのページを読む速さの標本にしない。
+  public var onLost: (() -> Void)?
+  /// ページがめくりの動きの途中か(途中の絵では帯を読めないことがある)。
+  public var isMoving: (() -> Bool)?
   /// 帯を読めた(ページ表示)。
   public var onBands: ((BookBands.Info) -> Void)?
 
@@ -168,6 +176,7 @@ public final class SessionDriver {
     reader.forget()
     live = nil
     checking = nil
+    onStop?()
   }
 
   public func windowClosed(_ id: Int) async {
@@ -186,7 +195,11 @@ public final class SessionDriver {
       await check(fresh: true) // 窓は同じ。本が同じかを確かめてから伝える
       return
     }
-    if live != nil { told = .away }
+    if live != nil, told != .away {
+      AppModel.debug("本: 前から外れた")
+      told = .away
+      onLost?()
+    }
     await tell(state)
   }
 
@@ -205,7 +218,9 @@ public final class SessionDriver {
     guard let l = live, l.sessionID != nil, front.windowID == l.book.windowID else { return }
     // 窓の題で分かる本は、題が替われば前の窓の知らせで来る。離れたと伝えたあと、知らせの前に戻っていたときだけ見直す
     guard l.byBands || told != .here else { return }
-    guard told == .unsure || now().timeIntervalSince(checkedAt) >= Self.checkInterval else { return }
+    let since = now().timeIntervalSince(checkedAt)
+    guard told == .unsure || since >= Self.checkInterval else { return }
+    if told == .here, since < Self.checkInterval + Self.movingGrace, isMoving?() == true { return }
     await check()
   }
 
@@ -215,7 +230,10 @@ public final class SessionDriver {
     let n = frontNumber
     guard await check() == .same, n == frontNumber, live != nil else { return }
     // 前の鼓動から今までに別の本らしい書名が見えていたら、この回は数えない(別の本の時間が混じる)
-    if live?.identity.takeDoubt() == true { return }
+    if live?.identity.takeDoubt() == true {
+      AppModel.debug("鼓動を数えない(前の鼓動から今までに、違うかもしれない書名が見えた)")
+      return
+    }
     _ = try? await core("tick", [])
   }
 
@@ -237,7 +255,33 @@ public final class SessionDriver {
     return v
   }
 
-  private func verdict(_ l: Live, _ n: Int) async -> BookVerdict? {
+  /// この1枚(窓全体)に写っているのが、始めた本か。本文を読む・めくりを数える前に、その本文と同じ1枚で確かめる。
+  /// 窓の題で分かる本は、撮ったあとの窓の題で見る(題と中身が同じ瞬間に替わるかは、読書アプリしだい)。
+  func verify(_ shot: Shot, _ pass: CaptureGate.Pass) async -> Bool {
+    guard let l = live, l.pass == pass else { return false }
+    return await verdict(l, frontNumber, shot: shot) == .same
+  }
+
+  /// いま、始めた本の窓が前にあり、本を確かめられているか(撮る前・読んだ字を渡す前に見る。何も撮らない)。
+  func isHere(_ pass: CaptureGate.Pass) -> Bool {
+    guard let l = live, l.pass == pass, gate.isOpen(pass), told == .here else { return false }
+    switch liveFront() {
+    case .none: return false
+    case .book(let b): return b.windowID == l.book.windowID && b.key == l.book.key
+    case .unnamed(let w): return l.byBands && w.windowID == l.book.windowID
+    }
+  }
+
+  /// 始めた窓が前にあり、離れたとはまだ言えないか(本を確かめられない間も含む)。
+  func isInFront(_ pass: CaptureGate.Pass) -> Bool {
+    guard let l = live, l.pass == pass, gate.isOpen(pass), told != .away else { return false }
+    return liveFront().windowID == l.book.windowID
+  }
+
+  /// 同じ窓が前にあるまま、本を離れたか(Kindle の本の一覧に戻った)。
+  var hasLeft: Bool { live != nil && told == .away }
+
+  private func verdict(_ l: Live, _ n: Int, shot: Shot? = nil) async -> BookVerdict? {
     let state = liveFront()
     var v: BookVerdict
     if state.windowID != l.book.windowID {
@@ -246,7 +290,7 @@ public final class SessionDriver {
       v = b.key == l.book.key ? .same : .different
     } else if l.byBands {
       checkedAt = now()
-      let info = try? await reader.read(l.pass)
+      let info = if let shot { try? await reader.read(l.pass, whole: shot, book: l.book.title) } else { try? await reader.read(l.pass, book: l.book.title) }
       guard live?.pass == l.pass, gate.isOpen(l.pass), n == frontNumber else { return nil }
       v = liveFront().windowID == l.book.windowID ? (live?.identity.judge(info) ?? .unsure) : .away
       if v == .same, let info { onBands?(info) }
@@ -263,15 +307,20 @@ public final class SessionDriver {
     switch v {
     case .same:
       guard told != .here else { return }
+      AppModel.debug("本: 確かめられた(続きから)")
       told = .here
       _ = try? await core("onFront", [Self.dict(l.book)])
     case .unsure:
       guard told == .here else { return } // 離れている間は、離れたまま
+      AppModel.debug("本: 確かめられない(数えずに待つ)")
       told = .unsure
+      onLost?()
       _ = try? await core("onUnsure", [l.book.windowID])
     case .away:
       guard told != .away else { return }
+      AppModel.debug("本: 離れた")
       told = .away
+      onLost?()
       _ = try? await core("onFront", [NSNull()])
     case .different:
       // 前の本の計測を終える。新しい本は、本人がもう一度始めるまで測らない

@@ -22,6 +22,8 @@ public final class AppModel {
   /// 撮る入口と、計測の始まりから終わりまでの境
   let gate = CaptureGate()
   public private(set) var driver: SessionDriver!
+  /// めくりと本文を、確かめてから核と本の上の絵へ渡す
+  private var flow: PageFlow!
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
@@ -32,6 +34,10 @@ public final class AppModel {
 
   /// 計測中の印が替わった(メニューバーの絵を替える)。
   public var onIndicator: ((Bool) -> Void)?
+  #if DEBUG
+  /// 開発版だけ: 試しの記録(本人の記録と別のファイル)。最初の設定を自動で済ませ、「計測しますか?」に自動で「はい」と答える
+  public var testProfile = false
+  #endif
 
   public init(webRoot: URL, database: URL, env: [String: Any]) throws {
     try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -51,6 +57,16 @@ public final class AppModel {
     }
     driver = SessionDriver(gate: gate, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) })
     driver.onPrompt = { [weak self] book in self?.ask(book) }
+    flow = PageFlow(
+      driver: driver, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) },
+      send: { [weak self] session, msg in
+        // 前のセッションの分を、始め直したセッションの絵に渡さない
+        guard let overlay = self?.overlay, overlay.sessionID == session else { return }
+        overlay.send(msg)
+      }
+    )
+    // 終わったら、絵からの知らせを待たずにクリックを本へ返す
+    flow.onStop = { [weak self] in self?.overlay?.setHits([]) }
     watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
     watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
     watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
@@ -63,6 +79,12 @@ public final class AppModel {
       self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { _ = Task { await self?.driver.tick() } }
       }
+      #if DEBUG
+      if self.testProfile {
+        await self.debugOnboard()
+        return
+      }
+      #endif
       if !(await self.onboarded()) { self.open(.onboarding) }
     }
   }
@@ -72,6 +94,13 @@ public final class AppModel {
   /// 「計測しますか?」を出す(nil なら引っ込める)。窓の題で書名が分かる本だけ(Kindle はメニューの「読む」から)。
   private func ask(_ book: BookWindow?) {
     guard let book else { return prompt.close() }
+    #if DEBUG
+    if testProfile {
+      Self.debug("試し: 「計測しますか?」に「はい」")
+      Task { _ = self.started(await self.driver.answeredYes(book)) }
+      return
+    }
+    #endif
     prompt.show(title: book.title, near: book.bounds, for: book.windowID) { [weak self] yes in
       guard yes, let self else { return }
       Task { _ = self.started(await self.driver.answeredYes(book)) }
@@ -146,7 +175,9 @@ public final class AppModel {
     case "fetch":
       return try await ServerFetch.perform(args.first as? [String: Any] ?? [:])
     case "idleSeconds":
-      return Idle.seconds()
+      let idle = Idle.seconds()
+      Self.debug("鼓動: 最後の操作から \(Int(min(idle, 99_999))) 秒")
+      return idle
     case "windowAlive":
       return FrontWindowWatcher.windowExists(Self.int(args, 0))
     case "watchdog":
@@ -161,6 +192,8 @@ public final class AppModel {
       try driver.attach(windowID: id, sessionID: session)
       overlayPanel().attach(windowID: id, sessionID: session, bounds: front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       startFollowing()
+      let site = driver.live?.book.site
+      flow.start(insets: ReadingApps.all.first { $0.site == site }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0))
       return nil
     case "overlay.send":
       if let msg = args.count > 1 ? args[1] as? [String: Any] : nil, overlay?.windowID == Self.int(args, 0) {
@@ -209,6 +242,21 @@ public final class AppModel {
     case "ui.send":
       guard let id = overlay?.windowID else { return ["ok": false, "error": "no-session"] }
       return try await core.invoke("fromOverlay", [args.first ?? NSNull(), id, args.count > 1 ? args[1] as? String ?? "" : ""])
+    case "overlay.hit":
+      let rects = (args.first as? [[String: Any]] ?? []).compactMap { d -> CGRect? in
+        guard let x = d["x"] as? Double, let y = d["y"] as? Double, let w = d["w"] as? Double, let h = d["h"] as? Double else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+      }
+      // 前のセッションの絵の「押せる所なし」で、いまのカードを押せなくしない
+      // 終わったあとに遅れて届いた「押せる所」も受けない
+      let session = args.count > 1 ? args[1] as? String : nil
+      if session == overlay?.sessionID, rects.isEmpty || session == driver.sessionID { overlay?.setHits(rects) }
+      return nil
+    case "settings":
+      // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
+      var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
+      if let text = flow.watcher.text { r["text"] = text.dict }
+      return r
     case "log":
       NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
       return nil
@@ -227,13 +275,23 @@ public final class AppModel {
     return o
   }
 
-  /// 重ねている間、本の窓が前にあれば位置に合わせ、前に無ければ隠す(0.5 秒ごと)。
+  /// 重ねている間、本の窓が前にあれば位置に合わせ、前に無ければ隠す(0.5 秒ごと)。前から外れたら絵に知らせる
+  /// (離脱を挟んだページは読む速さの標本にしない)。
   private func startFollowing() {
     followTimer?.invalidate()
+    var shown = true
+    var left = 0
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        overlay.follow(self.front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+        // 同じ窓のまま本の一覧に戻ったら隠す。読み終えた画面も「本を離れた」になりうるので、フィナーレの間(4 秒)は残す
+        left = self.driver.hasLeft ? left + 1 : 0
+        let front = self.front.windowID == id && left < 8
+        overlay.follow(front ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
+        if front != shown {
+          shown = front
+          overlay.send(["type": "rs_visible", "on": front])
+        }
       }
     }
   }
@@ -258,6 +316,25 @@ public final class AppModel {
   }
 
   #if DEBUG
+  /// 試しの記録の最初の設定(診断は全問 0 点 = θ がいちばん高い。本文を手元のサーバに送る・使われ方の要約は送らない)。
+  func debugOnboard() async {
+    guard !(await onboarded()) else { return }
+    _ = try? await core.invoke("fromPage", [[
+      "type": "complete_onboarding", "answers": [0, 0, 0, 0], "text": true, "trivia": true, "telemetry": false,
+    ] as [String: Any]])
+    Self.debug("試し: 最初の設定を済ませた")
+  }
+
+  /// 開発版だけ: 重ねた絵に、作ってあるクイズ・うんちく・くまを抽選なしで出させる。
+  public func debugShow(_ what: String) {
+    overlay?.send(["type": "rs_debug", "show": what])
+  }
+
+  /// 開発版だけ: θ を手で置く(核の SET_THETA。ストア版では核が断る)。
+  public func debugTheta(_ value: Double) async {
+    _ = try? await core.invoke("fromPage", [["type": "set_theta", "theta": value] as [String: Any]])
+  }
+
   /// 開発版だけ: 画面の真ん中に重ねる窓を出し、終わりの合図を1回送る(重ねた絵の JS が動き、畳む合図が戻るかの確かめ)。
   public func overlayDemo() {
     guard let screen = NSScreen.screens.first else { return }
