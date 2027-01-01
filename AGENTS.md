@@ -2,6 +2,8 @@
 
 Google Play ブックス専用の読書拡張(Chrome MV3・ビルド工程なし)と、うんちくサーバ(FastAPI・Vercel)。
 
+**これからの本体は Mac アプリと Android アプリ**([#67](https://github.com/yukik8/yomirin/issues/67)・[#69](https://github.com/yukik8/yomirin/issues/69)。2026-12-14 に決めた)。読書アプリの画面を撮って端末の中で読み、上に重ねた窓で補助を出す。Play ブックスも撮って読み、拡張なしで完結させる。拡張は当面いまのまま残す(記録を貯め続ける)が、新しい機能は Mac アプリ・Android で使える形で考える(θ・S・制御器・記録と演出は、拡張から切り出して共有する)。拡張の見た目だけに効く変更は後回し。
+
 - **いまの仕組みと不変条件:** [docs/design.md](docs/design.md)(唯一の一次資料。これから作るものの設計は issue に書く)
 - **見た目と言葉のテイスト:** [docs/style.md](docs/style.md) — 画面・演出・画像・図を作る/直すときは、必ずこれに合わせる
 - 機械学習の導入計画(段階0〜4・門・要る記録の全体図。2026-12-06 版): [docs/ml-plan.html](docs/ml-plan.html)。ブラウザで開く。決めごとの一次資料は各 issue(#3・#6〜#8・#56〜#60)で、これは地図。決めごとが変わったら直す
@@ -15,6 +17,7 @@ Google Play ブックス専用の読書拡張(Chrome MV3・ビルド工程なし
 - **版とリリース:** `extension/` を変えたら manifest の version を上げ、docs/design.md の版の表に行を足す(CI の `version` が見る)。出すときは版のタグ(`v0.26.1` など)を push すると、zip が GitHub Release の下書きに付く(docs/release.md §2)
 - **テスト:** 拡張は `node --test "tests/extension/*.test.mjs"`、アプリの共有の JS は `node --test "tests/apps/*.test.mjs"`(どちらも依存なし)、Mac アプリの部品は `cd mac/YomirinKit && swift test`(アプリは `cd mac && xcodegen` で Yomirin.xcodeproj を作り、Xcode で開く。設定は project.yml を直す)、サーバは `cd server && ./.venv/bin/python -m pytest`。PR ごとに GitHub Actions(`.github/workflows/ci.yml`)で回る。制御の式や config の値を変えると replay のスナップショットが落ちる。わざとなら `--test-update-snapshots` を付けて書き直し、PR に理由と表の差分を書く
 - ラベルは英語、題と本文は日本語
+- **OCR の道具(`tools/ocr-bench/`)のテスト:** `python3 tools/ocr-bench/test_columns.py`(Pillow・numpy が要る)。CI の `ocr-columns` でも回す(OCR の精度は見ない)。上の merge の条件の3つには入っていない。赤のとき merge が止まるかは GitHub の設定しだいで、足した時点では未確認なので、merge の前に結果を目で見る
 
 ## プロジェクトボードを動かす
 

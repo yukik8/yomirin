@@ -48,6 +48,21 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest # 本物の Anthropic・Upstash・Neon は使わない(tests/conftest.py)
 
+  # OCR の比べの道具(#68)のうち、列の見つけ方と並べ方だけ。OCR の精度は見ない
+  # (四角を並べた作りものの画像で動かす。Vision を使わないので macOS は要らない)。
+  # AGENTS.md が挙げる merge の条件(extension・server・version)には入っていない。赤のとき merge が止まるかは
+  # GitHub の設定しだいで、この job を足した時点では確かめていない。merge の前に結果を目で見る。
+  # 依存は範囲で指定し、そのつど PyPI から取る。新しい版や PyPI の障害でも赤になるので、赤ならまず pip の段を見る
+  ocr-columns:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: server/.python-version
+      - run: pip install -r tools/ocr-bench/requirements.txt
+      - run: python tools/ocr-bench/test_columns.py
+
   # PR で extension/ を変えたら、版を上げて docs/design.md の版の表に行を足す(#19)。変えていなければすぐ緑
   version:
     if: github.event_name == 'pull_request'
