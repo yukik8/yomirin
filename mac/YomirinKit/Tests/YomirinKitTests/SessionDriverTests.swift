@@ -80,6 +80,7 @@ final class FakeScreen: @preconcurrency ScreenSource {
 final class Rig {
   let screen = FakeScreen()
   let db: SQLiteBridge
+  let sql: SharedSQL
   var core: JSCoreHost!
   var driver: SessionDriver!
   var front: FrontState = .none
@@ -94,10 +95,13 @@ final class Rig {
   var stopped: Set<Int> = []
   /// 記録の書き込みを、数えて何本目で失敗させるか(1 から。nil なら失敗しない)
   var failWrite: Int?
+  /// 核の SQL を1本流すたびに呼ぶ(ダッシュボードの SQL を挟むテスト用)
+  var onCoreSQL: (@MainActor (_ statement: String) -> Void)?
   var writes = 0
 
   init(onboarded: Bool = true) async throws {
     db = try SQLiteBridge(path: nil)
+    sql = SharedSQL(db)
     let gate = CaptureGate(source: screen)
     let screen = screen
     driver = SessionDriver(
@@ -123,7 +127,8 @@ final class Rig {
           self.writes += 1
           if self.writes == self.failWrite { throw CaptureGate.Refused.noWindow }
         }
-        return try self.db.execute(args[0] as! String, params: args[1] as? [Any] ?? [], mode: SQLiteBridge.Mode(rawValue: args[2] as? String ?? "all") ?? .all)
+        defer { self.onCoreSQL?(args[0] as! String) }
+        return try self.sql.core(args[0] as! String, params: args[1] as? [Any] ?? [], mode: SQLiteBridge.Mode(rawValue: args[2] as? String ?? "all") ?? .all)
       case "idleSeconds": return self.idle
       case "windowAlive": return true
       case "fetch": self.fetched += 1; throw ServerFetch.Refused(url: "test")
@@ -467,6 +472,31 @@ struct SessionDriverTests {
     #expect(await r.driver.read() == .started)
     await r.driver.end()
     #expect(try r.rows("sessions").count == 1)
+  }
+
+  @Test("終わりのまとめ書きの途中に来たダッシュボードの書き込みは、まとめ書きが失敗しても成功しても残る", arguments: [true, false])
+  func pageWritesDuringCommit(_ fails: Bool) async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    await r.driver.tick()
+    var page: Task<Void, any Error>?
+    r.onCoreSQL = { [unowned r] statement in
+      guard page == nil, statement.hasPrefix("INSERT INTO \"sessions\"") else { return }
+      #expect(r.db.inTransaction)
+      page = Task { _ = try await r.sql.page("INSERT INTO kv (k, v) VALUES ('dashboardNotice', 'true')", params: [], mode: .run) }
+      if fails { r.failWrite = r.writes + 2 } // 画面の書き込みが来たあとの1本を失敗させる
+    }
+    await r.driver.end()
+    try await #require(page).value
+    r.onCoreSQL = nil
+    let notice = { try r.db.execute("SELECT v FROM kv WHERE k = 'dashboardNotice'", params: [], mode: .all) as! [[String: Any]] }
+    #expect(try notice().count == 1)
+    #expect(try r.rows("sessions").count == (fails ? 0 : 1))
+    #expect(await r.driver.read() == .started) // 失敗した分は、次に始めるときに続きから記録する
+    #expect(try r.rows("sessions").count == 1)
+    #expect(try notice().count == 1)
   }
 
   @Test("離脱・戻りの記録の書き込みが1回失敗しても、次の見回りで伝え直し、鼓動も続く", arguments: [1, 2], [true, false])
