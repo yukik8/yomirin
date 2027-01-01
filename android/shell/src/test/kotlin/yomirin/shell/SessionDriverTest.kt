@@ -275,6 +275,21 @@ class SessionDriverTest {
     assertEquals(1, s.getInt("escapes"))
   }
 
+  @Test fun `終えるときの最後の書き込みだけ失敗しても、また始められる`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    sql.execute("CREATE TRIGGER stuck BEFORE DELETE ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
+    fails { driver.end() }
+    sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
+    assertEquals("終了中のまま残る場合を試せていない", "ended", current()!!.getString("state"))
+    assertTrue(!driver.measuring)
+    assertEquals(Start.STARTED, driver.read())
+    driver.end()
+    assertNull(current())
+    assertEquals(listOf(0, 20_000), rows("sessions").map { it.getInt("read_ms") }.sorted())
+  }
+
   @Test fun `触れたかを見られなければ、始めない`() = rig {
     ready()
     seesTouch = false
