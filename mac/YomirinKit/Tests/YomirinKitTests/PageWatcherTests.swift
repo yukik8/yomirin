@@ -165,11 +165,11 @@ struct PageWatcherTests {
   @Test("前から外れて同じページに戻ったら、読み直さない。戻ってすぐの描き直しもめくりにしない")
   func trackerReturn() {
     var t = PageTracker(insets: insets)
-    let a = Self.vertical(), b = Self.vertical(columns: 3..<8)
+    let a = Self.vertical(), b = Self.vertical(columns: 3..<8), c = Self.vertical(columns: 0..<4)
     var got = run([(a, 0), (a, 0.4)], into: &t).map(kinds)
     #expect(got == [[], ["text", "page"]])
     t.lost()
-    got = run([(a, 10), (a, 10.4), (b, 11.0), (b, 11.4), (a, 14.0), (a, 14.4)], into: &t).map(kinds)
+    got = run([(a, 10), (a, 10.4), (b, 11.0), (b, 11.4), (c, 14.0), (c, 14.4)], into: &t).map(kinds)
     #expect(got == [[], [], [], ["text", "page"], [], ["text", "turn", "page"]])
   }
 
@@ -219,6 +219,23 @@ struct PageWatcherTests {
     let got = run([(a, 0), (a, 0.4), (b, 5), (b, 5.4), (drawn, 5.8), (drawn, 6.2)], into: &t).map(kinds)
     #expect(got[3].contains("turn"))
     #expect(!got[5].contains("turn") && got[5].contains("page"))
+  }
+
+  /// 字を選んだ・色を付けた: n 列ぶんの地の色を替える(字はそのまま)
+  static func marked(_ f: GrayFrame, columns n: Int, color: UInt8 = 190) -> GrayFrame {
+    var px = f.pixels
+    for y in 52..<400 { for x in max(0, 520 - n * 17)..<520 where px[y * f.width + x] == 250 { px[y * f.width + x] = color } }
+    return GrayFrame(width: f.width, height: f.height, pixels: px, scale: 0.5)
+  }
+
+  @Test("字を広く選んでも・色を付けても・消しても、めくりに数えない。そのあとのめくりは数える", arguments: [2, 3, 5, 14, 28], [190, 120] as [UInt8])
+  func wideMark(_ n: Int, _ color: UInt8) {
+    var t = PageTracker(insets: insets)
+    let a = Self.large(28), m = Self.marked(a, columns: n, color: color), b = Self.large(28, seed: 1)
+    let got = run([(a, 0), (a, 0.4), (m, 5), (m, 5.4), (a, 9), (a, 9.4), (m, 13), (m, 13.4), (b, 17), (b, 17.4)], into: &t).map(kinds)
+    #expect(got.prefix(8).joined().filter { $0 == "turn" } == [])
+    if n < 28 { #expect(!got.joined().contains("other")) } // 窓じゅうを選ぶと、地の色が替わった画面と見分けられない
+    #expect(got[9].filter { $0 == "turn" } == ["turn"])
   }
 
   @Test("1列だけのページ: 縦書きの本ではめくりに数え、縦書きのまま渡す。始めが1列でも、本の書き方をそこで決めてしまわない")

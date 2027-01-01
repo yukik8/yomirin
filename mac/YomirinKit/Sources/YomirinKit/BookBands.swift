@@ -51,6 +51,8 @@ public enum BookBands {
   public final class Reader {
     private let gate: CaptureGate
     private let recognize: Recognize
+    /// 帯1本の文字認識を待つ長さ(ふつうは 0.2 秒ほど。初めの1回は読み込みで遅い)
+    var limit: Duration = .seconds(10)
     private var known: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
 
     public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.lines(in: $0, rect: $1) }) {
@@ -74,17 +76,22 @@ public enum BookBands {
       return try await read(pass, top: top, bottom: bottom, book: book)
     }
 
+    private func seen(_ band: Shot) async throws -> [Line] {
+      let recognize = recognize, image = band.enlarged().image
+      return try await within(limit) { try await recognize(image, band.rect) }
+    }
+
     func read(_ pass: CaptureGate.Pass, top: Shot, bottom: Shot, book: String?) async throws -> Info {
       let size = bottom.window
       let tp = BookBands.pixels(top.image, rows: Int(headerBottom * top.scale)), bp = BookBands.pixels(bottom.image)
       let same = known.flatMap { $0.pass == pass && $0.size == size && $0.top == tp ? $0 : nil }
       if let same, same.bottom == bp { return same.info }
-      var info = parse(top: [], bottom: try await recognize(bottom.enlarged().image, bottom.rect), width: size.width)
+      var info = parse(top: [], bottom: try await seen(bottom), width: size.width)
       if info.isBook {
         if let same {
           info.title = same.info.title
         } else {
-          let lines = try await recognize(top.enlarged().image, top.rect)
+          let lines = try await seen(top)
           info.title = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight).title
         }
       }

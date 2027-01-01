@@ -14,6 +14,8 @@ final class FlowRig {
   var reads = 0
   var duringRead: (() async -> Void)?
   var clock = Date(timeIntervalSince1970: 5_000)
+  /// あと何回、読み取りを失敗させるか
+  var failReads = 0
   private var names: [Int: String] = [:]
   private var seed = 0
 
@@ -30,22 +32,56 @@ final class FlowRig {
         self.reads += 1
         let name = self.names[Int(BookBands.pixels(shot.image, rows: 1)[0])] ?? "?"
         if let f = self.duringRead { await f() }
+        if self.failReads > 0 { self.failReads -= 1; throw CancellationError() }
         return ReadPage(vertical: rect.vertical, lines: [ReadLine(text: name, box: CGRect(x: 0, y: 0, width: 10, height: 10))])
       }
     )
   }
 
+  /// 字の画素か(ページごとに違う柄。規則的な柄だと、何ページかごとに同じ絵に戻ってしまう)
+  private func ink(_ x: Int, _ y: Int) -> Bool {
+    var h = UInt64(x) &* 1_000_003 ^ UInt64(y) &* 10_007 ^ UInt64(seed) &* 0x9E37_79B9_7F4A_7C15
+    h = (h ^ (h >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    return (h ^ (h >> 27)) % 3 == 0
+  }
+
   /// 本のページを見せる(title が nil なら柱の無いページ)
-  func show(_ title: String?, page: Int, columns: Int = 8) {
+  func show(_ title: String?, page: Int, columns: Int = 8, across: Bool = false) {
     seed += 1
     r.screen.show(title, page: page)
     let w = 200, h = 150
     var px = [UInt8](repeating: 250, count: w * h)
-    for c in 0..<columns {
-      for y in 52..<115 { for x in (170 - c * 14)..<(178 - c * 14) where (x * 7 + y * 5 + c + seed * 13) % 3 == 0 { px[y * w + x] = 30 } }
+    if across { // 横書きの行
+      for l in 0..<5 {
+        for y in (52 + l * 12)..<(59 + l * 12) { for x in 30..<170 where ink(x, y) { px[y * w + x] = 30 } }
+      }
+    }
+    for c in 0..<(across ? 0 : columns) {
+      for y in 52..<115 { for x in (170 - c * 14)..<(178 - c * 14) where ink(x, y) { px[y * w + x] = 30 } }
     }
     r.screen.scenes[r.screen.scenes.count - 1].frame = GrayFrame(width: w, height: h, pixels: px, scale: 0.5)
     names[r.screen.scenes.count - 1] = "\(title ?? "なし")・\(page)"
+  }
+
+  private(set) var hung = false
+  /// 次から返らなくする(frame: 見張りのコマ、page: 本文の1枚、band: 帯の文字認識、text: 本文の文字認識)
+  func hang(_ at: PageFlowTests.Hang) {
+    let forever: () async -> Void = { [weak self] in
+      self?.hung = true
+      await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }
+    }
+    var n = 0
+    switch at {
+    case .frame: r.screen.duringShot = forever
+    case .page: r.screen.duringShot = { n += 1; if n == 2 { await forever() } }
+    case .band: r.screen.duringRead = forever
+    case .text: duringRead = forever
+    }
+  }
+  func unhang() {
+    r.screen.duringShot = nil
+    r.screen.duringRead = nil
+    duringRead = nil
   }
 
   func start(_ title: String) async throws {
@@ -113,6 +149,237 @@ struct PageFlowTests {
     }
     #expect(f.turns == 4)
     #expect((try await f.r.current()?["read_ms"] as? NSNumber)?.intValue == 60_000)
+  }
+
+  @Test("最初のページだけ横書き(扉)の縦書きの本: 2ページ進めば書き方を決め直し、あとのめくりと字を渡す")
+  func coverAcross() async throws {
+    let f = try await FlowRig()
+    f.show("作りものの本A", page: 1, across: true)
+    await f.r.go(Rig.kindle())
+    try #require(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(2)
+    for n in 2...6 {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      await f.steps(5)
+      await f.r.poll()
+    }
+    #expect(f.texts == [1, 3, 4, 5, 6].map { "作りものの本A・\($0)" })
+    #expect(f.turns == 4)
+  }
+
+  @Test("本の途中で横書きの画面(ページの一覧)を開いて送っても、ページの表示が進まなければ、ページと数えず書き方も決め直さない")
+  func overviewScrolled() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    for _ in 0..<4 {
+      f.show("作りものの本A", page: 1, across: true)
+      f.clock += 5
+      await f.steps(4)
+      await f.r.poll()
+    }
+    #expect(f.turns == 0 && f.texts == ["作りものの本A・1"])
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.turns == 1 && f.texts == ["作りものの本A・1", "作りものの本A・2"])
+  }
+
+  @Test("始めた本だと確かめられなかった横書きの画面では、本の書き方を決めない")
+  func rejectedAcross() async throws {
+    let f = try await FlowRig()
+    f.show("作りものの本A", page: 1)
+    await f.r.go(Rig.kindle())
+    try #require(await f.r.driver.read() == .started)
+    f.show(nil, page: 2, across: true) // 読み始める前に、書名の無い横書きのページへ
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(3)
+    for n in 3...4 {
+      f.show("作りものの本A", page: n)
+      await f.r.poll()
+      f.clock += 5
+      await f.steps(3)
+    }
+    #expect(f.texts == ["作りものの本A・3", "作りものの本A・4"])
+    #expect(f.turns == 1)
+  }
+
+  @Test("本文の読み取りが1度失敗しても、同じページを読み直す(めくりは増えない)。失敗し続けるページは3回でやめ、次のページは読む")
+  func readFails() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    for (n, fails) in [(2, 1), (3, 100), (4, 2)] {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      f.failReads = fails
+      let before = f.reads
+      await f.steps(12)
+      #expect(f.reads - before == min(3, fails + 1), "\(n) ページ目")
+    }
+    #expect(f.texts == [1, 2, 4].map { "作りものの本A・\($0)" })
+    #expect(f.turns == 3)
+  }
+
+  /// めくりの動きの最中に見回りが重なって、本を確かめられなくなったところまで進める
+  func unsureMidTurn(_ f: FlowRig) async throws {
+    try await f.start("作りものの本A")
+    f.show(nil, page: 2, columns: 3) // 動きの途中の絵: 帯も本文も途中
+    f.clock += 5
+    await f.r.poll()
+    await f.steps(1)
+    #expect(f.turns == 0)
+  }
+
+  @Test("めくりの途中で本を確かめられなくなり、同じ本に戻ったら、めくりを1回数える。2回めくっていても1回", arguments: [1, 2])
+  func unsureThenSame(_ turns: Int) async throws {
+    let f = try await FlowRig()
+    try await unsureMidTurn(f)
+    if turns == 2 {
+      f.show(nil, page: 2)
+      await f.r.poll()
+      await f.steps(2)
+    }
+    f.show("作りものの本A", page: 1 + turns)
+    await f.r.poll()
+    await f.steps(4)
+    #expect(f.turns == 1)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・\(1 + turns)"])
+    // 戻ってすぐ(2 秒以内)のめくりも数える
+    f.show("作りものの本A", page: 4)
+    await f.steps(3)
+    #expect(f.turns == 2)
+  }
+
+  @Test("本を確かめられなくなっても、ページが替わっていなければ数えない・読み直さない")
+  func unsureSamePage() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    let page = f.r.screen.scenes.last!
+    f.show(nil, page: 1, columns: 3)
+    await f.r.poll(2)
+    await f.steps(2)
+    f.r.screen.scenes.append(page)
+    await f.r.poll()
+    await f.steps(4)
+    #expect(f.turns == 0 && f.texts.count == 1)
+  }
+
+  @Test("確かめられない間にほかのアプリへ移ったら、戻ったときにページが替わっていても数えない", arguments: [true, false])
+  func unsureThenAway(_ seen: Bool) async throws {
+    let f = try await FlowRig()
+    try await unsureMidTurn(f)
+    await f.r.go(.none)
+    if seen { await f.steps(2) } // 離れている間に見回りが来なくても同じ
+    f.show("作りものの本A", page: 3)
+    await f.r.go(Rig.kindle())
+    await f.steps(4)
+    #expect(f.turns == 0)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・3"])
+    // 離れて戻ったあと、めくりの途中で確かめられなくなったときは、また数える
+    f.show(nil, page: 4, columns: 3)
+    f.clock += 5
+    await f.r.poll(2)
+    await f.steps(1)
+    f.show("作りものの本A", page: 4)
+    await f.r.poll()
+    await f.steps(4)
+    #expect(f.turns == 1)
+  }
+
+  @Test("確かめられない間に別の本になったら・そのまま終えたら、数えない", arguments: [true, false])
+  func unsureThenOther(_ other: Bool) async throws {
+    let f = try await FlowRig()
+    try await unsureMidTurn(f)
+    if other {
+      f.show("まったく別の話", page: 1)
+      await f.r.poll(3)
+      await f.steps(3)
+    } else {
+      await f.r.driver.end()
+      await f.steps(3)
+    }
+    #expect(try await f.r.current() == nil)
+    #expect(f.turns == 0 && f.texts.count == 1)
+  }
+
+  @Test("めくりの動きの途中は、見回りの確かめを待つ。動きが続いても、2 秒より先へは延ばさない")
+  func pollWaitsForMotion() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    func bands() -> Int { f.r.screen.shots.filter { $0.pxPerPt == nil }.count }
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1) // 動いた
+    var n = bands()
+    f.r.time += 2
+    await f.r.driver.poll()
+    #expect(bands() == n, "動きの途中に撮った")
+    f.r.time += 2
+    await f.r.driver.poll()
+    #expect(bands() > n, "延ばし続けた")
+    await f.steps(1) // 落ち着いた
+    #expect(f.turns == 1)
+    n = bands()
+    f.r.time += 2
+    await f.r.driver.poll()
+    #expect(bands() > n)
+  }
+
+  /// 止まったまま返らない所
+  enum Hang: CaseIterable { case frame, page, band, text }
+
+  @Test("撮影・帯の文字認識・本文の文字認識が返ってこなくても、時間で諦めて続ける。次のめくりから戻る", arguments: Hang.allCases)
+  func hangs(_ at: Hang) async throws {
+    let f = try await FlowRig()
+    f.r.driver.gate.limit = .milliseconds(100)
+    f.r.driver.reader.limit = .milliseconds(100)
+    f.flow.readLimit = .milliseconds(100)
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    f.hang(at)
+    await f.steps(2)
+    f.unhang()
+    await f.r.poll(2)
+    await f.steps(3)
+    f.show("作りものの本A", page: 3)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.texts.last == "作りものの本A・3")
+    #expect(f.turns >= 1)
+  }
+
+  @Test("返ってこないまま終えて始め直しても、新しい計測は待たされない", arguments: Hang.allCases)
+  func hangsThenRestart(_ at: Hang) async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    await f.steps(1)
+    f.hang(at)
+    let stuck = Task { await f.steps(1, settle: false) }
+    await f.until { f.hung }
+    await f.r.driver.end()
+    f.unhang()
+    f.show("まったく別の話", page: 1)
+    #expect(await f.r.driver.read() == .started)
+    f.flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
+    await f.steps(3, settle: false)
+    await f.until { f.texts.count == 2 }
+    #expect(f.texts == ["作りものの本A・1", "まったく別の話・1"])
+    stuck.cancel()
+  }
+
+  @Test("終えたら、絵の知らせを待たずに、クリックを本へ返す合図が出る")
+  func stopSignal() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    var n = 0
+    f.flow.onStop = { n += 1 }
+    await f.r.driver.end()
+    #expect(n >= 1)
   }
 
   @Test("0.8 秒おきに続けてめくる: どちらも数え、古いページの字は渡さない")
@@ -276,6 +543,7 @@ struct PageFlowTests {
     await f.r.poll()
     await f.steps(3)
     #expect(f.texts.last == "作りものの本A・3")
+    #expect(f.turns == 1) // 書名の無いページをはさんで進んだ
     #expect(f.texts.allSatisfy { !$0.hasPrefix("なし") })
   }
 
@@ -311,7 +579,7 @@ struct PageFlowTests {
     f.show(a, page: 2)
     await f.r.poll()
     await f.steps(3)
-    #expect(f.texts == ["\(a)・1", "\(a)・2"])
+    #expect(f.texts == ["\(a)・1", "\(a)・2"] && f.turns == 1)
     await f.r.driver.end()
     #expect(try f.r.books() == [a: 0])
   }

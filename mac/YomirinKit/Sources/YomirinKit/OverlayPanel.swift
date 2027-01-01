@@ -42,7 +42,31 @@ public final class OverlayPanel {
     let host = NSHostingView(rootView: WebView(page).webViewContentBackground(.hidden))
     host.layer?.backgroundColor = .clear
     panel.contentView = host
+    watchPage()
   }
+
+  /// 絵の WebView が落ちたら、押せる所を消す(絵は「押せる所なし」を送れない)。次に重ねるときに読み込み直す。
+  private func watchPage() {
+    let page = page
+    Task { [weak self] in
+      while self != nil {
+        do {
+          for try await _ in page.navigations {}
+        } catch WebPage.NavigationError.webContentProcessTerminated {
+          self?.pageDied()
+        } catch {}
+        try? await Task.sleep(for: .milliseconds(200)) // 流れは失敗で切れるので、つなぎ直す
+      }
+    }
+  }
+
+  func pageDied() {
+    AppModel.debug("重ねた絵: WebView が落ちた")
+    setHits([])
+  }
+
+  /// クリックを受ける所があるか(テスト用)
+  var clickable: Bool { !hits.isEmpty || !panel.ignoresMouseEvents }
 
   /// どのセッションの絵かは URL の s で渡す(絵は、殻への合図と頼みにこれを添える)。
   static func url(session: String) -> URL {

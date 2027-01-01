@@ -52,6 +52,8 @@ public final class SessionDriver {
   private var checking: Task<BookVerdict?, Never>?
   private var checkedAt = Date.distantPast
   static let checkInterval: TimeInterval = 2
+  /// めくりの動きの途中なら見回りを待つ長さ(動きが続いても、これより先へは延ばさない)
+  static let movingGrace: TimeInterval = 2
 
   /// 「計測しますか?」を出す(nil なら引っ込める)。
   public var onPrompt: ((BookWindow?) -> Void)?
@@ -59,6 +61,8 @@ public final class SessionDriver {
   public var onStop: (() -> Void)?
   /// 始めた本の画面だと言えなくなった(離れた・確かめられない)。いまのページを読む速さの標本にしない。
   public var onLost: (() -> Void)?
+  /// ページがめくりの動きの途中か(途中の絵では帯を読めないことがある)。
+  public var isMoving: (() -> Bool)?
   /// 帯を読めた(ページ表示)。
   public var onBands: ((BookBands.Info) -> Void)?
 
@@ -214,7 +218,9 @@ public final class SessionDriver {
     guard let l = live, l.sessionID != nil, front.windowID == l.book.windowID else { return }
     // 窓の題で分かる本は、題が替われば前の窓の知らせで来る。離れたと伝えたあと、知らせの前に戻っていたときだけ見直す
     guard l.byBands || told != .here else { return }
-    guard told == .unsure || now().timeIntervalSince(checkedAt) >= Self.checkInterval else { return }
+    let since = now().timeIntervalSince(checkedAt)
+    guard told == .unsure || since >= Self.checkInterval else { return }
+    if told == .here, since < Self.checkInterval + Self.movingGrace, isMoving?() == true { return }
     await check()
   }
 

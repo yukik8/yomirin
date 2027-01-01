@@ -253,8 +253,10 @@ public struct PageTracker: Sendable {
     case turn
     /// 新しいページが落ち着いた。本文を読むのはここから
     case page(TextRect)
-    /// 本のページでない画面に替わった(読み終えた画面・ページの一覧など)
-    case other
+    /// 本のページでない画面に替わった(読み終えた画面・ページの一覧など)。sideways: 本の書き方と違う向きの字の画面
+    case other(sideways: Bool)
+
+    var isOther: Bool { if case .other = self { true } else { false } }
   }
 
   static let grace: TimeInterval = 2.0
@@ -262,10 +264,16 @@ public struct PageTracker: Sendable {
   let insets: BodyInsets
   private var prev: GrayFrame?
   /// 最後に読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
-  private var pageFrame: GrayFrame?
+  private(set) var pageFrame: GrayFrame?
+  /// 始めた本だと確かめられた、いちばん新しいページのコマ。本を確かめられない間にめくったかは、これと比べて決める
+  private var base: GrayFrame?
+  /// 本の窓は前にあるまま、見るのを止めていた(本を確かめられない・撮れない・渡したページを使えなかった)
+  private var held = false
   /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
   private var vertical: Bool?
   private var background: Int?
+  /// 始めた本だと確かめられたページで決めた書き方と地の明るさ(確かめで弾いた画面で決めたものは、ここに戻す)
+  private var sure: (vertical: Bool?, background: Int?)
   /// 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)
   private var odd: (background: Int, count: Int)?
   private var detector = TurnDetector()
@@ -276,21 +284,50 @@ public struct PageTracker: Sendable {
   private var unsettled = false
   /// 最後に知らせたページを、もう一度知らせるか
   private var again = false
+  /// いまのページを読み直した回数(読み取りの失敗)
+  private var retries = 0
+  static let maxRetries = 2
 
   public init(insets: BodyInsets) {
     self.insets = insets
   }
 
-  /// 本の窓が前に無くなった。戻ったら、そのときのコマから比べ直す
+  /// 本の窓が前に無くなった。戻ったら、そのときのコマから比べ直す(離れている間に替わったページは、めくりに数えない)
   public mutating func lost() {
+    hold()
+    held = false
+    base = nil
+  }
+
+  /// 本の窓は前にあるが、見られない。また見られるようになって、ページが替わっていたら、めくり1回とする(何回めくったかは
+  /// 分からない。下の帯のページ表示は1回のめくりで 2〜3 進むことがあるので、回数には使えない)
+  mutating func hold() {
     prev = nil
     detector.reset()
+    held = true
   }
+
+  /// めくりの動きの途中か(落ち着くのを待っている)
+  var moving: Bool { detector.moving || (unsettled && prev != nil) }
 
   /// 渡したページを使えなかった(始めた本だと確かめられなかった)。次に落ち着いたコマを、もう一度ページとして出す
   public mutating func forget() {
-    lost()
+    hold()
     pageFrame = nil
+    (vertical, background) = sure
+    odd = nil
+  }
+
+  /// 渡したページは、始めた本のものだった。ここで決めた書き方と地の明るさを、この本のものとする
+  mutating func confirm(_ frame: GrayFrame?) {
+    sure = (vertical, background)
+    base = frame
+  }
+
+  /// 書き方を決め直す(違う向きの画面が、始めた本のページだと確かめられた)。次に落ち着いたコマで決め、ページとして出す
+  mutating func redecide() {
+    sure = (nil, nil)
+    forget()
   }
 
   /// 最後に知らせたページのままか
@@ -299,15 +336,24 @@ public struct PageTracker: Sendable {
   /// 知らせたページを読めなかった(撮る間に表示が動いた)。同じページが落ち着いていたら、もう一度出す(めくりではない)
   mutating func readAgain() { again = true }
 
+  /// 知らせたページの字を読み取れなかった。もう一度出す(1ページに2回まで。読めないページを休みなく読み直さない)
+  mutating func retry() -> Bool {
+    guard retries < Self.maxRetries else { return false }
+    retries += 1
+    again = true
+    return true
+  }
+
   public mutating func feed(_ frame: GrayFrame?, at now: Date) -> [Event] {
     guard let frame else {
-      lost()
+      hold()
       return []
     }
     defer { prev = frame }
     guard let p = prev, p.width == frame.width, p.height == frame.height else {
       detector.reset()
-      since = now
+      // 前にあるまま見られなかっただけなら、窓の描き直しは無い。続けてのめくりをすぐ数える
+      if !(held && base?.width == frame.width && base?.height == frame.height) { since = now }
       unsettled = true
       return []
     }
@@ -316,7 +362,10 @@ public struct PageTracker: Sendable {
     if unsettled {
       guard moved < TurnDetector.settled, !replaced else { return [] }
       unsettled = false
-      return accept(frame, turn: false)
+      if shows(frame) { base = pageFrame }
+      let turned = held && base.map { turned($0, frame) } ?? false
+      held = false
+      return accept(frame, turn: turned)
     }
     if again, moved < TurnDetector.settled, !replaced, shows(frame), let r = rect {
       again = false
@@ -326,17 +375,24 @@ public struct PageTracker: Sendable {
     let settled = detector.settle(moved, replaced: replaced, at: now)
     guard settled != .none else { return [] }
     if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
-    // 1 秒以内に続けて替わった: 前のページの字が別の字に替わっていれば、続けてめくった。字が残っていれば描き足し。
+    // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
     // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)
-    if settled == .soon, let last = pageFrame { return accept(frame, turn: PageFrames.replaced(last, frame, insets: insets)) }
-    return accept(frame, turn: true)
+    let turned = pageFrame.map { self.turned($0, frame) } ?? true
+    return accept(frame, turn: turned, changed: turned || settled == .turn)
   }
 
-  /// 落ち着いたコマを受ける。新しいページなら枠と(めくりなら)めくりとページを、ページでない画面に替わったなら other を返す
-  private mutating func accept(_ frame: GrayFrame, turn: Bool) -> [Event] {
+  /// 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る
+  private func turned(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+    PageFrames.replaced(a, b, insets: insets) && PageFrames.replaced(b, a, insets: insets)
+  }
+
+  /// 落ち着いたコマを受ける。新しいページなら枠と(めくりなら)めくりとページを、ページでない画面に替わったなら other を返す。
+  /// changed: 画面が大きく替わって落ち着いた(比べ直しの間を除く)
+  private mutating func accept(_ frame: GrayFrame, turn: Bool, changed: Bool = false) -> [Event] {
     guard isPage(frame) else {
       // 読書アプリの一覧や読み終えた画面に替わった(そこから同じページに戻ったのは数えない)
-      return turn && !PageFrames.samePage(pageFrame, frame, insets: insets) ? [.other] : []
+      guard changed, !PageFrames.samePage(pageFrame, frame, insets: insets) else { return [] }
+      return [.other(sideways: PageFrames.isPage(frame, insets: insets, vertical: nil, background: background, last: pageFrame))]
     }
     var out: [Event] = []
     if var r = PageFrames.textRect(frame, insets: insets) {
@@ -349,6 +405,7 @@ public struct PageTracker: Sendable {
     if background == nil { background = PageReader.background(frame) }
     pageFrame = frame
     again = false
+    retries = 0
     if let r = rect { out.append(.page(r)) }
     return out
   }
@@ -384,18 +441,26 @@ public final class PageWatcher {
   private var timer: Timer?
   private var pass: CaptureGate.Pass?
   private var isHere: (() -> Bool)?
+  private var isInFront: (() -> Bool)?
   private var tracker: PageTracker?
   private var busy = false
+  /// start・stop のたびに増やす(前の計測で待ったままの1枚が、次の計測の見張りを止めない)
+  private var generation = 0
 
   public init(gate: CaptureGate) { self.gate = gate }
 
   /// いまの本文の枠(まだ測っていなければ nil)
   public var text: TextRect? { tracker?.rect }
 
-  public func start(_ pass: CaptureGate.Pass, insets: BodyInsets, timer on: Bool = true, isHere: @escaping () -> Bool) {
+  /// isHere: 始めた本だと確かめられていて、見てよいか。isInFront: 見られないのが、窓は前のまま確かめられないだけか
+  public func start(
+    _ pass: CaptureGate.Pass, insets: BodyInsets, timer on: Bool = true,
+    isInFront: @escaping () -> Bool = { false }, isHere: @escaping () -> Bool
+  ) {
     stop()
     self.pass = pass
     self.isHere = isHere
+    self.isInFront = isInFront
     tracker = PageTracker(insets: insets)
     guard on else { return }
     timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
@@ -408,7 +473,10 @@ public final class PageWatcher {
     timer = nil
     pass = nil
     isHere = nil
+    isInFront = nil
     tracker = nil
+    generation += 1
+    busy = false
   }
 
   /// いま見えているのが、最後に知らせたページのままか(同じ大きさのコマを1枚撮って比べる)。
@@ -424,15 +492,34 @@ public final class PageWatcher {
   /// 渡したページを使えなかった。
   func forget() { tracker?.forget() }
 
+  /// 知らせたページの字を読み取れなかった。もう一度知らせるなら true(回数に上限がある)。
+  func retry(_ pass: CaptureGate.Pass) -> Bool { self.pass == pass && tracker?.retry() == true }
+
+  /// 渡したページは始めた本のものだった。
+  func confirm(_ pass: CaptureGate.Pass, _ frame: GrayFrame?) { if self.pass == pass { tracker?.confirm(frame) } }
+
+  /// 最後に知らせたページのコマ
+  var shown: GrayFrame? { tracker?.pageFrame }
+
+  /// 本を離れた(次の見回りの前に戻っても、離れている間に替わったページをめくりに数えない)。
+  func lost() { tracker?.lost() }
+
+  /// めくりの動きの途中か。
+  var moving: Bool { tracker?.moving ?? false }
+
+  /// 本の書き方を決め直す。
+  func redecide(_ pass: CaptureGate.Pass) { if self.pass == pass { tracker?.redecide() } }
+
   func step(at now: Date) async {
     guard !busy, let pass else { return }
     // 始めた本の窓が前に無い・本を確かめられない間は撮らない。戻ったら、そのときのコマから比べ直す
     guard isHere?() == true else {
-      tracker?.lost()
+      if isInFront?() == true { tracker?.hold() } else { tracker?.lost() }
       return
     }
     busy = true
-    defer { busy = false }
+    let g = generation
+    defer { if generation == g { busy = false } }
     let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt))
     guard self.pass == pass else { return } // 撮っている間に止めた・始め直した
     // 撮っている間に本が替わった・前から外れたコマは使わない

@@ -86,6 +86,8 @@ public final class CaptureGate {
   public enum Refused: Error, Equatable { case closed, noPermission, noWindow }
 
   private let source: any ScreenSource
+  /// 撮るのを待つ長さ。ふつうは 0.2 秒もかからない。返ってこなければ諦め、次の見回りで撮り直す
+  var limit: Duration = .seconds(5)
   private var number = 0
   public private(set) var current: Pass?
 
@@ -108,9 +110,44 @@ public final class CaptureGate {
   /// 撮る。閉じていれば撮らずに投げ、撮っている間に閉じたら絵を捨てて投げる。
   public func shoot(_ pass: Pass, _ area: ShotArea) async throws -> Shot {
     guard isOpen(pass) else { throw Refused.closed }
-    let shot = try await source.shoot(windowID: pass.windowID, area: area) { [weak self] in self?.isOpen(pass) ?? false }
+    let source = source
+    let shot = try await within(limit) { [weak self] in
+      try await source.shoot(windowID: pass.windowID, area: area) { self?.isOpen(pass) ?? false }
+    }
     guard isOpen(pass) else { throw Refused.closed }
     return shot
+  }
+}
+
+struct TimedOut: Error {}
+
+/// 時間までに終わらなければ TimedOut を投げて先へ進む。撮影や文字認識の中で止まったものは取り消しても返らないことがあるので、
+/// 終わるのは待たない(遅れて届いた結果は捨てる)。
+@MainActor
+func within<T: Sendable>(_ limit: Duration, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+  let race = Race<T>()
+  return try await withCheckedThrowingContinuation { c in
+    race.waiting = c
+    race.work = Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } }
+    race.clock = Task {
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      race.finish(.failure(TimedOut()))
+    }
+  }
+}
+
+@MainActor
+private final class Race<T: Sendable> {
+  var waiting: CheckedContinuation<T, any Error>?
+  var work: Task<Void, Never>?
+  var clock: Task<Void, Never>?
+
+  func finish(_ r: Result<T, any Error>) {
+    guard let c = waiting else { return }
+    waiting = nil
+    work?.cancel()
+    clock?.cancel()
+    c.resume(with: r)
   }
 }
 

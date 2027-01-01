@@ -65,6 +65,8 @@ public final class AppModel {
         overlay.send(msg)
       }
     )
+    // 終わったら、絵からの知らせを待たずにクリックを本へ返す
+    flow.onStop = { [weak self] in self?.overlay?.setHits([]) }
     watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
     watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
     watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
@@ -246,7 +248,9 @@ public final class AppModel {
         return CGRect(x: x, y: y, width: w, height: h)
       }
       // 前のセッションの絵の「押せる所なし」で、いまのカードを押せなくしない
-      if args.count > 1, args[1] as? String == overlay?.sessionID { overlay?.setHits(rects) }
+      // 終わったあとに遅れて届いた「押せる所」も受けない
+      let session = args.count > 1 ? args[1] as? String : nil
+      if session == overlay?.sessionID, rects.isEmpty || session == driver.sessionID { overlay?.setHits(rects) }
       return nil
     case "settings":
       // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
