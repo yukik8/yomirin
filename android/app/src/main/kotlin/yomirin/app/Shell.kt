@@ -84,6 +84,8 @@ class Shell(private val context: Context) {
   @Volatile private var ready = CompletableDeferred<Unit>()
   @Volatile private var broken = false // 記録のファイルが壊れていると分かった
   @Volatile private var wanted = false // 見張りを入れてあるか
+  @Volatile private var frontKnown = false // 前のアプリを、いちばん新しい周で読めたか
+  private val placing = Any()
   private var watchdog: Job? = null
   private var heartbeat: Job? = null
   @Volatile private var watch: Job? = null
@@ -228,6 +230,7 @@ class Shell(private val context: Context) {
     wanted = false
     watch?.cancel()
     watch = null
+    frontKnown = false // 入れ直したときは、読んでから出す
     hideWindows()
     scope.launch {
       ready.await()
@@ -247,9 +250,11 @@ class Shell(private val context: Context) {
     try {
       relay.read(System.currentTimeMillis(), now)
     } catch (e: Exception) {
-      hideWindows() // 前に何があるか分からない
+      frontKnown = false
+      hideWindows()
       throw e
     }
+    frontKnown = true
     placeWindows() // 核へ渡せなくても(記録に書けないなど)、ほかのアプリの上に窓を残さない
     if (now - lastPoll > SLEPT_MS) driver.woke()
     lastPoll = now
@@ -257,20 +262,27 @@ class Shell(private val context: Context) {
     publish()
   }
 
-  /** 本の上の窓(絵・触れたことを見る 1px)を、いまの前のアプリに合わせる。見張っていない間は、前が分からないので出さない。 */
-  private fun placeWindows() {
-    val reading = wanted && driver.reading
+  /**
+   * 本の上の窓(絵・触れたことを見る 1px)を、いまの前のアプリに合わせる。見張っていない間と、前のアプリを読めない間は、出さない。
+   * 見張りと、画面や絵からの頼みが別のスレッドから呼ぶので、見るのと頼むのを1つずつにする(離れる前に見た「前にある」が
+   * あとから届くと、次の周まで、ほかのアプリの上に出る)。
+   */
+  private fun placeWindows() = synchronized(placing) {
+    val known = wanted && frontKnown
+    val reading = known && driver.reading
     val site = (feed.front as? Front.Reading)?.app?.site
-    val overBook = wanted && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
+    val overBook = known && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
     main.post {
       touch.show(reading)
       overlay.follow(overBook)
     }
   }
 
-  private fun hideWindows() = main.post {
-    touch.show(false)
-    overlay.follow(false)
+  private fun hideWindows() = synchronized(placing) {
+    main.post {
+      touch.show(false)
+      overlay.follow(false)
+    }
   }
 
   /** 繰り返しの1回分。失敗しても(記録に書けなかったなど)繰り返しは止めず、次の周でやり直す。失敗している間は、通知にそう出す。 */
