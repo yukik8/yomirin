@@ -49,6 +49,7 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   var locked = false
   var readable = true
   var seesTouch = true
+  var attachFails = false
   val events = ArrayList<RawEvent>()
   val feed = UsageFeed(apps, { a, b -> if (readable) events.filter { it.atMs in a..b } else null }, { UsageFeed.Device(screen, locked) })
   val clock = TouchClock { up }
@@ -61,7 +62,7 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
       "sql" -> sql.execute(args.getString(0), args.getJSONArray(1), args.getString(2) == "all")
       "idleSeconds" -> clock.seconds()
       "windowAlive" -> true
-      "overlay.attach" -> driver.attach(args.getInt(0))
+      "overlay.attach" -> if (attachFails) error("重ねる窓を出せない") else driver.attach(args.getInt(0))
       "indicator" -> driver.indicator(args.getBoolean(0))
       "fetch" -> error("テストではサーバを呼ばない")
       else -> null

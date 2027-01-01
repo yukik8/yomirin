@@ -111,6 +111,38 @@ test('始める途中のどの書き込みが失敗しても、次から始め�
   }
 });
 
+test('計測中に落ち、次の起動で残りを閉じるのに失敗しても、始められる。残りは最後の記録の時点で1回だけ閉じる', async () => {
+  for (const how of ['fromMenu', 'onFront', 'start']) {
+    const native = fakeNative();
+    const { sql } = native;
+    const first = createAppShell(native);
+    await first.ready;
+    await first.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [0, 0, 0, 0], text: false, trivia: false, telemetry: false });
+    assert.equal((await first.fromMenu(kokoro)).ok, true);
+    assert.equal(await first.tick(), true);
+    const at = (await first.getCurrent()).last_event_at;
+
+    let broken = true;
+    native.sql = async (statement, params, mode) => {
+      if (broken && statement.startsWith('SELECT') && JSON.stringify(params).includes('currentSession')) throw new Error('読めない');
+      return sql(statement, params, mode);
+    };
+    const app = createAppShell(native);
+    await app.ready;
+    await assert.rejects(app.recover());
+    broken = false;
+    if (how === 'onFront') await app.onFront(null); // 離脱を、残りに付けない
+    if (how === 'start') {
+      await app.onFront(rashomon);
+      await app.start();
+    } else assert.equal((await app.fromMenu(rashomon)).ok, true, how);
+    const [old, ...more] = await app.db.getAllSessions();
+    assert.deepEqual([old.read_ms, old.reason, old.escapes, more.length], [20_000, 'close', 0, 0], how);
+    assert.equal((await app.db.getAllPages()).find((p) => p.title === 'こころ').last_read_at, at, how);
+    await app.end();
+  }
+});
+
 test('2つ同時に始めたら、2つ目は断り、1つ目はそのまま数える', async () => {
   const app = createAppShell(fakeNative());
   await app.ready;

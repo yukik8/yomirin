@@ -31,7 +31,8 @@ const app = createAppShell({
 // 鼓動の見回り(tick)を呼ぶ間隔を返す
 app.boot = async () => {
   await app.ready;
-  await app.recover();
+  // 書けなくても起動はする(今までの記録は見られる)。残りは、次に前の窓が替わったときか、始めるときに閉じる
+  await app.recover().catch((err) => console.warn('残っていた計測を閉じられなかった', err?.message));
   return { tickMs: SESSION.dwellTickMs };
 };
 globalThis.yomirin = app;

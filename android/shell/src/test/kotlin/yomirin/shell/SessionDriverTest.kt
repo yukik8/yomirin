@@ -245,13 +245,15 @@ class SessionDriverTest {
 
   @Test fun `始め損ねの片付けにも失敗し、その間に離れて戻っても、次に始めた計測には混ざらない`() = rig {
     ready()
-    breakWrites("events")
+    attachFails = true // いまの計測を書いたあとで失敗する
     sql.execute("CREATE TRIGGER stuck BEFORE DELETE ON kv BEGIN SELECT RAISE(ABORT, 'stuck'); END", JSONArray(), all = false)
     assertEquals(Start.FAILED, driver.read())
-    assertNull("始まっていない計測が残った", current())
+    val left = sql.execute("SELECT v FROM kv WHERE k = 'currentSession'", JSONArray(), all = true) as JSONArray
+    assertEquals("保存先に残っていない(この場合を試せていない)", 1, left.length())
+    assertNull("始まっていない計測が見えている", current())
     runCatching { front(OTHER, from = "test.kindle") }
     runCatching { front("test.kindle", from = OTHER) }
-    mendWrites()
+    attachFails = false
     sql.execute("DROP TRIGGER stuck", JSONArray(), all = false)
     poll()
     assertEquals(Start.STARTED, driver.read())

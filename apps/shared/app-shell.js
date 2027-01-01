@@ -35,6 +35,7 @@ export function createAppShell(native) {
   const asked = new Set(); // 「計測しますか?」をたずねた本(起動ごとに1回。拡張の storage.session と同じ)
   let front = null; // 前にある本の窓 id(本でなければ null)
   let unsure = null; // 本を確かめられない窓 id(確かめられるまで数えない)
+  let mine = null; // この起動で始めた、いちばん新しいセッションの id(終えたあとも持つ。これと違えば、前の起動の残り)
   let live = null; // いま計測中のセッションの id。終わりを頼まれたら、片付けを待たずに null(遅れた送信を止める)
   // 始めた本は、終えたあとに前へ戻しても「計測しますか?」とたずねない
   const markAsked = (session) => void asked.add(session.page_url);
@@ -51,6 +52,7 @@ export function createAppShell(native) {
       attach: async (target, sessionId) => {
         await native.overlay.attach(target, sessionId); // 殻が断れば投げ、核はセッションを残さない
         live = sessionId;
+        mine = sessionId;
       },
       send: (target, msg) => native.overlay.send(target, msg),
       alive: (target) => native.windowAlive(target),
@@ -72,6 +74,16 @@ export function createAppShell(native) {
   });
 
   /**
+   * 前の起動で計測したまま残ったセッションを、最後の記録の時点で閉じる。ふつうは起動のとき(recover)に済んでいて、
+   * そこで失敗したときだけ残る。残すと「ほかの本で計測しています」と断り続け、いまの離脱も付く。
+   */
+  const closeLeftover = async () => {
+    const s = await core.inner.getCurrent();
+    if (!s || s.state === SessionState.ENDED || s.session_id === mine) return;
+    await core.inner.endSession(EndReason.CLOSE, { at: s.last_event_at, notify: false });
+  };
+
+  /**
    * ① 前の窓が替わった。計測中なら、セッションの窓に戻れば戻り、ほかへ移れば離脱(行き先は記録しない)。
    * 同じ窓でも本が替わっていれば、前の本の計測を終える(拡張で、計測中のタブが別の本へ移ったときと同じ)。
    * 計測していなければ、本の窓が初めて前に来たときだけ { prompt: 本 } を返す(殻が「計測しますか?」を出す)。
@@ -80,6 +92,7 @@ export function createAppShell(native) {
     if (book) books.set(book.window_id, book);
     front = book?.window_id ?? null;
     unsure = null;
+    await closeLeftover();
     const s = await core.inner.getCurrent();
     if (s && s.state !== SessionState.ENDED && book && front === s.tab_id && book.key !== s.page_url) {
       live = null;
@@ -149,6 +162,7 @@ export function createAppShell(native) {
 
   /** 始めるのは、最初の設定が済んでいて、たずねた本がまだ前にあり、ほかに計測していないときだけ。 */
   const fromPrompt = async (windowId, key) => {
+    await core.serial(closeLeftover)();
     const b = books.get(windowId);
     const s = await core.getCurrent(); // 終える途中のものは、始めるときに核が済ませる
     if ((!s || s.state === SessionState.ENDED) && (front !== windowId || !b || (key != null && b.key !== key))) {
@@ -176,6 +190,7 @@ export function createAppShell(native) {
     /** 前の本の窓で始める(前が本でなければ投げる)。 */
     start: async (windowId = front) => {
       if (windowId == null) throw new Error('本を前に出してから始めてください');
+      await core.serial(closeLeftover)();
       const session = await core.startSession(windowId);
       markAsked(session);
       return session;
