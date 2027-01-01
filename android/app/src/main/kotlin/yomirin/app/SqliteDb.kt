@@ -64,6 +64,8 @@ class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closea
     return rows
   }
 
+  override val inTransaction: Boolean get() = db.inTransaction()
+
   private fun bind(st: SQLiteProgram, params: JSONArray) {
     for (i in 0 until params.length()) when (val v = SqlValue.of(params.get(i))) {
       SqlValue.Null -> st.bindNull(i + 1)

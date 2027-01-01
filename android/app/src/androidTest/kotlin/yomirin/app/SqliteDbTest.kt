@@ -16,6 +16,16 @@ import org.junit.runner.RunWith
 class SqliteDbTest {
   private fun SqliteDb.rows(s: String, vararg p: Any?) = execute(s, JSONArray(p.map { it ?: JSONObject.NULL })) as JSONArray
 
+  @Test fun まとめて書いている途中かが分かる() = SqliteDb(null).use { db ->
+    assertEquals(false, db.inTransaction)
+    for (end in listOf("COMMIT", "ROLLBACK")) {
+      db.execute("BEGIN", all = false)
+      assertEquals(true, db.inTransaction)
+      db.execute(end, all = false)
+      assertEquals(false, db.inTransaction)
+    }
+  }
+
   @Test fun 行と型を保ち_RETURNINGは1回だけ入る() = SqliteDb(null).use { db ->
     db.execute("CREATE TABLE t (k INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT NOT NULL)", all = false)
     assertEquals(1, db.rows("INSERT INTO t (v) VALUES (?) RETURNING k", """{"a":1.5,"b":"𠮷 字","n":5}""").getJSONObject(0).getInt("k"))

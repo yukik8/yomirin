@@ -15,21 +15,21 @@ class Book(val windowId: Int, val site: String, val title: String, val key: Stri
   override fun toString(): String = "Book($site)" // 書名はログに出さない
 }
 
-class BookChoice(private val sql: Sql, private val apps: ReadingApps) {
+class BookChoice(private val sql: SharedSql, private val apps: ReadingApps) {
   /** その読書アプリで、いま読む本。選んでいなければ null。毎回読む(全消去で消えたものを覚えておかない)。 */
   fun current(app: ReadingApp): Book? {
-    val rows = sql.execute("SELECT v FROM kv WHERE k = ?", JSONArray().put(key(app))) as JSONArray
+    val rows = sql.read("SELECT v FROM kv WHERE k = ?", JSONArray().put(key(app)))
     if (rows.length() == 0) return null
     return book(app, JSONArray("[${rows.getJSONObject(0).getString("v")}]").optString(0))
   }
 
-  /** 選ぶ。空なら「選んでいない」に戻す。 */
-  fun choose(app: ReadingApp, title: String?): Book? {
+  /** 選ぶ。空なら「選んでいない」に戻す。核がまとめて書いている間は待つ。 */
+  suspend fun choose(app: ReadingApp, title: String?): Book? {
     val b = book(app, title)
     if (b == null) {
-      sql.execute("DELETE FROM kv WHERE k = ?", JSONArray().put(key(app)), all = false)
+      sql.page("DELETE FROM kv WHERE k = ?", JSONArray().put(key(app)), all = false)
     } else {
-      sql.execute(
+      sql.page(
         "INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
         JSONArray().put(key(app)).put(JSONObject.quote(b.title)),
         all = false,
