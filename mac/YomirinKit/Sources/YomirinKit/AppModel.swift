@@ -173,7 +173,9 @@ public final class AppModel {
     case "fetch":
       return try await ServerFetch.perform(args.first as? [String: Any] ?? [:])
     case "idleSeconds":
-      return Idle.seconds()
+      let idle = Idle.seconds()
+      Self.debug("鼓動: 最後の操作から \(Int(min(idle, 99_999))) 秒")
+      return idle
     case "windowAlive":
       return FrontWindowWatcher.windowExists(Self.int(args, 0))
     case "watchdog":

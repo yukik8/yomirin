@@ -192,6 +192,7 @@ public final class SessionDriver {
       return
     }
     if live != nil, told != .away {
+      AppModel.debug("本: 前から外れた")
       told = .away
       onLost?()
     }
@@ -223,7 +224,10 @@ public final class SessionDriver {
     let n = frontNumber
     guard await check() == .same, n == frontNumber, live != nil else { return }
     // 前の鼓動から今までに別の本らしい書名が見えていたら、この回は数えない(別の本の時間が混じる)
-    if live?.identity.takeDoubt() == true { return }
+    if live?.identity.takeDoubt() == true {
+      AppModel.debug("鼓動を数えない(前の鼓動から今までに、違うかもしれない書名が見えた)")
+      return
+    }
     _ = try? await core("tick", [])
   }
 
@@ -280,7 +284,7 @@ public final class SessionDriver {
       v = b.key == l.book.key ? .same : .different
     } else if l.byBands {
       checkedAt = now()
-      let info = if let shot { try? await reader.read(l.pass, whole: shot) } else { try? await reader.read(l.pass) }
+      let info = if let shot { try? await reader.read(l.pass, whole: shot, book: l.book.title) } else { try? await reader.read(l.pass, book: l.book.title) }
       guard live?.pass == l.pass, gate.isOpen(l.pass), n == frontNumber else { return nil }
       v = liveFront().windowID == l.book.windowID ? (live?.identity.judge(info) ?? .unsure) : .away
       if v == .same, let info { onBands?(info) }
@@ -297,15 +301,18 @@ public final class SessionDriver {
     switch v {
     case .same:
       guard told != .here else { return }
+      AppModel.debug("本: 確かめられた(続きから)")
       told = .here
       _ = try? await core("onFront", [Self.dict(l.book)])
     case .unsure:
       guard told == .here else { return } // 離れている間は、離れたまま
+      AppModel.debug("本: 確かめられない(数えずに待つ)")
       told = .unsure
       onLost?()
       _ = try? await core("onUnsure", [l.book.windowID])
     case .away:
       guard told != .away else { return }
+      AppModel.debug("本: 離れた")
       told = .away
       onLost?()
       _ = try? await core("onFront", [NSNull()])

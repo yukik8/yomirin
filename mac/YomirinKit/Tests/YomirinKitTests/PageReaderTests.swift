@@ -21,6 +21,15 @@ struct PageReaderTests {
     #expect(c.pitch == 50)
   }
 
+  @Test("本文も、1倍の画面の絵は 2px/pt に広げてから読む。箱の元になる位置は窓の pt のまま", arguments: [1, 2, 3] as [CGFloat])
+  func enlarged(_ scale: CGFloat) throws {
+    let text = TextRect(left: 40, top: 100, right: 340, bottom: 220, vertical: true)
+    let part = try #require(PageReader.body(BookBandsTests.shot(0.1, .whole(pxPerPt: nil), scale: scale), text: text))
+    #expect(part.rect == CGRect(x: 28, y: 88, width: 324, height: 144))
+    #expect(part.scale == max(2, scale))
+    #expect(part.image.width == Int(324 * part.scale) && part.image.height == Int(144 * part.scale))
+  }
+
   @Test("山が無ければ列も無い")
   func empty() {
     #expect(PageReader.columns([]).cols.isEmpty)

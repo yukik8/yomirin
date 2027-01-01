@@ -94,6 +94,63 @@ struct BookBandsTests {
     #expect([book("みどりの舟"), book("みどりの舟")].map { t.judge($0) } == [.unsure, .different])
   }
 
+  /// 1色の絵(帯の絵が同じか違うかだけを決める)
+  static func shot(_ color: CGFloat, _ area: ShotArea, scale: CGFloat = 1) -> Shot {
+    let window = CGSize(width: 400, height: 300), r = area.rect(in: window)
+    let ctx = CGContext(data: nil, width: Int(r.width * scale), height: Int(r.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [color, 0, 0, 1])!)
+    ctx.fill(CGRect(origin: .zero, size: r.size))
+    return Shot(image: ctx.makeImage()!, window: window, rect: r, scale: scale)
+  }
+
+  @Test("読み損ねた結果は、めくっても引き継がない。確かめた柱と同じ絵の間は、読み直さずその書名のまま", arguments: [nil, "作りものの図書舘", "まったく別の話"])
+  @MainActor func misreadNotCarried(_ wrong: String?) async throws {
+    let gate = CaptureGate(source: FakeScreen())
+    let pass = gate.open(windowID: 7)
+    var title: String? = "作りものの図書館", page = 3, tops = 0
+    let reader = BookBands.Reader(gate: gate) { _, rect in
+      if rect.minY > 0 { return [L("23ページ中の\(page)ページ目", CGRect(x: 20, y: 265, width: 108, height: page == 5 ? 9 : 11))] }
+      tops += 1
+      return title.map { [L($0, CGRect(x: 150, y: 61, width: 100, height: 11))] } ?? []
+    }
+    let read = { (head: CGFloat, foot: CGFloat, book: String?) in
+      try await reader.read(pass, top: Self.shot(head, .top(120)), bottom: Self.shot(foot, .bottom(50)), book: book)
+    }
+    let book = "作りものの図書館"
+    #expect(try await read(0.1, 0.1, nil).title == book)
+    // 同じ柱のままめくる: 読み取りが外れる日でも、字の高さの測りが揺れても、柱の絵が同じなら同じ本
+    title = wrong
+    page = 5
+    let turned = try await read(0.1, 0.2, book)
+    #expect(turned.title == book && turned.page == 5 && tops == 1)
+    // 柱の絵が替わった(窓の幅を変えたなど)ところで読み損ねる
+    #expect(try await read(0.5, 0.3, book).title == wrong)
+    // 読み取りが正しく戻ったら、めくっても・同じ絵のままでも、読み損ねた結果を使い回さない
+    title = book
+    #expect(try await read(0.5, 0.4, book).title == book)
+    #expect(tops == 3)
+    title = wrong
+    #expect(try await read(0.6, 0.4, book).title == wrong)
+    title = book
+    #expect(try await read(0.6, 0.4, book).title == book)
+  }
+
+  @Test("1倍の画面の絵は 2px/pt に広げてから文字認識にかける。Retina の絵はそのまま", arguments: [1, 1.5, 2, 3] as [CGFloat])
+  @MainActor func enlarge(_ scale: CGFloat) async throws {
+    let gate = CaptureGate(source: FakeScreen())
+    let pass = gate.open(windowID: 7)
+    var seen: [CGFloat] = []
+    let reader = BookBands.Reader(gate: gate) { image, rect in
+      seen += [CGFloat(image.width) / rect.width, CGFloat(image.height) / rect.height]
+      return rect.minY > 0 ? [L("7%", CGRect(x: 20, y: 265, width: 20, height: 11))] : []
+    }
+    _ = try await reader.read(pass, top: Self.shot(0.1, .top(120), scale: scale), bottom: Self.shot(0.1, .bottom(50), scale: scale), book: nil)
+    #expect(seen == Array(repeating: max(2, scale), count: 4))
+    let shot = Self.shot(0.1, .top(120), scale: scale), big = shot.enlarged()
+    #expect(big.rect == shot.rect && big.window == shot.window && big.scale == max(2, scale))
+    #expect(scale < 2 || big.image === shot.image)
+  }
+
   @Test("似ているだけの書名は、同じ本とも別の本とも決めない。空白と「一」「ー」の揺れだけは同じ本")
   func lookalike() {
     // 空白が落ちるのは、窓の幅・字の大きさが替わると実際によく起きる(作りものの帯を Vision で読んで確かめた)

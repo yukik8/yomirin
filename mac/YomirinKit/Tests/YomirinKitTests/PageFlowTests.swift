@@ -98,6 +98,23 @@ struct PageFlowTests {
     #expect(f.sent.allSatisfy { $0.session == f.session })
   }
 
+  @Test("めくりながら読んでいる間の鼓動: 始めの 20 秒から数える。90 秒さわっていなければ数えず、さわれば続きから")
+  func ticksWhileTurning() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    for n in 2...5 {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      await f.steps(3)
+      await f.r.poll()
+      if n == 4 { f.r.idle = 300 } // 人の操作が無い(アプリ宛てに送ったキーでめくったときも、こうなる)
+      if n == 5 { f.r.idle = 2 }
+      await f.r.driver.tick()
+    }
+    #expect(f.turns == 4)
+    #expect((try await f.r.current()?["read_ms"] as? NSNumber)?.intValue == 60_000)
+  }
+
   @Test("0.8 秒おきに続けてめくる: どちらも数え、古いページの字は渡さない")
   func fast() async throws {
     let f = try await FlowRig()

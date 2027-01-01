@@ -50,6 +50,24 @@ public struct Shot: Sendable {
     let px = CGRect(x: (r.minX - rect.minX) * scale, y: (r.minY - rect.minY) * scale, width: r.width * scale, height: r.height * scale)
     return image.cropping(to: px).map { Shot(image: $0, window: window, rect: r, scale: scale) }
   }
+
+  /// 文字認識にかける細かさ(1pt あたりの px)
+  static let readable: CGFloat = 2
+
+  /// 文字認識にかける前に、2px/pt より粗い絵(Retina でないディスプレイ)を広げる。細かい絵はそのまま。
+  /// 1倍のままだと、書名は9ページのうち2ページで外れ、本文の字の誤りは 1.08%。2倍に広げると 0 ページと 0.63%(3倍でも 0.62%・#75)
+  func enlarged() -> Shot {
+    let f = Self.readable / scale
+    guard f > 1 else { return self }
+    let w = Int((CGFloat(image.width) * f).rounded()), h = Int((CGFloat(image.height) * f).rounded())
+    guard let ctx = CGContext(
+      data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return self }
+    ctx.interpolationQuality = .high
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage().map { Shot(image: $0, window: window, rect: rect, scale: Self.readable) } ?? self
+  }
 }
 
 /// 撮る所(テストでは作りものに替える)。allowed は、待ったあと、本当に撮る直前に確かめる。

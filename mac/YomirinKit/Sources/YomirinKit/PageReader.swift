@@ -144,15 +144,18 @@ public enum PageReader {
     return (got, missed)
   }
 
-  /// 窓全体を撮った1枚から、本文の枠だけを切り出して読む。
+  /// 窓全体を撮った1枚から、本文の枠だけを切り出して読む(1倍の画面の絵は広げてから)。
   public static func read(_ shot: Shot, text: TextRect) async throws -> ReadPage {
+    guard let part = body(shot, text: text) else { return ReadPage(vertical: text.vertical, lines: []) }
+    return try await read(image: part.image, scale: part.scale, vertical: text.vertical, origin: part.rect.origin)
+  }
+
+  /// 読む絵: 本文の枠を 12pt 広めに切り出し、粗ければ広げたもの。
+  static func body(_ shot: Shot, text: TextRect) -> Shot? {
     let pad: CGFloat = 12
     let w: CGFloat = text.right - text.left + pad * 2
     let h: CGFloat = text.bottom - text.top + pad * 2
-    guard let part = shot.crop(CGRect(x: text.left - pad, y: text.top - pad, width: w, height: h)) else {
-      return ReadPage(vertical: text.vertical, lines: [])
-    }
-    return try await read(image: part.image, scale: part.scale, vertical: text.vertical, origin: part.rect.origin)
+    return shot.crop(CGRect(x: text.left - pad, y: text.top - pad, width: w, height: h))?.enlarged()
   }
 
   /// 本文の枠を撮った絵を読む(撮る所と、録ったコマを流す道具で同じ)。箱は origin を足した pt。

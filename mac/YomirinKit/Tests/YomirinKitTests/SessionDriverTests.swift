@@ -69,6 +69,8 @@ final class Rig {
   var prompts: [String] = []
   var sent: [String] = []
   var fetched = 0
+  /// 最後の操作からの秒
+  var idle = 1.0
 
   init(onboarded: Bool = true) async throws {
     db = try SQLiteBridge(path: nil)
@@ -88,7 +90,7 @@ final class Rig {
       guard let self else { return nil }
       switch method {
       case "sql": return try self.db.execute(args[0] as! String, params: args[1] as? [Any] ?? [], mode: SQLiteBridge.Mode(rawValue: args[2] as? String ?? "all") ?? .all)
-      case "idleSeconds": return 1.0
+      case "idleSeconds": return self.idle
       case "windowAlive": return true
       case "fetch": self.fetched += 1; throw ServerFetch.Refused(url: "test")
       case "overlay.attach": try self.driver.attach(windowID: (args[0] as! NSNumber).intValue, sessionID: args[1] as! String); return nil
@@ -265,6 +267,48 @@ struct SessionDriverTests {
     await r.driver.tick()
     s = try #require(try await r.current())
     #expect((s["read_ms"] as? NSNumber)?.intValue == 20_000)
+  }
+
+  @Test("書名を1回読み損ねても(無い・1字違う)、絵が同じままでも次の見回りで読み直して戻る。その間の離脱にもしない", arguments: [nil, "作りものの図書舘"])
+  func misreadOnce(_ wrong: String?) async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの図書館")
+    await r.go(Rig.kindle())
+    #expect(await r.driver.read() == .started)
+    r.screen.show("作りものの図書館", page: 4)
+    let right = r.screen.scenes[1].top
+    r.screen.scenes[1].top = wrong.map { [BookBands.Line($0, right[0].box)] } ?? []
+    await r.poll()
+    await r.driver.tick()
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
+    r.screen.scenes[1].top = right // 絵はそのまま、読み取りだけが正しくなる
+    await r.poll()
+    await r.driver.tick() // 違う書名が見えていたなら、この回は数えない
+    await r.driver.tick()
+    let s = try #require(try await r.current())
+    #expect((s["read_ms"] as? NSNumber)?.intValue == (wrong == nil ? 40_000 : 20_000))
+    #expect(s["state"] as? String == "active" && (s["escapes"] as? NSNumber)?.intValue == 0)
+  }
+
+  @Test("本を確かめられない間にほかのアプリへ移ったら離脱に数える。戻っても、確かめられるまでは離れたまま")
+  func leaveWhileUnsure() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    #expect(await r.driver.read() == .started)
+    r.screen.show(nil)
+    await r.poll(2)
+    #expect(try await r.current()?["state"] as? String == "active")
+    await r.go(.none)
+    #expect(try await r.current()?["state"] as? String == "escaped")
+    await r.go(Rig.kindle())
+    await r.poll()
+    #expect(try await r.current()?["state"] as? String == "escaped")
+    r.screen.show("作りものの本A", page: 4)
+    await r.poll()
+    let s = try #require(try await r.current())
+    #expect(s["state"] as? String == "active" && (s["escapes"] as? NSNumber)?.intValue == 1)
+    #expect(try r.rows("events").filter { ["tab_escape", "tab_return"].contains($0["type"] as? String) }.count == 2)
   }
 
   @Test("「読む」で書名を読んでいる間に終えたら、セッションを作らない")
