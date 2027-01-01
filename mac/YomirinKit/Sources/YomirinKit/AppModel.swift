@@ -12,7 +12,7 @@ public final class AppModel {
     public var description: String { "その頼みは受けない: \(method)" }
   }
 
-  let db: SQLiteBridge
+  let db: SharedSQL
   let assets: WebAssets
   let env: [String: Any]
   public private(set) var core: JSCoreHost!
@@ -40,7 +40,7 @@ public final class AppModel {
 
   public init(webRoot: URL, database: URL, env: [String: Any]) throws {
     try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
-    db = try SQLiteBridge(path: database.path)
+    db = SharedSQL(try SQLiteBridge(path: database.path))
     assets = WebAssets(root: webRoot)
     self.webRoot = webRoot
     self.env = env
@@ -168,7 +168,8 @@ public final class AppModel {
   private func coreAsks(_ method: String, _ args: [Any]) async throws -> Any? {
     switch method {
     case "sql":
-      return try sql(args)
+      let (statement, params, mode) = try Self.sql(args)
+      return try db.core(statement, params: params, mode: mode)
     case "fetch":
       return try await ServerFetch.perform(args.first as? [String: Any] ?? [:])
     case "idleSeconds":
@@ -207,7 +208,8 @@ public final class AppModel {
     if method != "log" { Self.debug("画面から: \(method)") }
     switch method {
     case "sql":
-      return try sql(args)
+      let (statement, params, mode) = try Self.sql(args)
+      return try await db.page(statement, params: params, mode: mode)
     case "ui.send":
       return try await core.invoke("fromPage", [args.first ?? NSNull()])
     case "ui.openUrl":
@@ -293,11 +295,11 @@ public final class AppModel {
     }
   }
 
-  private func sql(_ args: [Any]) throws -> Any {
+  private static func sql(_ args: [Any]) throws -> (String, [Any], SQLiteBridge.Mode) {
     guard let statement = args.first as? String else { throw Unknown(method: "sql") }
     let params = args.count > 1 ? (args[1] as? [Any] ?? []) : []
     let mode = SQLiteBridge.Mode(rawValue: args.count > 2 ? (args[2] as? String ?? "all") : "all") ?? .all
-    return try db.execute(statement, params: params, mode: mode)
+    return (statement, params, mode)
   }
 
   private func setWatchdog(_ on: Bool) {

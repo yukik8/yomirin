@@ -143,6 +143,39 @@ test('計測中に落ち、次の起動で残りを閉じるのに失敗して�
   }
 });
 
+test('始め損ねた分の片付けまで失敗し、その間に離れて戻っても、捨てる分の離脱・戻りを記録に残さない', async () => {
+  const native = fakeNative();
+  const { sql, overlay } = native;
+  let broken = false;
+  let refused = 0;
+  native.sql = async (statement, params, mode) => {
+    if (broken && statement.startsWith('DELETE') && JSON.stringify(params).includes('currentSession')) {
+      refused++;
+      throw new Error('消せない');
+    }
+    return sql(statement, params, mode);
+  };
+  const app = createAppShell(native);
+  await app.ready;
+  await app.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [0, 0, 0, 0], text: false, trivia: false, telemetry: false });
+  await app.onFront(kokoro);
+  broken = true;
+  native.overlay = { ...overlay, attach: async () => { throw new Error('重ねられない'); } };
+  assert.notEqual((await app.fromMenu(kokoro).catch((err) => err)).ok, true);
+  await app.onFront(null);
+  await app.onFront(kokoro);
+  assert.ok(refused > 0, '片付けを失敗させていない');
+  const kinds = async () => (await app.db.getAllEvents()).map((e) => e.type).filter((t) => t === 'tab_escape' || t === 'tab_return');
+  assert.deepEqual(await kinds(), []);
+  broken = false;
+  native.overlay = overlay;
+  assert.equal((await app.fromMenu(kokoro)).ok, true);
+  await app.onFront(null);
+  assert.deepEqual(await kinds(), ['tab_escape'], '計測中の離脱は残る');
+  await app.end();
+  assert.equal((await app.db.getAllSessions()).length, 1);
+});
+
 test('2つ同時に始めたら、2つ目は断り、1つ目はそのまま数える', async () => {
   const app = createAppShell(fakeNative());
   await app.ready;
