@@ -274,10 +274,13 @@ public final class AppModel {
   private func startFollowing() {
     followTimer?.invalidate()
     var shown = true
+    var left = 0
     followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self, let overlay = self.overlay, let id = overlay.windowID else { return }
-        let front = self.front.windowID == id
+        // 同じ窓のまま本の一覧に戻ったら隠す。読み終えた画面も「本を離れた」になりうるので、フィナーレの間(4 秒)は残す
+        left = self.driver.hasLeft ? left + 1 : 0
+        let front = self.front.windowID == id && left < 8
         overlay.follow(front ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
         if front != shown {
           shown = front

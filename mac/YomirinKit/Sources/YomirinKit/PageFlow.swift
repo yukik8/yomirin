@@ -3,6 +3,7 @@
 //      本文を読む。だから、読んだ字が別の本や一覧のものだった、は起きない(窓の題で見分けるアプリは、撮ったあとの題で見る)
 //   2. 確かめられなければ、めくりも数えず、字も読まず、絵には「いまのページは分からない」と伝える
 //   3. 字を読んでいる間に、終わった・本が替わった・前から外れた・次のページになったら、読んだ字を捨てる
+//      (前から外れただけなら、同じページに戻ったときに読み直す)
 // 絵と字はメモリの中だけ。
 
 import CoreGraphics
@@ -83,12 +84,15 @@ public final class PageFlow {
     let last = page >= total
     guard last != atLastPage else { return }
     atLastPage = last
-    if last { send(session, ["type": "rs_book_end"]) }
+    if last {
+      AppModel.debug("最後のページに着いた")
+      send(session, ["type": "rs_book_end"])
+    }
   }
 
   func take(_ pass: CaptureGate.Pass, _ events: [PageTracker.Event]) {
     guard let session = driver.sessionID, driver.live?.pass == pass else { return }
-    latest += 1
+    if !events.contains(.other) { latest += 1 } // 一覧などを開いただけなら、読みかけのページはいまのページのまま
     queue.append(Batch(pass: pass, session: session, events: events, number: latest))
     guard !draining else { return }
     draining = true
@@ -120,7 +124,9 @@ public final class PageFlow {
     for e in b.events {
       switch e {
       case .text(let r): send(b.session, ["type": "rs_text", "rect": r.dict])
-      case .turn: _ = try? await core("onTurn", [b.pass.windowID, b.session])
+      case .turn:
+        AppModel.debug("めくり")
+        _ = try? await core("onTurn", [b.pass.windowID, b.session])
       case .page(let r):
         // 撮るまでに次へめくられていたら、この1枚の字は次のページのもの。見つけたときのページのままのときだけ読む
         if await watcher.stillShowing(b.pass) { readLater(b, shot, r) } else { watcher.readAgain(b.pass) }
@@ -148,13 +154,18 @@ public final class PageFlow {
   }
 
   private func readNow(_ b: Batch, _ shot: Shot, _ rect: TextRect) async {
-    guard b.number == latest, driver.isHere(b.pass) else { return }
+    guard b.number == latest, driver.isHere(b.pass) else { return drop(b) }
     guard let page = try? await read(shot, rect) else { return }
     guard b.number == latest, driver.isHere(b.pass) else {
       AppModel.debug("読んだページを捨てた(終わった・前から外れた・次のページになった)")
-      return
+      return drop(b)
     }
     AppModel.debug("ページを読んだ: 列 \(page.columns)・ふりがな \(page.ruby)・列に入らない行 \(page.missed)・読み直し \(page.reread)・\(page.lines.count) 行・\(page.ms) ms")
     send(b.session, ["type": "rs_page", "page": page.dict])
+  }
+
+  /// 字を使わなかった。前から外れただけなら(次のページになった・終わった、でなければ)、戻ったときに同じページを読み直す。
+  private func drop(_ b: Batch) {
+    if b.number == latest { watcher.readAgain(b.pass) }
   }
 }

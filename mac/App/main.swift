@@ -109,8 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
     menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
     if !CGPreflightScreenCaptureAccess() {
-      // 窓の題(書名)を読むのと、「読む」から終えるまで Kindle の窓の上下の帯を撮って本を見分けるのに要る
-      menu.addItem(withTitle: "画面収録の許可(本の題と、計測中の Kindle の本を見分ける)…", action: #selector(askScreen), keyEquivalent: "").target = self
+      // 窓の題(書名)を読むのと、「読む」から終えるまで本の窓を撮って、本の見分け・めくり・本文の読み取りをするのに要る
+      menu.addItem(withTitle: "画面収録の許可(本の題と、計測中の本のページを読む)…", action: #selector(askScreen), keyEquivalent: "").target = self
     }
     menu.addItem(.separator())
     menu.addItem(withTitle: "よみりんを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

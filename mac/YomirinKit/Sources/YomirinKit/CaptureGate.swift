@@ -112,7 +112,7 @@ public struct LiveScreen: ScreenSource {
     let rect = area.rect(in: size)
     let scale = area.pxPerPt ?? CGFloat(filter.pointPixelScale)
     let config = SCStreamConfiguration()
-    config.sourceRect = rect
+    if case .whole = area {} else { config.sourceRect = rect } // 窓全体は切り出しを指定しない(本物の Kindle で確かめた撮り方・#75)
     config.width = max(1, Int(rect.width * scale))
     config.height = max(1, Int(rect.height * scale))
     config.showsCursor = false

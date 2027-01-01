@@ -268,6 +268,9 @@ public final class SessionDriver {
     return liveFront().windowID == l.book.windowID
   }
 
+  /// 同じ窓が前にあるまま、本を離れたか(Kindle の本の一覧に戻った)。
+  var hasLeft: Bool { live != nil && told == .away }
+
   private func verdict(_ l: Live, _ n: Int, shot: Shot? = nil) async -> BookVerdict? {
     let state = liveFront()
     var v: BookVerdict

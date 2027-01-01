@@ -205,6 +205,46 @@ struct PageFlowTests {
     #expect(f.r.screen.shots.count == n)
   }
 
+  @Test("字を読んでいる間にほかのアプリへ行って同じページに戻ったら、読み直して渡す(めくりは増えない)")
+  func awayAndBack() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    f.duringRead = { f.duringRead = nil; await f.r.go(.none) }
+    await f.steps(4)
+    #expect(f.texts == ["作りものの本A・1"])
+    await f.r.go(Rig.kindle())
+    await f.steps(5)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・2"])
+    #expect(f.turns == 1 && f.reads == 3)
+  }
+
+  @Test("字を読んでいる間に一覧を開いても、読んでいたページの字は失わない。一覧の字は読まない")
+  func listWhileReading() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    let scene = f.r.screen.scenes.last!
+    var stuck = true
+    f.duringRead = { while stuck { try? await Task.sleep(for: .milliseconds(1)) } }
+    await f.steps(2, settle: false)
+    await f.until { f.reads == 2 }
+    f.r.screen.showLibrary()
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = GrayFrame(width: 200, height: 150, pixels: scene.frame!.pixels.map { $0 == 250 ? 110 : 20 }, scale: 0.5)
+    f.clock += 5
+    await f.steps(2, settle: false)
+    await f.until { f.sent.contains { $0.type == "rs_visible" } }
+    stuck = false
+    await f.idle()
+    f.r.screen.scenes.append(scene)
+    await f.r.poll()
+    await f.steps(5)
+    #expect(f.texts == ["作りものの本A・1", "作りものの本A・2"])
+    #expect(f.turns == 1)
+  }
+
   @Test("書名の無いページ: めくりも字も使わず、絵に伝える。書名のあるページに戻ったら続き")
   func untitled() async throws {
     let f = try await FlowRig()
