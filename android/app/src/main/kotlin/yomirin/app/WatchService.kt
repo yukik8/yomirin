@@ -59,6 +59,7 @@ class WatchService : Service() {
         Start.NEEDS_ONBOARDING -> "よみりんの「はじめに」を済ませると計測できます"
         Start.NO_BOOK -> "よみりんで、いま読む本を選ぶと計測できます"
         Start.NOT_IN_FRONT -> "読書アプリを前に出してから押してください"
+        Start.NO_TOUCH -> "「他のアプリの上に重ねて表示」を許可すると計測できます"
         Start.FAILED -> "始められませんでした"
       }
       Toast.makeText(this@WatchService, message, Toast.LENGTH_LONG).show()

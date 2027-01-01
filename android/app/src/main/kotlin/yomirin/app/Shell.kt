@@ -49,6 +49,7 @@ class Shell(private val context: Context) {
     val front: String? = null, // 前にある読書アプリの名前
     val title: String? = null, // そこで読む本(選んでいなければ null)
     val canSee: Boolean = true,
+    val canTouch: Boolean = true, // 触れたことを見られるか(重ねて表示の許可)
   ) {
     override fun toString() = "State(watching=$watching, measuring=${measuring != null}, front=${front != null})"
   }
@@ -90,7 +91,7 @@ class Shell(private val context: Context) {
         val t = SystemClock.elapsedRealtime()
         db = SqliteDb(context.getDatabasePath("yomirin.sqlite"))
         books = BookChoice(db, apps)
-        driver = SessionDriver(apps, books, clock, { feed.front }) { fn, args -> core.invoke(fn, *args) }
+        driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
         driver.onPrompt = { book -> prompt(book) }
         driver.onMeasuring = { publish() }
         core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
@@ -174,6 +175,7 @@ class Shell(private val context: Context) {
       front = app?.name,
       title = app?.let { books.current(it)?.title },
       canSee = device.canSeeUsage(),
+      canTouch = device.canOverlay(),
     )
     val reading = driver.reading
     main.post { touch.show(reading) }

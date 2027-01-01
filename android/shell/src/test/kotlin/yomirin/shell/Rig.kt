@@ -48,12 +48,13 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   var screen = true
   var locked = false
   var readable = true
+  var seesTouch = true
   val events = ArrayList<RawEvent>()
   val feed = UsageFeed(apps, { a, b -> if (readable) events.filter { it.atMs in a..b } else null }, { UsageFeed.Device(screen, locked) })
   val clock = TouchClock { up }
 
   private val thread = Executors.newSingleThreadExecutor()
-  val driver = SessionDriver(apps, books, clock, { feed.front }) { fn, args -> core.invoke(fn, *args) }
+  val driver = SessionDriver(apps, books, clock, { feed.front }, { seesTouch }) { fn, args -> core.invoke(fn, *args) }
   val core: CoreHost = CoreHost(thread.asCoroutineDispatcher(), { logs += it }) { method, args ->
     asked += method
     when (method) {

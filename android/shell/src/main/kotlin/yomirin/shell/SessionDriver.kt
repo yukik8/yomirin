@@ -16,9 +16,11 @@ class SessionDriver(
   private val books: BookChoice,
   private val clock: TouchClock,
   private val front: () -> Front,
+  /** 計測中に、読書アプリの画面に触れたかを見られるか(重ねて表示の許可)。 */
+  private val seesTouch: () -> Boolean,
   private val core: suspend (fn: String, args: Array<Any?>) -> Any?,
 ) {
-  enum class Start { STARTED, NEEDS_ONBOARDING, NO_BOOK, NOT_IN_FRONT, BUSY, FAILED }
+  enum class Start { STARTED, NEEDS_ONBOARDING, NO_BOOK, NOT_IN_FRONT, NO_TOUCH, BUSY, FAILED }
 
   /** 計測中の本(核がセッションを持っている間だけ)。 */
   var live: Book? = null
@@ -89,6 +91,8 @@ class SessionDriver(
       if (front() !is Front.Reading) return Start.NOT_IN_FRONT
       val book = bookInFront() ?: return Start.NO_BOOK
       if (key != null && key != book.key) return Start.NOT_IN_FRONT
+      // 触れたことが分からないと、読んでいても無操作とみなされて 80 秒で数えるのをやめ、失敗に数えて θ が上がる
+      if (!seesTouch()) return Start.NO_TOUCH
       live = book
       clock.touched() // 始めるのに押した
       val (fn, args) = call(book)

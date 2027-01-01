@@ -100,7 +100,7 @@ class MainActivity : Activity() {
       if (!d.canNotify()) permission("通知", "「計測しますか?」と、「読む」「終える」を出す") {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
       }
-      if (!d.canOverlay()) permission("他のアプリの上に重ねて表示", "計測中に、読書アプリの画面に触れたかを見る(どこに触れたかは分からない)。無いと、読んだ時間を数えられない") {
+      if (!d.canOverlay()) permission("他のアプリの上に重ねて表示", "計測中に、読書アプリの画面に触れたかを見る(どこに触れたかは分からない)。無いと、計測を始められない") {
         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
       }
     }
@@ -122,7 +122,7 @@ class MainActivity : Activity() {
           textSize = 15f
           setTextColor(getColor(R.color.ink))
           isChecked = shell.state.value.watching
-          isEnabled = d.canSeeUsage() && d.canNotify()
+          isEnabled = isChecked || (d.canSeeUsage() && d.canNotify() && d.canOverlay()) // 許可を切ったあとでも、止めることはできる
           setOnCheckedChangeListener { _, on -> WatchService.set(this@MainActivity, on) }
         },
         LinearLayout.LayoutParams(MATCH_PARENT, dp(48)),

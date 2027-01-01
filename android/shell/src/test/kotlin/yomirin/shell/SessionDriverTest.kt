@@ -212,6 +212,16 @@ class SessionDriverTest {
     assertEquals("始め損ねを失敗に数えない", theta, page("get_status").getJSONObject("state").getDouble("theta"), 0.0)
   }
 
+  @Test fun `触れたかを見られなければ、始めない`() = rig {
+    ready()
+    seesTouch = false
+    assertEquals(Start.NO_TOUCH, driver.read())
+    assertEquals(Start.NO_TOUCH, driver.answeredYes(prompts.first { it != null }!!.key))
+    assertNull(current())
+    seesTouch = true
+    assertEquals(Start.STARTED, driver.read())
+  }
+
   @Test fun `許可が切れたら数えるのをやめ、離脱にはしない。戻れば続き`() = rig {
     ready()
     driver.read()
