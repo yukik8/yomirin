@@ -77,7 +77,7 @@ final class FlowRig {
     var n = 0
     switch at {
     case .frame: r.screen.duringShot = forever
-    case .page: r.screen.duringShot = { n += 1; if n == 2 { await forever() } }
+    case .page: r.screen.duringShot = { n += 1; if n == 3 { await forever() } }
     case .band: r.screen.duringRead = forever
     case .text: duringRead = forever
     }
@@ -88,8 +88,15 @@ final class FlowRig {
     duringRead = nil
   }
 
-  func start(_ title: String) async throws {
+  /// いま見せている画面のコマを描き替える
+  func repaint(_ edit: (GrayFrame) -> GrayFrame) {
+    let i = r.screen.scenes.count - 1
+    r.screen.scenes[i].frame = edit(r.screen.scenes[i].frame!)
+  }
+
+  func start(_ title: String, paint: ((GrayFrame) -> GrayFrame)? = nil) async throws {
     show(title, page: 1)
+    if let paint { repaint(paint) }
     await r.go(Rig.kindle())
     try #require(await r.driver.read() == .started)
     flow.start(insets: BodyInsets(top: 90, bottom: 50), timer: false)
@@ -777,20 +784,119 @@ struct PageFlowTests {
     #expect(try f.r.books() == [a: 0])
   }
 
-  @Test("めくりを見つけてから字を撮るまでに次へめくったら、次のページの字を前のページに付けない", arguments: 2...3)
+  @Test("めくりを見つけてから字を撮るまでに次へめくったら、次のページの字を前のページに付けない", arguments: 2...4)
   func turnedBeforeShot(_ at: Int) async throws {
     let f = try await FlowRig()
     try await f.start("作りものの本A")
     f.show("作りものの本A", page: 2)
     f.clock += 5
     await f.steps(1)
-    var n = 0 // 1: 見張りのコマ 2: 字を読む1枚 3: 同じページかを見るコマ
+    var n = 0 // 1: 見張りのコマ 2・4: 同じページかを見るコマ 3: 字を読む1枚
     f.r.screen.duringShot = { n += 1; if n == at { f.show("作りものの本A", page: 3) } }
     await f.steps(1)
-    #expect(n == 3)
+    #expect(n == (at == 2 ? 3 : 4)) // 撮る前に違うと分かれば、撮ったあとは見ない
     #expect(f.turns == 1 && f.texts == ["作りものの本A・1"])
     await f.steps(4)
     #expect(f.turns == 2 && f.texts == ["作りものの本A・1", "作りものの本A・3"])
+  }
+
+  @Test("字を読む1枚を撮る瞬間だけ次のページで、すぐ戻ったら、次のページの字を付けず、同じページを読み直す")
+  func peekedNext() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 2)
+    let two = f.r.screen.scenes.last!
+    f.clock += 5
+    var peeks = 0
+    f.r.screen.beforeShot = { area in
+      guard case .whole(pxPerPt: nil) = area, peeks == 0 else { return }
+      peeks = 1
+      f.show("作りものの本A", page: 3)
+    }
+    f.r.screen.afterShot = { if peeks == 1 { peeks = 2; f.r.screen.scenes.append(two) } }
+    await f.steps(6)
+    #expect(peeks == 2)
+    #expect(!f.texts.contains("作りものの本A・3"))
+    #expect(f.turns == 1 && f.texts.count == 2)
+  }
+
+  @Test("字の少ない扉どうしのめくり(第一部 → 第二部)は、ページの表示が進んだら1回数えて読む。字を選んだだけ・番号の読み違いでは数えない")
+  func fewLettersChanged() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    /// 3字のうち、真ん中の字だけが違う扉
+    let door = { (kind: Int) in
+      { (g: GrayFrame) in
+        var px = [UInt8](repeating: 250, count: g.width * g.height)
+        for c in 0..<3 {
+          for y in 0..<10 { for x in 0..<10 where (x + y * 3 + (c == 1 ? kind * (x + 1) : c)) % 3 == 0 { px[(55 + c * 14 + y) * g.width + 100 + x] = 30 } }
+        }
+        return GrayFrame(width: g.width, height: g.height, pixels: px, scale: 0.5)
+      }
+    }
+    func go(_ page: Int, _ paint: (GrayFrame) -> GrayFrame) async {
+      f.show("作りものの本A", page: page)
+      f.repaint(paint)
+      f.clock += 5
+      await f.steps(4)
+      await f.r.poll()
+      await f.steps(3)
+    }
+    await go(4, door(0))
+    #expect(f.turns == 1)
+    await go(5, door(1))
+    #expect(f.turns == 2 && f.texts.last == "作りものの本A・5")
+    let n = f.reads
+    await go(5) { g in // 1字を選んだ(地の色が替わる)
+      let d = door(1)(g)
+      var px = d.pixels
+      for y in 83..<93 { for x in 100..<110 where px[y * d.width + x] == 250 { px[y * d.width + x] = 190 } }
+      return GrayFrame(width: d.width, height: d.height, pixels: px, scale: 0.5)
+    }
+    await go(15) { g in // 同じ画面で、番号だけ読み違えた(選んだ色は消えた)
+      door(1)(g)
+    }
+    #expect(f.turns == 2)
+    #expect(f.reads <= n + 2)
+    await go(6, door(2))
+    #expect(f.turns == 3)
+  }
+
+  @Test("暗い表紙から始めても、次のページからのめくりを落とさず、字を読む")
+  func darkCover() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A") { g in GrayFrame(width: g.width, height: g.height, pixels: g.pixels.map { $0 == 250 ? 40 : 230 }, scale: 0.5) }
+    for n in 2...5 {
+      f.show("作りものの本A", page: n)
+      f.clock += 5
+      await f.steps(3)
+      #expect(f.turns == n - 1, "\(n) ページ目")
+      #expect(f.texts.last == "作りものの本A・\(n)")
+    }
+  }
+
+  @Test("最後のページで、明るい地の横書きの画面(一覧らしいが、ページの表示を読めない)を開いただけでは、読み終えたと伝えない")
+  func listAtEndUnread() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    let page = f.r.screen.scenes.last!
+    f.show("作りものの本A", page: 23, across: true)
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom = []
+    f.clock += 5
+    await f.steps(4)
+    #expect(!f.sent.contains { $0.type == "rs_book_end_screen" })
+    f.r.screen.scenes.append(page)
+    await f.r.poll()
+    f.clock += 5
+    await f.steps(3)
+    f.r.screen.showLibrary()
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = GrayFrame(width: 200, height: 150, pixels: page.frame!.pixels.map { $0 == 250 ? 110 : 20 }, scale: 0.5)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
   }
 
   @Test("字を撮る間だけ表示が動いて戻ったら、同じページを読み直す(めくりは増えない)")
@@ -802,8 +908,8 @@ struct PageFlowTests {
     await f.steps(1)
     let scene = f.r.screen.scenes.last!
     var n = 0
-    f.r.screen.duringShot = { n += 1; if n == 3 { f.show("作りものの本A", page: 2, columns: 2) } }
-    f.r.screen.afterShot = { if n == 3 { f.r.screen.scenes.append(scene) } }
+    f.r.screen.duringShot = { n += 1; if n == 4 { f.show("作りものの本A", page: 2, columns: 2) } }
+    f.r.screen.afterShot = { if n == 4 { f.r.screen.scenes.append(scene) } }
     await f.steps(1)
     #expect(f.turns == 1 && f.texts.count == 1)
     f.r.screen.afterShot = nil

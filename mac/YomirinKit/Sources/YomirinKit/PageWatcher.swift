@@ -115,6 +115,28 @@ public enum PageFrames {
     return Double(altered) >= Double(old) * replacedShare
   }
 
+  /// 本文の範囲の字の画素の数(白いページなら fewInk より少ない)
+  static func ink(_ f: GrayFrame, insets: BodyInsets) -> Int {
+    let ys = rows(f, insets)
+    guard !ys.isEmpty else { return 0 }
+    let range = (ys.lowerBound * f.width)..<(ys.upperBound * f.width)
+    let bg = background(f, range)
+    return f.pixels[range].count { abs(Int($0) - bg) > inkLevel }
+  }
+
+  /// 字の画素が少しでも替わったか(片方だけにある字が 4px 以上)。字の上に色が付いただけでは替わらない
+  static func touched(_ a: GrayFrame, _ b: GrayFrame, insets: BodyInsets) -> Bool {
+    guard a.width == b.width, a.height == b.height else { return false }
+    let ys = rows(a, insets)
+    guard !ys.isEmpty else { return false }
+    let range = (ys.lowerBound * a.width)..<(ys.upperBound * a.width)
+    let bgA = background(a, range), bgB = background(b, range)
+    return range.count { i in
+      let x = Int(a.pixels[i]), y = Int(b.pixels[i])
+      return abs(x - y) > inkLevel && (abs(x - bgA) > inkLevel) != (abs(y - bgB) > inkLevel)
+    } >= 4
+  }
+
   /// 本文の範囲の地の色(いちばん多い明るさ)。
   private static func background(_ f: GrayFrame, _ range: Range<Int>) -> Int {
     var hist = [Int](repeating: 0, count: 256)
@@ -335,9 +357,16 @@ public struct PageTracker: Sendable {
   private var held = false
   /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
   private(set) var vertical: Bool?
-  private var background: Int?
+  private(set) var background: Int?
   /// 始めた本だと確かめられたページで決めた書き方と地の明るさ(確かめで弾いた画面で決めたものは、ここに戻す)
-  private var sure: (vertical: Bool?, background: Int?)
+  private var sure: (vertical: Bool?, background: Int?, backed: Bool) = (nil, nil, false)
+  /// 地の明るさを、2ページ続けて見て決めたか(1ページだけなら、暗い表紙かもしれない)
+  private var backed = false
+  /// めくったら白い画面になった時刻(白いページか、次のページが出るまでの間か、まだ分からない)
+  private var whiteSince: Date?
+  static let whiteWait: TimeInterval = 1.0
+  /// 下の帯のページの表示が進んでいた(めくりを見落としたかもしれない)
+  private var advanced = false
   /// 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)
   private var odd: (background: Int, count: Int)?
   private var detector = TurnDetector()
@@ -367,18 +396,25 @@ public struct PageTracker: Sendable {
   /// 分からない。下の帯のページ表示は1回のめくりで 2〜3 進むことがあるので、回数には使えない)
   mutating func hold() {
     prev = nil
+    whiteSince = nil
+    advanced = false
     detector.reset()
     held = true
   }
 
   /// めくりの動きの途中か(落ち着くのを待っている)
   var moving: Bool { detector.moving || (unsettled && prev != nil) }
+  /// めくりの動きの途中か(比べ直しの間は含まない)
+  var turning: Bool { detector.moving }
+
+  /// 下の帯のページの表示が、最後に確かめたページから少し進んだ(戻った)。画面の字も替わっていれば、めくりとして出す
+  mutating func placeAdvanced() { advanced = true }
 
   /// 渡したページを使えなかった(始めた本だと確かめられなかった)。次に落ち着いたコマを、もう一度ページとして出す
   public mutating func forget() {
     hold()
     pageFrame = nil
-    (vertical, background) = sure
+    (vertical, background, backed) = sure
     odd = nil
   }
 
@@ -387,7 +423,7 @@ public struct PageTracker: Sendable {
   /// あとで捨てられていることがある(一覧をページと取り違え、確かめている間に元のページへ戻った)
   @discardableResult
   mutating func confirm(_ frame: GrayFrame?) -> Bool {
-    sure = (vertical, background)
+    sure = (vertical, background, backed)
     defer { base = frame }
     guard let base, let frame else { return true }
     return isTurn(base, frame)
@@ -395,7 +431,7 @@ public struct PageTracker: Sendable {
 
   /// 書き方を決め直す(違う向きの画面が、始めた本のページだと確かめられた)。次に落ち着いたコマで決め、ページとして出す
   mutating func redecide() {
-    sure = (nil, nil)
+    sure = (nil, nil, false)
     forget()
   }
 
@@ -442,13 +478,40 @@ public struct PageTracker: Sendable {
       return [.page(r)]
     }
     let settled = detector.settle(moved, replaced: replaced, at: now)
-    guard settled != .none else { return [] }
+    if settled == .none {
+      guard !detector.moving, moved < TurnDetector.settled else {
+        whiteSince = nil
+        return []
+      }
+      if let w = whiteSince, now.timeIntervalSince(w) >= Self.whiteWait { // 白いままなので、白いページ
+        whiteSince = nil
+        return accept(frame, turn: (pageFrame ?? base).map { isTurn($0, frame) } ?? true, changed: true)
+      }
+      return advanced ? missed(frame) : []
+    }
     if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
+    // 字のあるページから、地の明るさはそのままで白い画面に替わった。次のページが出るまでの間かもしれないので、少し待つ
+    if let p = pageFrame, PageFrames.ink(frame, insets: insets) < PageFrames.fewInk, PageFrames.ink(p, insets: insets) >= PageFrames.fewInk,
+       background.map({ abs(PageReader.background(frame) - $0) <= PageFrames.backgroundShift }) ?? true {
+      whiteSince = now
+      return []
+    }
     // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
     // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)。
     // 渡したページを使えなかったあと(一覧が開く途中をページと取り違えた)は、最後に確かめたページと比べる
     let turned = (pageFrame ?? base).map { isTurn($0, frame) } ?? true
     return accept(frame, turn: turned, changed: turned || settled == .turn)
+  }
+
+  /// ページの表示は進んだのに、めくりに気づいていない。字の少ないページどうしで、同じ位置に同じ字が残った(「第一部」→「第二部」)。
+  /// 大きく違う画面は、ふつうの見分けに任せる(一覧など)。
+  private mutating func missed(_ frame: GrayFrame) -> [Event] {
+    advanced = false
+    guard let p = pageFrame, PageFrames.change(p, frame, insets: insets) < TurnDetector.moved, PageFrames.touched(p, frame, insets: insets) else { return [] }
+    pageFrame = nil
+    let out = accept(frame, turn: true)
+    if out.isEmpty { pageFrame = p }
+    return out
   }
 
   /// 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る
@@ -472,8 +535,9 @@ public struct PageTracker: Sendable {
       rect = r
     }
     if turn { out.append(.turn) }
-    if background == nil { background = PageReader.background(frame) }
+    if background == nil { background = PageReader.background(frame) } else if let base, !PageFrames.samePage(base, frame, insets: insets) { backed = true }
     pageFrame = frame
+    advanced = false
     again = false
     retries = 0
     if let r = rect { out.append(.page(r)) }
@@ -483,7 +547,10 @@ public struct PageTracker: Sendable {
   /// 落ち着いたコマが新しいページか(PageFrames.isPage)。地の明るさの違う画面が3回続いたら、地の色を替えたとみなして受ける。
   private mutating func isPage(_ frame: GrayFrame) -> Bool {
     let bg = PageReader.background(frame)
-    if let usual = background, abs(bg - usual) > PageFrames.backgroundShift {
+    if let usual = background, !backed, bg - usual > PageFrames.backgroundShift {
+      // 最初の1ページだけが暗かった(表紙)。書き方も、このページから決め直す(読み終えた画面は暗くなるほうなので、これには入らない)
+      (background, vertical, odd) = (bg, nil, nil)
+    } else if let usual = background, abs(bg - usual) > PageFrames.backgroundShift {
       if let o = odd, abs(o.background - bg) <= 10 { odd = (bg, o.count + 1) } else { odd = (bg, 1) }
       if let o = odd, o.count >= 3 {
         background = bg
@@ -502,16 +569,20 @@ public final class PageWatcher {
   /// 1枚のコマから分かったこと(起きた順)
   public var onEvents: ((CaptureGate.Pass, [PageTracker.Event]) -> Void)?
 
-  /// 撮る間隔(秒)。「変わった → 落ち着いた」を見るので、1ページが 0.8 秒より短く見えただけなら、めくりを1回落とすことがある
-  static let interval: TimeInterval = 0.4
+  /// 撮る間隔(秒)。「変わった → 落ち着いた」を見るので、変わったのを見つけたら、落ち着くまでは短い間隔で撮る
+  /// (0.4 秒のままだと、0.15 秒以上の動きがあるとき、0.8 秒おきの続けためくりを落とす)
+  nonisolated static let interval: TimeInterval = 0.4
   /// 1pt を何 px で撮るか(字の外枠とめくりが分かれば足りる)
   static let pxPerPt: CGFloat = 0.5
 
   /// 欄の幅は字の位置から出すので数 pt ずれる。欄の縁を字と数えないよう、余白の分だけ内側で切る
   static let paneEdge: CGFloat = 12
 
+  nonisolated static let quick: TimeInterval = 0.15
+  nonisolated static func wait(turning: Bool) -> TimeInterval { turning ? quick : interval }
+
   private let gate: CaptureGate
-  private var timer: Timer?
+  private var loop: Task<Void, Never>?
   private var pass: CaptureGate.Pass?
   private var isHere: (() -> Bool)?
   private var isInFront: (() -> Bool)?
@@ -538,14 +609,18 @@ public final class PageWatcher {
     self.isInFront = isInFront
     tracker = PageTracker(insets: insets)
     guard on else { return }
-    timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { _ = Task { await self?.step(at: Date()) } }
+    loop = Task { [weak self] in
+      while !Task.isCancelled, let wait = self.map({ Self.wait(turning: $0.tracker?.turning ?? false) }) {
+        try? await Task.sleep(for: .seconds(wait))
+        guard !Task.isCancelled else { return }
+        await self?.step(at: Date())
+      }
     }
   }
 
   public func stop() {
-    timer?.invalidate()
-    timer = nil
+    loop?.cancel()
+    loop = nil
     pass = nil
     isHere = nil
     isInFront = nil
@@ -595,6 +670,12 @@ public final class PageWatcher {
 
   /// めくりの動きの途中か。
   var moving: Bool { tracker?.moving ?? false }
+
+  /// 下の帯のページの表示が進んでいた。
+  func placeAdvanced() { tracker?.placeAdvanced() }
+
+  /// 本の地が明るいか(読み終えた画面は、明るい地を暗くする)
+  var bright: Bool { (tracker?.background ?? 0) >= 128 }
 
   /// 本の書き方(縦書きか)。まだ決まっていなければ nil。
   var vertical: Bool? { tracker?.vertical }

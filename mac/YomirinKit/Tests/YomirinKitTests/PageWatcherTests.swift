@@ -193,8 +193,8 @@ struct PageWatcherTests {
     let a = Self.large(from), b = Self.large(to, seed: 1)
     let got = run([(a, 0), (a, 0.4), (a, 5), (b, 5.4), (b, 5.8), (b, 6.2), (b, 9)], into: &t).map(kinds)
     #expect(got[2] == [] && got[3] == [])
-    #expect(got[4].filter { $0 == "turn" } == ["turn"], "\(from) 列 → \(to) 列")
-    #expect(got[5] == [] && got[6] == [])
+    let at = to == 0 ? 6 : 4 // 白い画面は、次のページが出るまでの間かもしれないので、少し待ってから数える
+    for i in 4...6 { #expect(got[i].filter { $0 == "turn" } == (i == at ? ["turn"] : []), "\(from) 列 → \(to) 列") }
   }
 
   @Test("0.8 秒おきに続けてめくっても、2回とも数え、最後のページを読ませる")
@@ -203,6 +203,39 @@ struct PageWatcherTests {
     let p = (0..<4).map { Self.large($0 == 2 ? 2 : 28, seed: $0) }
     let got = run([(p[0], 0), (p[0], 0.4), (p[1], 5), (p[1], 5.4), (p[2], 5.8), (p[2], 6.2), (p[3], 6.6), (p[3], 7), (p[3], 7.4)], into: &t).map(kinds)
     #expect(got.map { $0.filter { $0 != "text" } } == [[], ["page"], [], ["turn", "page"], [], ["turn", "page"], [], ["turn", "page"], []])
+  }
+
+  @Test("めくりの間に白い画面が挟まっても1回。白いままなら、白いページへのめくりとして数える", arguments: [1, 2, 3, 5, 8])
+  func whiteBetween(_ n: Int) {
+    var t = PageTracker(insets: insets)
+    let a = Self.large(28), b = Self.large(28, seed: 1), white = Self.large(0)
+    let frames = [a, a] + Array(repeating: white, count: n) + [b, b, b]
+    let got = run(frames.enumerated().map { ($1, $0 < 1 ? 0 : 5 + Double($0) * 0.4) }, into: &t).flatMap { kinds($0) }
+    #expect(got.filter { $0 == "turn" }.count == (n <= 3 ? 1 : 2), "\(got)")
+  }
+
+  @Test("めくりの動きが 0.15〜0.3 秒あっても、0.8 秒おきの続けためくりを落とさない(撮り始める時刻をずらして)", arguments: [0.05, 0.15, 0.25, 0.3])
+  func fastTurnsWithMotion(_ motion: Double) {
+    let pages = (0..<7).map { Self.large(28, seed: $0) }
+    for phase in stride(from: 0.0, to: 0.4, by: 0.05) {
+      var t = PageTracker(insets: insets), turns = 0
+      let t0 = Date(timeIntervalSince1970: 1_000)
+      var at = phase
+      while at < 12 {
+        // 5 秒から 0.8 秒おきにめくる。動きの間は、前後のページが混ざって横へずれていく
+        let n = at < 5 ? 0 : min(6, Int((at - 5) / 0.8) + 1), into = at - 5 - Double(n - 1) * 0.8
+        var f = pages[n]
+        if n > 0, into < motion {
+          let cut = Int(Double(f.width) * into / motion)
+          var px = pages[n - 1].pixels
+          for y in 0..<f.height { for x in 0..<cut { px[y * f.width + x] = pages[n].pixels[y * f.width + x] } }
+          f = GrayFrame(width: f.width, height: f.height, pixels: px, scale: 0.5)
+        }
+        turns += t.feed(f, at: t0 + at).filter { $0 == .turn }.count
+        at += PageWatcher.wait(turning: t.turning)
+      }
+      #expect(turns == 6, "ずれ \(phase)")
+    }
   }
 
   @Test("めくりでないもの: 字に色が付いた(選んだ)・めくった直後に字が描き足された、は数えない。描き足された分は読み直す")

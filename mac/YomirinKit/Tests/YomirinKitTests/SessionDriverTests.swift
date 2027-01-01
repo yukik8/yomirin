@@ -13,6 +13,8 @@ final class FakeScreen: @preconcurrency ScreenSource {
   var failure = CaptureGate.Refused.noWindow
   /// 撮る途中(許可を確かめる前)・読む途中に挟む
   var duringShot: (() async -> Void)?
+  /// 撮る直前に、何を撮るかを見て挟む
+  var beforeShot: ((ShotArea) -> Void)?
   /// 撮ったあと、絵を渡す前に挟む
   var afterShot: (() -> Void)?
   var duringRead: (() async -> Void)?
@@ -44,6 +46,7 @@ final class FakeScreen: @preconcurrency ScreenSource {
     guard allowed() else { throw CaptureGate.Refused.closed }
     if fails { throw failure }
     shots.append(area)
+    beforeShot?(area)
     defer { afterShot?() }
     let rect = area.rect(in: size)
     if let s = area.pxPerPt, let f = scenes.last?.frame { return Shot(image: Self.image(f), window: size, rect: rect, scale: s) }
