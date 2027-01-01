@@ -205,7 +205,7 @@ public final class PageFlow {
 
   private func readNow(_ b: Batch, _ shot: Shot, _ rect: TextRect) async {
     guard b.number == latest, driver.isHere(b.pass) else { return drop(b) }
-    let read = read
+    let read = self.read
     guard let page = try? await within(readLimit, { try await read(shot, rect) }) else {
       let again = b.number == latest && watcher.retry(b.pass)
       AppModel.debug("本文を読み取れなかった(\(again ? "読み直す" : "このページは読まない"))")

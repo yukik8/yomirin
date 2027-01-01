@@ -363,7 +363,7 @@ public struct PageTracker: Sendable {
       guard moved < TurnDetector.settled, !replaced else { return [] }
       unsettled = false
       if shows(frame) { base = pageFrame }
-      let turned = held && base.map { turned($0, frame) } ?? false
+      let turned = held && base.map { isTurn($0, frame) } ?? false
       held = false
       return accept(frame, turn: turned)
     }
@@ -377,12 +377,12 @@ public struct PageTracker: Sendable {
     if let s = since, now.timeIntervalSince(s) < Self.grace { return accept(frame, turn: false) }
     // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
     // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)
-    let turned = pageFrame.map { self.turned($0, frame) } ?? true
+    let turned = pageFrame.map { isTurn($0, frame) } ?? true
     return accept(frame, turn: turned, changed: turned || settled == .turn)
   }
 
   /// 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る
-  private func turned(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+  private func isTurn(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
     PageFrames.replaced(a, b, insets: insets) && PageFrames.replaced(b, a, insets: insets)
   }
 

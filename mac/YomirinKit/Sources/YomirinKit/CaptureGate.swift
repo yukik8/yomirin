@@ -110,7 +110,7 @@ public final class CaptureGate {
   /// 撮る。閉じていれば撮らずに投げ、撮っている間に閉じたら絵を捨てて投げる。
   public func shoot(_ pass: Pass, _ area: ShotArea) async throws -> Shot {
     guard isOpen(pass) else { throw Refused.closed }
-    let source = source
+    let source = self.source
     let shot = try await within(limit) { [weak self] in
       try await source.shoot(windowID: pass.windowID, area: area) { self?.isOpen(pass) ?? false }
     }

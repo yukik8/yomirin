@@ -77,7 +77,7 @@ public enum BookBands {
     }
 
     private func seen(_ band: Shot) async throws -> [Line] {
-      let recognize = recognize, image = band.enlarged().image
+      let recognize = self.recognize, image = band.enlarged().image
       return try await within(limit) { try await recognize(image, band.rect) }
     }
 
