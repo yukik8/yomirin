@@ -328,7 +328,7 @@ public struct PageTracker: Sendable {
   /// 本の窓は前にあるまま、見るのを止めていた(本を確かめられない・撮れない・渡したページを使えなかった)
   private var held = false
   /// この本の書き方(縦書きか)と地の明るさ。最初のページで決める
-  private var vertical: Bool?
+  private(set) var vertical: Bool?
   private var background: Int?
   /// 始めた本だと確かめられたページで決めた書き方と地の明るさ(確かめで弾いた画面で決めたものは、ここに戻す)
   private var sure: (vertical: Bool?, background: Int?)
@@ -566,6 +566,8 @@ public final class PageWatcher {
   var moving: Bool { tracker?.moving ?? false }
 
   /// 本の書き方を決め直す。
+  /// 本の書き方(縦書きか)。まだ決まっていなければ nil。
+  var vertical: Bool? { tracker?.vertical }
   func redecide(_ pass: CaptureGate.Pass) { if self.pass == pass { tracker?.redecide() } }
 
   func step(at now: Date) async {
