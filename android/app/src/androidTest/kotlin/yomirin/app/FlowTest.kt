@@ -10,6 +10,9 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -99,20 +102,34 @@ class FlowTest {
     tapNotice("はい")
     waitFor("計測が始まる") { app.shell.state.value.measuring == title }
 
+    // 本の上の絵: 本文の枠が届くまで出さない。届いたら(#79 の代わりにここで送る)出て、触れるのは下のまま
+    val overlay = app.shell.overlay
+    fun overlay(ok: OverlayWindow.() -> Boolean): Boolean { var r = false; inst.runOnMainSync { r = overlay.ok() }; return r }
+    assertTrue("枠が無いのに窓がある", overlay { !isOpen })
+    inst.runOnMainSync {
+      overlay.send(JSONObject().put("type", "rs_text").put("rect", JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620)))
+    }
+    waitFor("重ねる窓が出る") { overlay { isVisible } }
+
     // 触れたことが分かれば、読んだ時間に入る
     SystemClock.sleep(1_500)
+    val from = SystemClock.elapsedRealtime()
     val asked = runBlocking { app.shell.secondsSinceTouch() }!!
     ui.click(ui.displayWidth / 2, ui.displayHeight / 6)
     SystemClock.sleep(300)
     val touched = runBlocking { app.shell.secondsSinceTouch() }!!
-    Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒")
-    assertTrue("触れたことが分からない($asked → $touched)", touched < 1.0 && asked > 1.0)
+    val waited = (SystemClock.elapsedRealtime() - from) / 1000.0
+    Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒(待った $waited 秒)")
+    // 触れたことが分からなければ asked + (待った時間) になる。分かれば、たずね始めてからの時間より短い
+    assertTrue("触れる前が短すぎて見分けられない($asked)", asked > 1.0)
+    assertTrue("触れたことが分からない($asked → $touched・待った $waited)", touched < waited)
     waitFor("読んだ時間が入る", 25_000) { current()!!.getInt("read_ms") == 20_000 }
     val since = System.currentTimeMillis() - current()!!.getLong("started_at")
     assertTrue("始めて $since ms で 20 秒が付いた", since >= 19_500)
 
     ui.pressHome()
     waitFor("離れた") { current()!!.getString("state") == "escaped" }
+    waitFor("重ねる窓が隠れる") { overlay { !isVisible } }
     openChrome()
     waitFor("戻った") { current()!!.getString("state") == "active" }
 
@@ -125,6 +142,7 @@ class FlowTest {
 
     tapNotice("終える")
     waitFor("終わる") { current() == null }
+    waitFor("重ねる窓が外れる", 12_000) { overlay { !isOpen } }
     val s = rows("sessions").also { assertEquals(before + 1, it.size) }.maxBy { it.getLong("started_at") }
     assertEquals(1, s.getInt("escapes"))
     assertEquals("manual", s.getString("reason"))
@@ -164,6 +182,100 @@ class FlowTest {
     waitFor("戻った") { current()!!.getString("state") == "active" }
     assertNull(runBlocking { app.shell.run { it.end() } }.takeIf { it != Unit })
     assertNull(current())
+  }
+
+  /** 画面に出ている、重ねた窓の数(端末の側で数える)。 */
+  private fun overlays() = sh("dumpsys window windows").lines().count { it.trim().startsWith("Window #") && "よみりん" in it }
+
+  private fun <T> main(body: () -> T): T {
+    var out: Result<T>? = null
+    inst.runOnMainSync { out = runCatching(body) }
+    return out!!.getOrThrow()
+  }
+
+  private fun startWithOverlay() {
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.run { watching && front == chrome.name } }
+    runBlocking { app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) } }
+    val rect = JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620)
+    waitFor("重ねた窓が見える") {
+      main { if (!app.shell.overlay.isOpen) app.shell.overlay.send(JSONObject().put("type", "rs_text").put("rect", rect)) }
+      main { app.shell.overlay.isVisible }
+    }
+    assertEquals(1, overlays())
+  }
+
+  @Test fun 記録が壊れて起動し直したら_重ねた窓も閉じ_次の計測で1つだけ出る() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "起動し直すときの本") }
+    val before = rows("sessions").size
+    WatchService.set(app, true)
+    openChrome()
+    startWithOverlay()
+    val first = current()!!.getString("session_id")
+    // 全体が触れるとき(残ると、読書アプリに触れなくなる)に起こす
+    SystemClock.sleep(1_200)
+    main { app.shell.overlay.evaluate("__overlay({type:'rs_debug', show:'finale'})") }
+    waitFor("全体が触れる") { main { app.shell.overlay.touchable.isNotEmpty() } }
+
+    runBlocking { app.shell.breakForTest() }
+    assertEquals(Shell.Failure.BROKEN, app.shell.state.value.failed)
+    runBlocking { app.shell.retry() }
+    waitFor("古い窓が閉じる", 2_000) { main { !app.shell.overlay.isOpen && app.shell.overlay.touchable.isEmpty() } }
+    waitFor("端末からも消える", 2_000) { overlays() == 0 }
+    assertNull("前の計測が続いている", current())
+    assertEquals("close", rows("sessions").single { it.getString("session_id") == first }.getString("reason"))
+
+    startWithOverlay()
+    assertTrue(current()!!.getString("session_id") != first)
+    SystemClock.sleep(2_500) // 見回りが何度か来ても、増えず、消えない
+    assertEquals(1, overlays())
+    assertTrue(main { app.shell.overlay.isVisible })
+    assertNull(runBlocking { app.shell.end() })
+    waitFor("終えたら窓も無い", 12_000) { overlays() == 0 }
+    assertEquals(before + 2, rows("sessions").size)
+  }
+
+  @Test fun 見張りを切っていても_壊れていると分かったらやり直す画面がすぐ出る() {
+    WatchService.set(app, false)
+    waitFor("見張りが止まる") { !app.shell.state.value.watching }
+    app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    assertNotNull(ui.wait(Until.findObject(By.text("いま読む本")), 8_000))
+    runBlocking { app.shell.breakForTest() }
+    val again = ui.wait(Until.findObject(By.text("もう一度")), 3_000)
+    assertNotNull("やり直す画面が出ない", again)
+    again.click()
+    assertNotNull("戻らない", ui.wait(Until.findObject(By.text("いま読む本")), 8_000))
+    assertNull(app.shell.state.value.failed)
+  }
+
+  @Test fun 起動し直しが失敗する途中で前のアプリを読みにいっても_次に起動できたら見張りが戻る() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "起動に失敗したときの本") }
+    WatchService.set(app, true)
+    openChrome()
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.run { watching && front == chrome.name } }
+    var polled: Job? = null
+    app.shell.duringBootForTest = {
+      polled = app.shell.scope.launch { app.shell.poll() } // 「読む」を押したのと同じ(鍵を持って、まだ動いていない核に頼む)
+      delay(300)
+      error("起動しない")
+    }
+    try {
+      runBlocking {
+        app.shell.breakForTest()
+        app.shell.retry()
+      }
+    } finally {
+      app.shell.duringBootForTest = null
+    }
+    assertEquals(Shell.Failure.OTHER, app.shell.state.value.failed)
+    waitFor("待ち続けない", 2_000) { polled!!.isCompleted }
+    runBlocking { app.shell.retry() }
+    waitFor("見張りが戻る") { app.shell.state.value.run { failed == null && watching && front == chrome.name } }
+    runBlocking {
+      app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) }
+      assertNull(app.shell.end())
+    }
   }
 
   @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {

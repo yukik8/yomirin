@@ -91,6 +91,11 @@ class Shell(private val context: Context) {
   private var lastPoll = 0L
   private val polling = Mutex()
   private var asking = 0
+  private var overlaySite: String? = null
+
+  /** 起動の途中(核を作ってから、動かす前)にすること(テスト用)。 */
+  internal var duringBootForTest: (suspend () -> Unit)? = null
+  private var overlayWindow = 0
 
   private val _state = MutableStateFlow(State())
   val state: StateFlow<State> = _state
@@ -99,6 +104,9 @@ class Shell(private val context: Context) {
     .put("version", BuildConfig.VERSION_NAME)
     .put("store", !BuildConfig.DEBUG) // 出す版では、開発用の機能を隠す
     .put("userAgent", "Yomirin/${BuildConfig.VERSION_NAME} Android/${Build.VERSION.RELEASE}")
+
+  /** 本の上の絵(メインスレッドから使う)。 */
+  internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
   init {
     scope.launch { booting.withLock { boot() } }
@@ -110,7 +118,7 @@ class Shell(private val context: Context) {
     var host: CoreHost? = null
     try {
       val t = SystemClock.elapsedRealtime()
-      db = SqliteDb(file) { broken = true }.also { opened = it }
+      db = SqliteDb(file, ::foundBroken).also { opened = it }
       books = BookChoice(db, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
@@ -124,9 +132,10 @@ class Shell(private val context: Context) {
         beat(on)
         publish()
       }
+      duringBootForTest?.invoke()
       core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
       debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
-      _state.value = State()
+      _state.value = State(failed = if (broken) Failure.BROKEN else null)
       ready.complete(Unit)
       main.post { if (wanted) startWatching() } // やり直して起動できたら、入れてあった見張りも戻す
     } catch (e: Exception) {
@@ -136,6 +145,12 @@ class Shell(private val context: Context) {
       _state.value = State(failed = if (broken) Failure.BROKEN else Failure.OTHER)
       ready.completeExceptionally(e)
     }
+  }
+
+  /** 記録のファイルが壊れていると分かった。見張りを切っていても、やり直す画面がすぐ出るように、ここで状態に入れる。 */
+  private fun foundBroken() {
+    broken = true
+    _state.value = _state.value.copy(failed = Failure.BROKEN)
   }
 
   /** 動いている核と記録を閉じる(記録の一部が読めないと分かったあと、やり直すとき)。計測中だったものは、次の起動で閉じる。 */
@@ -148,7 +163,11 @@ class Shell(private val context: Context) {
       db.close()
     }
     prompt(null)
-    main.post { touch.show(false) }
+    overlaySite = null
+    main.post {
+      touch.show(false)
+      overlay.close() // 終わりの合図はもう来ない。本の上に残さない
+    }
   }
 
   /** 起動に失敗していた・記録を読めなかったなら、もう一度試す。動いていれば何もしない。 */
@@ -182,11 +201,13 @@ class Shell(private val context: Context) {
   // MARK: 見張り(WatchService が動いている間だけ)
 
   /** 何度呼んでもよい。止まっていたら、また見張り始める。 */
+  @OptIn(ExperimentalCoroutinesApi::class) // getCompletionExceptionOrNull
   fun startWatching() {
     wanted = true
     if (watch?.isActive == true) return
     watch = scope.launch {
-      retry()
+      // 前に起動できなかったなら、もう一度試す。動いていて一部が読めないだけなら、本人が選ぶまで起動し直さない
+      if (ready.isCompleted && ready.getCompletionExceptionOrNull() != null) retry()
       ready.await()
       lastPoll = SystemClock.elapsedRealtime()
       while (isActive) {
@@ -255,7 +276,11 @@ class Shell(private val context: Context) {
       canTouch = device.canOverlay(),
     )
     val reading = driver.reading
-    main.post { touch.show(reading) }
+    val overBook = app != null && app.site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
+    main.post {
+      touch.show(reading)
+      overlay.follow(overBook)
+    }
     _state.value = next
   }
 
@@ -270,6 +295,9 @@ class Shell(private val context: Context) {
 
   /** 確かに見た最後の操作からの秒(テスト用)。 */
   internal suspend fun secondsSinceTouch(): Double? = run { clock.seconds() }
+
+  /** 動いている間に、記録のファイルが壊れていると分かったことにする(テスト用)。 */
+  internal suspend fun breakForTest() = run { foundBroken() }
 
   // MARK: 画面から
 
@@ -313,6 +341,15 @@ class Shell(private val context: Context) {
     }
   }
 
+  /** 本の上の絵から。核は、前のセッションの絵から遅れて届いたものを受けない。 */
+  private suspend fun overlayAsks(method: String, args: JSONArray, session: String): Any? = run {
+    when (method) {
+      "ui.send" -> core.invoke("fromOverlay", args.opt(0), overlayWindow, session)
+      "settings" -> core.invoke("overlaySettings")
+      else -> throw IllegalArgumentException("その頼みは受けない: $method")
+    }
+  }
+
   // MARK: 核から頼まれること
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
@@ -323,8 +360,18 @@ class Shell(private val context: Context) {
     "windowAlive" -> true
     "watchdog" -> setWatchdog(args.optBoolean(0))
     "indicator" -> driver.indicator(args.optBoolean(0))
-    "overlay.attach" -> driver.attach(args.getInt(0))
-    "overlay.send" -> null // 本の上の絵は次の PR
+    "overlay.attach" -> {
+      driver.attach(args.getInt(0))
+      overlaySite = driver.live?.site
+      overlayWindow = args.getInt(0)
+      val session = args.getString(1)
+      main.post { overlay.attach(session) }
+      null
+    }
+    "overlay.send" -> {
+      if (args.getInt(0) == overlayWindow) args.optJSONObject(1)?.let { msg -> main.post { overlay.send(msg) } }
+      null
+    }
     else -> throw IllegalArgumentException("その頼みは受けない: $method")
   }
 

@@ -8,7 +8,7 @@ public enum BookVerdict: Equatable, Sendable {
   case same
   /// 別の本になった(計測を終える)
   case different
-  /// 確かめられない(書名が読めない・撮れない)。記録を止めて待つ。離脱には数えない
+  /// 確かめられない(書名が読めない・撮れない)か、始めた本の一覧・目次・検索を開いている。記録を止めて待つ。離脱には数えない
   case unsure
   /// 本を離れた(ほかの窓・本の一覧)
   case away
@@ -19,6 +19,10 @@ public struct BookIdentity: Sendable {
   /// 始めた本と違う(かもしれない)書名が見えた。次の鼓動の 20 秒に、別の本の時間が混じっているかもしれない
   private var doubted = false
   private var notBook = 0
+  /// 始めた本の中で、本文でない画面(ページの一覧・目次・検索)を開いている。離れてはいないが、本文は見えていない
+  private(set) var aside = false
+  /// 最後に見えたのが、始めた本(その一覧・検索も含む)か
+  private var inBook = true
   private var mismatch = 0
   /// 本の形でないと続けて読めたら、本を離れたとみなす回数
   static let readsToLeave = 3
@@ -30,21 +34,37 @@ public struct BookIdentity: Sendable {
   /// 帯を読んだ結果を入れる。nil は撮れなかった(離れた証拠にはならない)。
   public mutating func judge(_ info: BookBands.Info?) -> BookVerdict {
     guard let info else { return .unsure }
+    // 始めた本の中で、本文でない画面を開いている。読んではいないので、数えずに待つ。検索の画面には書名が出ないので、
+    // 直前まで始めた本(かその一覧)だったときだけ、その本の検索とみる
+    aside = Self.isOverview(of: title, info) || (info.isSearch && inBook)
+    if aside {
+      (notBook, inBook) = (0, true)
+      return .unsure
+    }
     guard info.isBook else {
       notBook += 1
-      return notBook >= Self.readsToLeave ? .away : .unsure
+      let left = notBook >= Self.readsToLeave
+      if left || !info.isBlank { inBook = false } // 画面が替わる途中の、何も読めない1枚では決めない
+      return left ? .away : .unsure
     }
     notBook = 0
     guard let t = info.title else { return .unsure }
     if Self.sameBook(title, t) {
-      mismatch = 0
+      (mismatch, inBook) = (0, true)
       return .same
     }
-    doubted = true
+    (doubted, inBook) = (true, false)
     // 似ているだけの書名は、読み違いか別の本(基礎編 / 応用編)か、字からは決められない。記録せずに待つ
     if Self.mayBeMisread(title, t) { return .unsure }
     mismatch += 1
     return mismatch >= Self.readsToChange ? .different : .unsure
+  }
+
+  /// 始めた本のページの一覧か。一覧の書名は暗い地に白い字で、1字ほど読み違える(本物で「ゴーシュ」が「ゴージュ」)。
+  /// 時間も本文も付けない画面なので、読み違いの範囲なら同じ本とみる(巻の印が違えば別の本)。
+  static func isOverview(of title: String, _ info: BookBands.Info) -> Bool {
+    guard info.isOverview, let t = info.title else { return false }
+    return sameBook(title, t) || mayBeMisread(title, t)
   }
 
   /// 前に聞いてから、違う(かもしれない)書名が見えたか。聞いたら忘れる。

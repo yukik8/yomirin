@@ -22,6 +22,7 @@ public final class PageFlow {
     let number: Int
     /// 知らせたページのコマ(確かめられたら、次のめくりを見分ける基準にする)
     let frame: GrayFrame?
+    let layout: Int
   }
 
   private let driver: SessionDriver
@@ -46,6 +47,9 @@ public final class PageFlow {
   private var seenPlace: Int?
   /// 本の書き方と違う向きの画面が、始めた本の進んだページだと確かめられた回数(本の書き方のページを見たら 0 に戻す)
   private var sideways = 0
+  /// 横に開いた欄(注釈)の幅と、それが替わって本文が組み直された回数
+  private var pane: CGFloat = 0
+  private var layout = 0
   /// そのうち、ページの表示が毎回進んで続いた数
   private var inRow = 0
   /// stop のたびに増やす(前の計測で待ったままのものが、次の計測の列と読みを止めない)
@@ -90,6 +94,8 @@ public final class PageFlow {
     latest += 1
     atLastPage = false
     (place, seenPlace, sideways, inRow) = (nil, nil, 0, 0)
+    pane = 0
+    layout += 1
     generation += 1
     draining = false
     reading = false
@@ -105,6 +111,12 @@ public final class PageFlow {
   /// 帯を読んだ。最後のページに着いたら、本の上の絵に知らせる(フィナーレは次の「読み終えた」画面で)。
   public func bandsRead(_ info: BookBands.Info) {
     place = info.page
+    if let p = info.pane, abs(p - pane) > 16 { // 字の位置の読みの揺れより大きく替わった
+      AppModel.debug("横の欄: \(Int(pane)) → \(Int(p)) pt(組み直しはめくりに数えない)")
+      pane = p
+      layout += 1
+      watcher.setPane(p)
+    }
     guard let session = driver.sessionID, let page = info.page, let total = info.total else { return }
     let last = page >= total
     guard last != atLastPage else { return }
@@ -118,7 +130,7 @@ public final class PageFlow {
   func take(_ pass: CaptureGate.Pass, _ events: [PageTracker.Event]) {
     guard let session = driver.sessionID, driver.live?.pass == pass else { return }
     if !events.contains(where: \.isOther) { latest += 1 } // 一覧などを開いただけなら、読みかけのページはいまのページのまま
-    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown))
+    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout))
     guard !draining else { return }
     draining = true
     Task { await drain(generation) }
@@ -135,7 +147,12 @@ public final class PageFlow {
     guard driver.gate.isOpen(b.pass) else { return }
     if b.events.contains(where: \.isOther) {
       // 本のページでない画面。最後のページのあとなら読み終えた。途中なら、見ていた間を標本にしない
-      let finished = atLastPage
+      var finished = atLastPage
+      if finished { // 最後のページで一覧や検索を開いただけなら、読み終えた画面ではない(フィナーレを使い切らない)
+        if let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil)) { _ = await driver.verify(shot, b.pass) }
+        guard driver.gate.isOpen(b.pass) else { return }
+        finished = !driver.isAside
+      }
       send(b.session, finished ? ["type": "rs_book_end_screen"] : ["type": "rs_visible", "on": false])
       if !finished, b.events.contains(.other(sideways: true)) { await lookSideways(b) }
       return
@@ -150,6 +167,8 @@ public final class PageFlow {
       send(b.session, ["type": "rs_page_gone"])
       return
     }
+    // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
+    guard b.layout == layout else { return }
     watcher.confirm(b.pass, b.frame)
     seenPlace = place
     (sideways, inRow) = (0, 0)
