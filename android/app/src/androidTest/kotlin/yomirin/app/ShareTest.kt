@@ -100,6 +100,7 @@ class ShareTest {
     ui.wait(Until.findObject(By.text("Start")), 3_000).click()
     if (!whole) ui.wait(Until.findObject(By.res("com.android.systemui:id/task_thumbnail")), 5_000).click()
     waitFor("共有をもらった") { shell.sharing.value }
+    assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
     if (whole) openPages()
     waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
     assertEquals("計測の前に撮った", 0, pages())
@@ -137,6 +138,105 @@ class ShareTest {
     turn()
     assertEquals(0.0, paintChange(), 0.01)
     turn()
+  }
+
+  /** 本人が、端末のクイック設定の「画面のキャスト」で共有を止める。 */
+  private fun stopByUser() {
+    sh("cmd statusbar expand-settings")
+    SystemClock.sleep(1_500)
+    val tile = By.text(Pattern.compile("(Screen )?[Cc]ast"))
+    for (n in 0 until 3) {
+      if (ui.hasObject(tile)) break
+      ui.swipe(ui.displayWidth * 9 / 10, ui.displayHeight * 2 / 5, ui.displayWidth / 10, ui.displayHeight * 2 / 5, 15)
+      SystemClock.sleep(1_000)
+    }
+    val t = ui.findObject(tile)
+    assertNotNull("クイック設定に「キャスト」が無い", t)
+    t.click()
+    ui.wait(Until.findObject(By.text(Pattern.compile("Stop.*"))), 2_000)?.click()
+    SystemClock.sleep(500)
+    sh("cmd statusbar collapse")
+  }
+
+  private fun escapes() = session()!!.getInt("escapes")
+
+  @Test fun 本人が共有を止めたら_計測は続き_もう撮らない() {
+    share(whole = false)
+    read()
+    turn()
+    stopByUser()
+    waitFor("共有が切れた") { !shell.sharing.value }
+    waitFor("読書アプリが前") { shell.state.value.front == pages.name }
+    val (received, seen) = shell.capture.received to pages()
+    repeat(3) {
+      ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
+      SystemClock.sleep(900)
+    }
+    assertEquals("切れたあとに撮った", received to seen, shell.capture.received to pages())
+    assertNull(shell.capture.seen)
+    assertEquals("active", session()!!.getString("state"))
+    assertEquals(0, escapes())
+    waitFor("読んだ時間は入る", 25_000) { session()!!.getInt("read_ms") >= 20_000 }
+    assertEquals("「画面の共有」の種類のまま", 0, serviceTypes() and 0x20)
+  }
+
+  /** 前面サービスの種類(0x20 が「画面の共有」)。 */
+  private fun serviceTypes(): Int = Regex("foregroundId=\\d+ types=0x([0-9a-fA-F]+)|types=([0-9a-fA-F]{8})").find(sh("dumpsys activity services ${app.packageName}"))
+    ?.let { (it.groupValues[1] + it.groupValues[2]).toInt(16) } ?: error("前面サービスが無い")
+
+  @Test fun 離れている間と_画面が消えている間は撮らず_戻っても同じページは数えない() {
+    share(whole = true) // 全体の共有では、離れた先の画面も撮れてしまう
+    read()
+    turn()
+    val seen = pages()
+    ui.pressHome()
+    waitFor("離れた") { session()!!.getString("state") == "escaped" }
+    SystemClock.sleep(600)
+    val received = shell.capture.received
+    sh("am start -a android.settings.SETTINGS")
+    SystemClock.sleep(2_500)
+    assertEquals("離れているのに撮った", received, shell.capture.received)
+    assertNull("離れているのに絵を持っている", shell.capture.seen)
+    openPages()
+    waitFor("戻った") { session()!!.getString("state") == "active" }
+    waitFor("また撮る") { shell.capture.seen != null }
+    SystemClock.sleep(3_000)
+    assertEquals(seen, pages())
+    Log.i("FLOW", "鍵の画面を使わない設定: ${sh("locksettings get-disabled").trim()}")
+    sh("input keyevent SLEEP")
+    waitFor("画面が消えて分からなくなる") { shell.state.value.front == null }
+    SystemClock.sleep(600)
+    assertNull(shell.capture.seen)
+    sh("input keyevent WAKEUP")
+    sh("wm dismiss-keyguard")
+    waitFor("また前だと分かる") { shell.state.value.front == pages.name }
+    SystemClock.sleep(1_500)
+    Log.i("FLOW", "画面を消して点けたあとの共有: ${shell.sharing.value}")
+    assertEquals(1, escapes())
+    if (shell.sharing.value) { // Android 15 QPR1 からは、ロックで切れる
+      assertEquals(seen, pages())
+      SystemClock.sleep(1_500)
+      turn()
+    }
+    runBlocking { shell.end() }
+    waitFor("終わったら共有も手放す") { !shell.sharing.value }
+    assertEquals(0, serviceTypes() and 0x20)
+  }
+
+  @Test fun 共有を断っても_計測は始められ_何も撮らない() {
+    app.startActivity(ShareActivity.intent(app))
+    ui.wait(Until.findObject(By.text("Cancel")), 12_000).click()
+    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    SystemClock.sleep(2_000)
+    assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
+    assertEquals("active", session()!!.getString("state"))
+  }
+
+  @Test fun 許しをもらっても計測を始めなければ_手放す() {
+    share(whole = false)
+    waitFor("手放した", 20_000) { !shell.sharing.value }
+    assertEquals(0, serviceTypes() and 0x20)
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {
