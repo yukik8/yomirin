@@ -194,10 +194,12 @@ public enum BookBands {
     let low = info.chromeLow ?? chromeLow ?? h
     // 書名(柱)は、本文より上の帯(headerBottom まで)の真ん中の行。字はページの行より少し大きいことがある
     // (字の大きさの設定で 1.2〜1.5 倍)。大きすぎる行(章の見出し)と小さすぎる行(ふりがな)は外す
-    let small = joined(top.filter { line in
+    let fits = { (l: Line) in l.box.height >= low * 0.7 && l.box.height <= h * 2 }
+    let header = top.filter { line in
       let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
       return !t.isEmpty && t.lowercased() != "kindle" && line.box.maxY <= headerBottom
-    }, height: low).filter { $0.box.height >= low * 0.7 && $0.box.height <= h * 2 }
+    }
+    let small = joined(header, height: low).filter(fits)
     // 書名は本文側の真ん中にある。% は読み損ねやすい(1倍の画面で「72⅜」など)ので、欄の幅は書名の位置で決める:
     // ページの行と % から出た幅の真ん中 → 窓の真ん中(欄は無い)→ 左へ寄った行(右に欄がある)の順に探す
     let near = min(width * 0.06, 60) // 欄があれば真ん中は 135pt ずれるので、広い窓でもそれより十分に狭く
@@ -207,7 +209,11 @@ public enum BookBands {
     let shifted = {
       small.map { ($0, width - 2 * $0.box.midX) }.filter { $0.1 >= paneMin && $0.1 <= width * paneMax }.min { $0.0.box.minY < $1.0.box.minY }
     }
-    if let (line, p) = (pane ?? info.pane).flatMap(centered) ?? centered(0) ?? shifted() {
+    if var (line, p) = (pane ?? info.pane).flatMap(centered) ?? centered(0) ?? shifted() {
+      // 書名のすぐ横の印や見出しまでつないだなら、真ん中からずれている。つなぐ前のほうが真ん中にあれば、そちらが書名
+      // (欄が開いていると本当の真ん中が数 pt しか合わないので、欄の無いときだけ)
+      let off = { (l: Line) in abs(l.box.midX - width / 2) }
+      if p == 0, let part = header.filter({ fits($0) && line.box.contains($0.box) }).min(by: { off($0) < off($1) }), off(line) - off(part) > low * 0.6 { line = part }
       info.title = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
       info.pane = p
     }
@@ -276,22 +282,33 @@ public enum BookBands {
     return row[y.count] * 4 <= max(x.count, y.count)
   }
 
-  /// 帯を分ける幅と、隣と重ねる幅(pt)。1行(一覧の行は 420pt ほど)が、どれかの切れ端に丸ごと入るように重ねる
-  static let tile: CGFloat = 1200
-  static let tileOverlap: CGFloat = 600
+  /// 帯を分ける幅と、隣と重ねる幅(pt)。短い書名の読み落としを、幅 900〜2560pt の作った絵 176 枚で比べて決めた
+  /// (分けない 56・1200pt ずつ 21・1000pt ずつ 1)。重なりより長い行は、どの切れ端でも切れることがある
+  static let tile: CGFloat = 1000
+  static let tileOverlap: CGFloat = 500
 
-  /// 帯の絵の中の文字の行(窓の座標に直す)。横に細長い絵は、文字認識が縮めて小さい字を落とす(幅 1400pt の窓から一覧の書名を、
-  /// 2560pt ではふつうのページの行も落とした)ので、横に分けて縦に積んだ1枚にしてから読む(時間は丸ごと読むのとほぼ同じ)。
+  /// 帯の絵の中の文字の行(窓の座標に直す)。横に細長い絵は、文字認識が縮めて小さい字を落とすので、横に分けて縦に積んだ1枚に
+  /// してから読む(時間は丸ごと読むのとほぼ同じ)。長くてどの切れ端でも切れた行は、その行の所だけ切り出して読み直す。
   public static func lines(in image: CGImage, rect: CGRect) async throws -> [Line] {
-    let xs = tiles(rect.width)
-    guard xs.count > 1, let sheet = stacked(image, xs, scale: CGFloat(image.width) / rect.width) else { return try await recognized(in: image, rect: rect) }
+    let xs = tiles(rect.width), scale = CGFloat(image.width) / rect.width
+    guard xs.count > 1, let sheet = stacked(image, xs, scale: scale) else { return try await recognized(in: image, rect: rect) }
     let h = rect.height
     let got = try await recognized(in: sheet, rect: CGRect(x: 0, y: 0, width: tile, height: h * CGFloat(xs.count)))
-    return merged(got.map { l in
+    var (whole, cut) = sorted(got.map { l in
       let i = min(xs.count - 1, max(0, Int(l.box.midY / h)))
-      let cut = (i > 0 && l.box.minX < 4) || (i < xs.count - 1 && l.box.maxX > tile - 4)
-      return (Line(l.text, l.box.offsetBy(dx: rect.minX + xs[i], dy: rect.minY - CGFloat(i) * h)), cut)
+      let edge = l.box.height * 1.5 // 切れ目にかかった字は、読まれずに落ちることがある
+      return Piece(
+        line: Line(l.text, l.box.offsetBy(dx: rect.minX + xs[i], dy: rect.minY - CGFloat(i) * h)),
+        openLeft: i > 0 && l.box.minX < edge, openRight: i < xs.count - 1 && l.box.maxX > tile - edge)
     })
+    for span in cut {
+      let part = span.insetBy(dx: -20, dy: 0).intersection(rect)
+      let px = CGRect(x: ((part.minX - rect.minX) * scale).rounded(), y: 0, width: (part.width * scale).rounded(), height: CGFloat(image.height))
+      guard let strip = image.cropping(to: px) else { continue }
+      let again = try await recognized(in: strip, rect: CGRect(x: part.minX, y: rect.minY, width: part.width, height: h))
+      whole = merged(whole + again.filter { abs($0.box.midY - span.midY) <= span.height / 2 })
+    }
+    return whole
   }
 
   /// 分けた切れ端の左端(pt)。狭い帯は分けない。
@@ -314,18 +331,37 @@ public enum BookBands {
     return ctx.makeImage()
   }
 
-  /// 重ねた所で2度読んだ行を1つにする。切れ目で切れた行は、丸ごと読めたものが無いときだけ残す。
-  static func merged(_ lines: [(line: Line, cut: Bool)]) -> [Line] {
-    var out: [Line] = []
-    for (line, _) in lines.sorted(by: { ($0.cut ? 1 : 0, -$0.line.box.width) < ($1.cut ? 1 : 0, -$1.line.box.width) }) {
-      let b = line.box
-      let seen = out.contains {
-        abs($0.box.midY - b.midY) <= max($0.box.height, b.height) / 2
-          && min($0.box.maxX, b.maxX) - max($0.box.minX, b.minX) > min($0.box.width, b.width) / 2
-      }
-      if !seen { out.append(line) }
+  /// 切れ端で読んだ1行と、その端が切れ目にかかっているか
+  struct Piece {
+    var line: Line
+    var openLeft = false
+    var openRight = false
+  }
+
+  /// 丸ごと読めた行(重ねた所で2度読んだものは1つに)と、どの切れ端でも切れていた行の範囲。
+  static func sorted(_ pieces: [Piece]) -> (whole: [Line], cut: [CGRect]) {
+    let whole = merged(pieces.filter { !$0.openLeft && !$0.openRight }.map(\.line))
+    var cut: [CGRect] = []
+    for p in pieces.sorted(by: { $0.line.box.minX < $1.line.box.minX }) where p.openLeft || p.openRight {
+      if whole.contains(where: { same($0.box, p.line.box) }) { continue }
+      // 隣の切れ端で読み落とされていても、続きまで入るように広げる
+      var b = p.line.box
+      if p.openLeft { b = b.union(b.offsetBy(dx: -40, dy: 0)) }
+      if p.openRight { b = b.union(b.offsetBy(dx: 40, dy: 0)) }
+      if let i = cut.firstIndex(where: { abs($0.midY - b.midY) <= max($0.height, b.height) / 2 && $0.maxX > b.minX }) { cut[i] = cut[i].union(b) } else { cut.append(b) }
     }
-    return out
+    return (whole, cut)
+  }
+
+  /// 重ねた所で2度読んだ行は、長く読めたほう1つにする。
+  static func merged(_ lines: [Line]) -> [Line] {
+    lines.sorted { $0.box.width > $1.box.width }.reduce(into: []) { out, line in
+      if !out.contains(where: { same($0.box, line.box) }) { out.append(line) }
+    }
+  }
+
+  private static func same(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.midY - b.midY) <= max(a.height, b.height) / 2 && min(a.maxX, b.maxX) - max(a.minX, b.minX) > min(a.width, b.width) / 2
   }
 
   private static func recognized(in image: CGImage, rect: CGRect) async throws -> [Line] {
