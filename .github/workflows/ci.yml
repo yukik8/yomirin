@@ -95,3 +95,22 @@ jobs:
         working-directory: mac
       - run: xcodebuild -project Yomirin.xcodeproj -scheme Yomirin -configuration Debug -derivedDataPath build/DerivedData build
         working-directory: mac
+
+  # Android アプリ(#78)。端末に触らない部品(前のアプリの判定・本の鍵・核を QuickJS で動かして始まりから終わりまで)の
+  # テストと、アプリが組めるか・lint。エミュレータは回さない(通しのテストは手元で android/scripts/emulator-test.sh)
+  android:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7 # 核を1つにまとめる(tools/apps/bundle.mjs)
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: ./gradlew --max-workers=2 :shell:test :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug
+        working-directory: android
