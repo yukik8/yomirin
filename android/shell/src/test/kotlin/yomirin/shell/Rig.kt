@@ -13,7 +13,10 @@ import org.json.JSONObject
 class JdbcSql : Sql, Closeable {
   private val db = DriverManager.getConnection("jdbc:sqlite::memory:")
 
-  override fun execute(statement: String, params: JSONArray, all: Boolean): Any = db.prepareStatement(statement).use { st ->
+  /** true を返した文は失敗させる(読むのを失敗させるとき。書くほうは SQL のトリガーでもできる)。 */
+  var refuses: (statement: String, params: JSONArray) -> Boolean = { _, _ -> false }
+
+  override fun execute(statement: String, params: JSONArray, all: Boolean): Any = if (refuses(statement, params)) error("読めない") else db.prepareStatement(statement).use { st ->
     for (i in 0 until params.length()) when (val v = SqlValue.of(params.get(i))) {
       SqlValue.Null -> st.setObject(i + 1, null)
       is SqlValue.Whole -> st.setLong(i + 1, v.value)
@@ -49,6 +52,7 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   var locked = false
   var readable = true
   var seesTouch = true
+  var attachFails = false
   val events = ArrayList<RawEvent>()
   val feed = UsageFeed(apps, { a, b -> if (readable) events.filter { it.atMs in a..b } else null }, { UsageFeed.Device(screen, locked) })
   val clock = TouchClock { up }
@@ -61,7 +65,7 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
       "sql" -> sql.execute(args.getString(0), args.getJSONArray(1), args.getString(2) == "all")
       "idleSeconds" -> clock.seconds()
       "windowAlive" -> true
-      "overlay.attach" -> driver.attach(args.getInt(0))
+      "overlay.attach" -> if (attachFails) error("重ねる窓を出せない") else driver.attach(args.getInt(0))
       "indicator" -> driver.indicator(args.getBoolean(0))
       "fetch" -> error("テストではサーバを呼ばない")
       else -> null

@@ -35,5 +35,5 @@ test('__native.call だけで、前の窓 → 開始 → 鼓動 → 閉じる �
   await app.onClosed(7);
   const [s] = await app.db.getAllSessions();
   assert.equal(s.read_ms, 20_000);
-  assert.deepEqual(calls.filter((m) => m !== 'idleSeconds'), ['overlay.attach', 'watchdog', 'indicator', 'watchdog', 'indicator', 'overlay.send']);
+  assert.deepEqual(calls.filter((m) => m !== 'idleSeconds'), ['overlay.attach', 'watchdog', 'indicator', 'indicator', 'watchdog', 'overlay.send']);
 });

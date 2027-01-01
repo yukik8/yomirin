@@ -71,6 +71,12 @@ export const PAGE_ONLY = new Set([
   Msg.FORGET_TELEMETRY,
 ]);
 
+/** いま計測中のセッション(終える途中のものは入れない)。 */
+async function measuring() {
+  const current = await getCurrent();
+  return current?.state === SessionState.ENDED ? null : current;
+}
+
 /**
  * 生成の依頼は、いま計測中の本の窓からだけ受ける(セッション外・別の窓からは何も作らない —
  * 終わった後に届いた先読みも含めて)。条件に合わなければ null。
@@ -151,7 +157,7 @@ export function createHandlers({ store = false } = {}) {
         return { ok: true };
 
       case Msg.GET_STATUS:
-        return { ok: true, session: await getCurrent(), state: await getState() };
+        return { ok: true, session: await measuring(), state: await getState() };
 
       case Msg.GET_LIBRARY:
         return { ok: true, library: await buildLibrary() };

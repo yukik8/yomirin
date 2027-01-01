@@ -31,7 +31,9 @@ const app = createAppShell({
 // 鼓動の見回り(tick)を呼ぶ間隔を返す
 app.boot = async () => {
   await app.ready;
-  await app.recover();
+  // 書けなくても起動はする(今までの記録は見られる)。残りは、次に前の窓が替わったときか、始めるときに閉じる
+  // (Android の核に console は無い)
+  await app.recover().catch(() => {});
   return { tickMs: SESSION.dwellTickMs };
 };
 globalThis.yomirin = app;
