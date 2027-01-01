@@ -71,6 +71,9 @@ final class Rig {
   var fetched = 0
   /// 最後の操作からの秒
   var idle = 1.0
+  /// 動き出した時計(間隔・鳴らす)と、止めた時計の番号
+  var clocks: [(interval: TimeInterval, fire: @MainActor () -> Void)] = []
+  var stopped: Set<Int> = []
 
   init(onboarded: Bool = true) async throws {
     db = try SQLiteBridge(path: nil)
@@ -82,7 +85,12 @@ final class Rig {
         guard let self else { return nil }
         return try await self.core.invoke(fn, args)
       },
-      liveFront: { [weak self] in self?.front ?? .none }, now: { [weak self] in self?.time ?? Date() }
+      liveFront: { [weak self] in self?.front ?? .none }, now: { [weak self] in self?.time ?? Date() },
+      every: { [weak self] interval, fire in
+        self?.clocks.append((interval, fire))
+        let n = (self?.clocks.count ?? 1) - 1
+        return { self?.stopped.insert(n) }
+      }
     )
     driver.onPrompt = { [weak self] b in if let b { self?.prompts.append(b.title) } }
     let prelude = try String(contentsOf: JSCoreHostTests.repo.appending(path: "apps/shared/shell/jsc-prelude.js"), encoding: .utf8)
@@ -288,6 +296,26 @@ struct SessionDriverTests {
     let s = try #require(try await r.current())
     #expect((s["read_ms"] as? NSNumber)?.intValue == (wrong == nil ? 40_000 : 20_000))
     #expect(s["state"] as? String == "active" && (s["escapes"] as? NSNumber)?.intValue == 0)
+  }
+
+  @Test("鼓動の時計は、計測を始めたときに動き出し、終えたら止まる(始めて数秒の計測に 20 秒を付けない)。始め直したら新しい時計")
+  func clockPerSession() async throws {
+    let r = try await Rig()
+    r.driver.tickInterval = 20
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    #expect(r.clocks.isEmpty, "始める前から動いている")
+    for n in 0..<2 {
+      #expect(await r.driver.read() == .started)
+      #expect(r.clocks.count == n + 1 && r.clocks[n].interval == 20)
+      #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
+      r.clocks[n].fire()
+      for _ in 0..<500 where (try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0 { try await Task.sleep(for: .milliseconds(2)) }
+      #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+      await r.driver.end()
+      #expect(r.stopped == Set(0...n))
+    }
+    #expect(try r.books() == ["作りものの本A": 40_000])
   }
 
   @Test("本を確かめられない間にほかのアプリへ移ったら離脱に数える。戻っても、確かめられるまでは離れたまま")

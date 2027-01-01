@@ -41,6 +41,12 @@ public final class SessionDriver {
   private let core: Core
   private let liveFront: @MainActor () -> FrontState
   private let now: @MainActor () -> Date
+  /// 決まった間隔で繰り返す。返したものを呼ぶとやめる(テストでは作りものに替える)
+  public typealias Every = @MainActor (_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> () -> Void
+  private let every: Every
+  /// 鼓動の間隔(秒。核の SESSION.dwellTickMs)。時計は計測ごとに、始めたときから数える
+  public var tickInterval: TimeInterval?
+  private var stopTicking: (() -> Void)?
 
   public private(set) var front: FrontState = .none
   public private(set) var measuring = false
@@ -69,13 +75,18 @@ public final class SessionDriver {
   public init(
     gate: CaptureGate, reader: BookBands.Reader? = nil, core: @escaping Core,
     liveFront: @escaping @MainActor () -> FrontState = { FrontWindowWatcher.liveFront() },
-    now: @escaping @MainActor () -> Date = { Date() }
+    now: @escaping @MainActor () -> Date = { Date() },
+    every: @escaping Every = { interval, fire in
+      let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated { fire() } }
+      return { t.invalidate() }
+    }
   ) {
     self.gate = gate
     self.reader = reader ?? BookBands.Reader(gate: gate)
     self.core = core
     self.liveFront = liveFront
     self.now = now
+    self.every = every
   }
 
   public var sessionID: String? { live?.sessionID }
@@ -153,6 +164,9 @@ public final class SessionDriver {
   public func attach(windowID: Int, sessionID: String) throws {
     guard let l = live, l.book.windowID == windowID, gate.isOpen(l.pass) else { throw CaptureGate.Refused.closed }
     live?.sessionID = sessionID
+    // 鼓動は1回で 20 秒ぶん。アプリを開いたときからの時計だと、始めて数秒で1回入る
+    stopTicking?()
+    stopTicking = tickInterval.map { every($0) { [weak self] in Task { await self?.tick() } } }
   }
 
   // MARK: 終わる
@@ -173,6 +187,8 @@ public final class SessionDriver {
   /// 撮るのをやめ、撮ったもの・読んだものを捨てる。待っているものは、印が閉じるので届かない。
   func stop() {
     gate.close()
+    stopTicking?()
+    stopTicking = nil
     reader.forget()
     live = nil
     checking = nil
