@@ -33,6 +33,7 @@ internal object Notices {
   fun watch(c: Context, s: Shell.State): Notification {
     val b = base(c, WATCH).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open(c))
     when {
+      s.failed -> b.setContentTitle("起動できませんでした")
       s.measuring != null -> b.setContentTitle("計測中").setContentText("「${s.measuring}」").addAction(act(c, "終える", WatchService.END))
       !s.canSee -> b.setContentTitle("前のアプリが分かりません").setContentText("「使用状況へのアクセス」の許可がありません")
       s.front != null && s.title != null -> b.setContentTitle("「${s.title}」").setContentText(s.front).addAction(act(c, "読む", WatchService.READ))
