@@ -326,7 +326,7 @@ struct SessionDriverTests {
     #expect(try r.books() == ["作りものの本A": 40_000])
   }
 
-  @Test("始める途中で記録の書き込みに失敗しても、次から始められる。失敗した分は計測に残さない", arguments: 1...4)
+  @Test("始める途中で記録の書き込みに失敗しても、次から始められる。失敗した分は計測に残さない", arguments: 1...8)
   func startWriteFails(_ n: Int) async throws {
     let r = try await Rig()
     r.screen.show("作りものの本A")

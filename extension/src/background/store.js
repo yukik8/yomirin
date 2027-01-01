@@ -132,6 +132,38 @@ function runIndex(storeName, indexName, key) {
   );
 }
 
+/**
+ * まとめて書く(#87)。記録の表は1つの transaction なので、全部入るか何も入らない。kv は chrome.storage で、同じ transaction に
+ * 入らないので、記録が入ったあとに書く(ここで失敗しても、記録は済んでいる。呼ぶ側は sessions の行で見分ける)。
+ */
+export async function commit({ events = [], sessions = [], pages = [], readings = [], state = null, kv = {} }) {
+  const writes = [
+    ...events.map((row) => ['events', 'add', row]),
+    ...sessions.map((row) => ['sessions', 'put', row]),
+    ...pages.map((row) => ['pages', 'put', row]),
+    ...readings.map((row) => ['readings', 'put', row]),
+    ...(state ? [['state', 'put', stateRow(state)]] : []),
+  ];
+  if (writes.length > 0) {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const t = db.transaction([...new Set(writes.map(([name]) => name))], 'readwrite');
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(t.error ?? new Error('書き込みをやめた')); // 1つでも失敗すれば、transaction ごとやめになる
+      try {
+        for (const [name, how, row] of writes) t.objectStore(name)[how](row);
+      } catch (err) {
+        t.abort();
+        reject(err);
+      }
+    });
+  }
+  const gone = Object.keys(kv).filter((k) => kv[k] === null);
+  const kept = Object.fromEntries(Object.entries(kv).filter(([, v]) => v !== null));
+  if (Object.keys(kept).length > 0) await chrome.storage.local.set(kept);
+  if (gone.length > 0) await chrome.storage.local.remove(gone);
+}
+
 // ---- 計測層 ---------------------------------------------------------------
 
 /** イベントを1件追記する。append-only。 */
@@ -162,6 +194,10 @@ export function putSession(session) {
   return run('sessions', 'readwrite', (s) => s.put(session));
 }
 
+export function getSession(sessionId) {
+  return run('sessions', 'readonly', (s) => s.get(sessionId)).then((row) => row ?? null);
+}
+
 export function getAllSessions() {
   return run('sessions', 'readonly', (s) => s.getAll()).then((rows) => rows ?? []);
 }
@@ -180,8 +216,10 @@ export function getState() {
   return run('state', 'readonly', (s) => s.get(STATE_KEY)).then(withDefaults);
 }
 
+const stateRow = (state) => ({ ...state, key: STATE_KEY, updated_at: Date.now() });
+
 export function putState(state) {
-  return run('state', 'readwrite', (s) => s.put({ ...state, key: STATE_KEY, updated_at: Date.now() }));
+  return run('state', 'readwrite', (s) => s.put(stateRow(state)));
 }
 
 // ---- 記録層(読書メモリ) -------------------------------------------------
