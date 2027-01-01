@@ -1,5 +1,5 @@
 // 撮った小さな灰色のコマから、本文の枠と「字が替わったか」を見る(#79)。Mac の PageWatcher.swift の PageFrames を移したもので、
-// 式と値は Mac と同じ。同じ画像で同じ答えになるかは、Mac を動かして作った表(src/test/resources/pages/)で確かめている。
+// 式と値は Mac と同じ。同じ画像で同じ答えになるかは、Mac を動かして作った表(tests/fixtures/pages/)で確かめている。
 // Mac の式を変えたら、表を作り直してここも直す(mac/YomirinKit/Tests の PageGoldenTests が、表とのずれを見つける)。
 //
 // 画像を受け取って答えを返すだけで、撮り方も端末の画面も知らない。絵は受け取った間だけメモリに持ち、どこにも書かない(約束 11)。
