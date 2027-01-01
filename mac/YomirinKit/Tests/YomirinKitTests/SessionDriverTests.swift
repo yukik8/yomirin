@@ -18,10 +18,25 @@ final class FakeScreen: @preconcurrency ScreenSource {
   var duringRead: (() async -> Void)?
   let size = CGSize(width: 400, height: 300)
 
-  func show(_ title: String?, page: Int = 3) {
-    let head = title.map { [BookBands.Line($0, CGRect(x: 150, y: 61, width: 100, height: 11))] } ?? []
-    scenes.append(Scene(top: head, bottom: [BookBands.Line("23ページ中の\(page)ページ目", CGRect(x: 20, y: 265, width: 108, height: 11))]))
+  func show(_ title: String?, page: Int = 3, pane: CGFloat = 0, percent: String = "%") {
+    let head = title.map { [BookBands.Line($0, CGRect(x: 150 - pane / 2, y: 61, width: 100, height: 11))] } ?? []
+    scenes.append(Scene(
+      top: head + (pane > 0 ? [BookBands.Line("注釈", CGRect(x: 400 - pane / 2 - 13, y: 48, width: 26, height: 15))] : []),
+      bottom: [
+        BookBands.Line("23ページ中の\(page)ページ目", CGRect(x: 20, y: 265, width: 108, height: 11)),
+        BookBands.Line("\(page * 4)\(percent)", CGRect(x: 360 - pane + (pane > 0 ? 3 : 0), y: 265, width: 20, height: 11)),
+      ]
+    ))
   }
+  /// 本の中のページの一覧: 下の帯には何も無く、その上の真ん中にページの表示、上の真ん中に書名
+  func showOverview(_ title: String?, page: Int = 14, pane: CGFloat = 0) {
+    show(title, page: page, pane: pane)
+    scenes[scenes.count - 1].bottom = [BookBands.Line("23ページ中の\(page)ページ目・章を読み終えるまで 5分", CGRect(x: pane > 0 ? 8 : 90, y: 199, width: pane > 0 ? 180 : 220, height: 11))]
+  }
+  /// 本の中の検索: 右上に Cancel だけ
+  func showSearch() { scenes.append(Scene(top: [BookBands.Line("Cancel", CGRect(x: 365, y: 59, width: 30, height: 9))])) }
+  /// 画面が替わる途中: 字がほとんど無い
+  func showBlank() { scenes.append(Scene(top: [BookBands.Line("Kindle", CGRect(x: 80, y: 4, width: 44, height: 13)), BookBands.Line("ET", CGRect(x: 350, y: 42, width: 13, height: 8))])) }
   func showLibrary() { scenes.append(Scene(bottom: [BookBands.Line("すべて", CGRect(x: 20, y: 265, width: 40, height: 11))])) }
 
   func shoot(windowID: Int, area: ShotArea, allowed: @MainActor () -> Bool) async throws -> Shot {
@@ -53,7 +68,7 @@ final class FakeScreen: @preconcurrency ScreenSource {
   func recognize(_ image: CGImage, _ rect: CGRect) async throws -> [BookBands.Line] {
     let n = Int(BookBands.pixels(image, rows: 1)[0])
     if let f = duringRead { await f() }
-    return rect.minY == 0 ? scenes[n].top : scenes[n].bottom
+    return rect.minY == 0 ? scenes[n].top : scenes[n].bottom.filter { rect.contains($0.box) }
   }
 }
 
@@ -262,6 +277,104 @@ struct SessionDriverTests {
     #expect(try await r.current()?["state"] as? String == "active")
     await r.driver.tick()
     #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+  }
+
+  @Test("本の中でページの一覧を開いても、離脱にしない。見ている間は数えず、本に戻れば続き。一覧から本棚へ戻れば離脱")
+  func overview() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview("作りものの本A")
+    await r.poll(10)
+    await r.driver.tick()
+    #expect(!r.driver.hasLeft)
+    #expect(r.driver.isAside, "重ねた絵を隠す合図")
+    #expect(try await r.current()?["state"] as? String == "active")
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
+    r.screen.show("作りものの本A", page: 14)
+    await r.poll()
+    #expect(!r.driver.isAside)
+    await r.driver.tick()
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 0)
+    r.screen.showOverview("作りものの本A")
+    await r.poll(2)
+    r.screen.showLibrary()
+    await r.poll(3)
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 1)
+  }
+
+  @Test("本の中の検索を開いても、離脱にしない。本棚に戻ったあとの検索は、離脱のまま")
+  func search() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview("作りものの本A")
+    await r.poll(2)
+    r.screen.showSearch()
+    await r.poll(5)
+    await r.driver.tick()
+    #expect(r.driver.isAside && !r.driver.hasLeft)
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
+    r.screen.showLibrary()
+    await r.poll()
+    r.screen.showSearch()
+    await r.poll(3)
+    #expect(!r.driver.isAside && r.driver.hasLeft)
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 1)
+    r.screen.show("作りものの本A")
+    await r.poll()
+    await r.driver.tick()
+    #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 20_000)
+  }
+
+  @Test("一覧から検索を開く途中に何も読めない1枚が入っても、離脱にしない。何も読めないままなら離脱")
+  func searchOpening() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview("作りものの本A")
+    await r.poll(2)
+    r.screen.showBlank()
+    await r.poll(2)
+    r.screen.showSearch()
+    await r.poll(5)
+    #expect(r.driver.isAside && !r.driver.hasLeft)
+    r.screen.show("作りものの本A")
+    await r.poll()
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 0)
+    r.screen.showBlank()
+    await r.poll(3)
+    r.screen.showSearch()
+    await r.poll(2)
+    #expect(r.driver.hasLeft)
+  }
+
+  @Test("注釈の欄を開いたまま一覧を開いても、離脱にしない")
+  func overviewWithPane() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A", pane: 204)
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview("作りものの本A", pane: 204)
+    await r.poll(5)
+    #expect(r.driver.isAside && !r.driver.hasLeft)
+  }
+
+  @Test("始めた本の一覧だと確かめられないとき(書名が無い・違う)は、今までどおり離脱。一覧から始めない", arguments: [nil, "まったく別の話"])
+  func overviewOfOther(_ title: String?) async throws {
+    let r = try await Rig()
+    r.screen.showOverview("作りものの本A")
+    await r.go(Rig.kindle())
+    #expect(await r.driver.read() == .unreadable)
+    r.screen.show("作りものの本A")
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview(title)
+    await r.poll(3)
+    #expect(try await r.current()?["state"] as? String == "escaped")
   }
 
   @Test("書名の無いページ・撮れない間は、数えずに待つ。離脱にも前の本の時間にもしない")
