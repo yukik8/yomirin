@@ -99,6 +99,15 @@ class FlowTest {
     tapNotice("はい")
     waitFor("計測が始まる") { app.shell.state.value.measuring == title }
 
+    // 本の上の絵: 本文の枠が届くまで出さない。届いたら(#79 の代わりにここで送る)出て、触れるのは下のまま
+    val overlay = app.shell.overlay
+    fun overlay(ok: OverlayWindow.() -> Boolean): Boolean { var r = false; inst.runOnMainSync { r = overlay.ok() }; return r }
+    assertTrue("枠が無いのに窓がある", overlay { !isOpen })
+    inst.runOnMainSync {
+      overlay.send(JSONObject().put("type", "rs_text").put("rect", JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620)))
+    }
+    waitFor("重ねる窓が出る") { overlay { isVisible } }
+
     // 触れたことが分かれば、読んだ時間に入る
     SystemClock.sleep(1_500)
     val asked = runBlocking { app.shell.secondsSinceTouch() }!!
@@ -111,6 +120,7 @@ class FlowTest {
 
     ui.pressHome()
     waitFor("離れた") { current()!!.getString("state") == "escaped" }
+    waitFor("重ねる窓が隠れる") { overlay { !isVisible } }
     openChrome()
     waitFor("戻った") { current()!!.getString("state") == "active" }
 
@@ -123,6 +133,7 @@ class FlowTest {
 
     tapNotice("終える")
     waitFor("終わる") { current() == null }
+    waitFor("重ねる窓が外れる", 12_000) { overlay { !isOpen } }
     val s = rows("sessions").also { assertEquals(before + 1, it.size) }.maxBy { it.getLong("started_at") }
     assertEquals(1, s.getInt("escapes"))
     assertEquals("manual", s.getString("reason"))

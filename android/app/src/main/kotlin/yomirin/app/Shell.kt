@@ -75,6 +75,8 @@ class Shell(private val context: Context) {
   private var lastPoll = 0L
   private val polling = Mutex()
   private var asking = 0
+  private var overlaySite: String? = null
+  private var overlayWindow = 0
 
   private val _state = MutableStateFlow(State())
   val state: StateFlow<State> = _state
@@ -83,6 +85,9 @@ class Shell(private val context: Context) {
     .put("version", BuildConfig.VERSION_NAME)
     .put("store", !BuildConfig.DEBUG) // 出す版では、開発用の機能を隠す
     .put("userAgent", "Yomirin/${BuildConfig.VERSION_NAME} Android/${Build.VERSION.RELEASE}")
+
+  /** 本の上の絵(メインスレッドから使う)。 */
+  internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
   init {
     scope.launch {
@@ -176,7 +181,11 @@ class Shell(private val context: Context) {
       canSee = device.canSeeUsage(),
     )
     val reading = driver.reading
-    main.post { touch.show(reading) }
+    val overBook = app != null && app.site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
+    main.post {
+      touch.show(reading)
+      overlay.follow(overBook)
+    }
     _state.value = next
   }
 
@@ -219,6 +228,15 @@ class Shell(private val context: Context) {
     }
   }
 
+  /** 本の上の絵から。核は、前のセッションの絵から遅れて届いたものを受けない。 */
+  private suspend fun overlayAsks(method: String, args: JSONArray, session: String): Any? = run {
+    when (method) {
+      "ui.send" -> core.invoke("fromOverlay", args.opt(0), overlayWindow, session)
+      "settings" -> core.invoke("overlaySettings")
+      else -> throw IllegalArgumentException("その頼みは受けない: $method")
+    }
+  }
+
   // MARK: 核から頼まれること
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
@@ -229,8 +247,18 @@ class Shell(private val context: Context) {
     "windowAlive" -> true
     "watchdog" -> setWatchdog(args.optBoolean(0))
     "indicator" -> driver.indicator(args.optBoolean(0))
-    "overlay.attach" -> driver.attach(args.getInt(0))
-    "overlay.send" -> null // 本の上の絵は次の PR
+    "overlay.attach" -> {
+      driver.attach(args.getInt(0))
+      overlaySite = driver.live?.site
+      overlayWindow = args.getInt(0)
+      val session = args.getString(1)
+      main.post { overlay.attach(session) }
+      null
+    }
+    "overlay.send" -> {
+      if (args.getInt(0) == overlayWindow) args.optJSONObject(1)?.let { msg -> main.post { overlay.send(msg) } }
+      null
+    }
     else -> throw IllegalArgumentException("その頼みは受けない: $method")
   }
 
