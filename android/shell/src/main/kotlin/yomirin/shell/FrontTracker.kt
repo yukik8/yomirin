@@ -123,8 +123,17 @@ class FrontTracker(private val apps: ReadingApps) {
 
   private val resumed = LinkedHashSet<Screen>()
 
-  /** 「退いた」が来て、「止まった」がまだの画面の数。遅れて届く古い画面の「止まった」を、いまの画面のものと取り違えない。 */
-  private val leaving = HashMap<Screen, Int>()
+  /**
+   * 「退いた」が来て、「止まった」がまだの画面と、退いた時刻。遅れて届く古い画面の「止まった」を、いまの画面のものと取り違えない。
+   * 透ける画面を重ねて戻っただけなら「止まった」は来ないので、STOP_WAIT_MS を過ぎたら待たない。
+   */
+  private val leaving = HashMap<Screen, ArrayDeque<Long>>()
+
+  /**
+   * 前に出ているが、待っている間に「止まった」が来た画面。古い画面のものか、この画面が落ちたのかは分からない。前のままとするが、
+   * 退いたと言わずに次の画面が出たら、落ちていたとみなして外す(残すと、次のアプリと並んでいるように見え続ける)。
+   */
+  private val doubtful = HashSet<Screen>()
   private var screenOff: Boolean? = null // null は、まだ渡されていない
   private var locked: Boolean? = null
   private var lost: Front.Why = Front.Why.NOT_SEEN
@@ -153,17 +162,27 @@ class FrontTracker(private val apps: ReadingApps) {
     } else {
       lastMs = event.atMs
       when (event) {
-        is FrontEvent.Resumed -> resumed.add(Screen(event.packageName, event.activity))
+        is FrontEvent.Resumed -> {
+          val screen = Screen(event.packageName, event.activity)
+          doubtful.remove(screen)
+          resumed.removeAll(doubtful)
+          doubtful.clear()
+          resumed.add(screen)
+        }
         is FrontEvent.Paused -> {
           val screen = Screen(event.packageName, event.activity)
-          leaving.merge(screen, 1, Int::plus)
+          leaving.getOrPut(screen) { ArrayDeque() }.addLast(event.atMs)
+          doubtful.remove(screen)
           if (resumed.remove(screen)) lost = Front.Why.BETWEEN
         }
         is FrontEvent.Stopped -> {
           val screen = Screen(event.packageName, event.activity)
-          val n = leaving[screen] ?: 0
           // 「退いた」と対になる「止まった」は、もう退いた画面のもの。対が無ければ、前にあるまま落ちた
-          if (n > 1) leaving[screen] = n - 1 else if (n == 1) leaving.remove(screen) else if (resumed.remove(screen)) lost = Front.Why.BETWEEN
+          if (waited(screen, event.atMs)) {
+            if (screen in resumed) doubtful.add(screen)
+          } else if (resumed.remove(screen)) {
+            lost = Front.Why.BETWEEN
+          }
         }
         is FrontEvent.ScreenOff -> screenOff = true
         is FrontEvent.ScreenOn -> screenOff = false
@@ -180,9 +199,19 @@ class FrontTracker(private val apps: ReadingApps) {
     return tell(lastMs)
   }
 
+  /** この画面の「止まった」を待っていたか。待っていたら、いちばん古い1つを済みにする。 */
+  private fun waited(screen: Screen, atMs: Long): Boolean {
+    val since = leaving[screen] ?: return false
+    while (since.isNotEmpty() && atMs - since.first() > STOP_WAIT_MS) since.removeFirst()
+    val found = since.removeFirstOrNull() != null
+    if (since.isEmpty()) leaving.remove(screen)
+    return found
+  }
+
   private fun forget(why: Front.Why) {
     resumed.clear()
     leaving.clear()
+    doubtful.clear()
     lost = why
   }
 
@@ -213,5 +242,13 @@ class FrontTracker(private val apps: ReadingApps) {
     told?.let { if (it.app === app) return null }
     told = Told(app)
     return if (app != null) FrontSignal.ReadingAppInFront(atMs, app) else FrontSignal.NoReadingAppInFront(atMs)
+  }
+
+  companion object {
+    /**
+     * 「退いた」から「止まった」までを待つ長さ。Android は次の画面が落ち着いてから止め、落ち着かなくても 10 秒で止めるので、それより
+     * 少し長くする。これより遅れたら「分からない」になるだけで、離脱は作らない。
+     */
+    const val STOP_WAIT_MS = 15_000L
   }
 }

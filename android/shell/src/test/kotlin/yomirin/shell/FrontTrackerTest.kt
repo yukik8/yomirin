@@ -44,7 +44,7 @@ class FrontTrackerTest {
 
   @Test fun `架空の列の表のとおりに知らせる`() {
     val rows = rows()
-    assertEquals("表の行の数", 51, rows.size)
+    assertEquals("表の行の数", 56, rows.size)
     for ((name, events, signals, last) in rows) {
       val t = FrontTracker(apps)
       if (!events.startsWith("! ")) for (told in listOf("0:on", "0:unlock")) assertNull(name, t.feed(event(told)))
