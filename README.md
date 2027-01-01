@@ -14,7 +14,7 @@ Google Play ブックス(ウェブ版)で本を読む時間を支える Chrome �
 - プライバシーポリシー(公開用): [PRIVACY.md](PRIVACY.md)
 - サーバ(うんちく・使われ方の要約)の運用: [server/README.md](server/README.md)
 - 文献の調査: [docs/research/](docs/research/)。古い設計書は [docs/archive/](docs/archive/)
-- ステータス: 拡張は Play ブックス専用（このリポジトリでの版は [`extension/manifest.json`](extension/manifest.json) の `version`）。Mac アプリは開発中・Android アプリは設計中で、どちらも未完成・未公開（#67・#69）
+- ステータス: 拡張は Play ブックス専用（このリポジトリでの版は [`extension/manifest.json`](extension/manifest.json) の `version`）。Mac アプリと Android アプリは開発中で、どちらも未完成・未公開（#67・#69）
 
 ## 原則(コードで守るもの・抜粋)
 
@@ -41,6 +41,7 @@ extension/            Chrome 拡張(MV3・ビルド不要の ES モジュール)
   src/shared/         画面の土台の見た目(paper.css)
 apps/shared/           アプリ(Mac・Android)の殻が共有する JS: 殻とつなぐ所(app-shell.js)・SQLite の記録の表(sqlite-ports.js)・WebView と JSContext の差し込み口(shell/)・本の上の絵(overlay/)・拡張の記録の取り込み(import.js)
 mac/                  Mac アプリ(Swift・App Sandbox・メニューバー・#74)。Xcode のプロジェクトは project.yml から作る(mac/ で xcodegen)。殻の部品とテストは YomirinKit/(Swift Package)
+android/              Android アプリ(Kotlin・#78)。shell/ は端末に触らない部品とテスト(核は QuickJS で動かす)、app/ は画面・通知・見張りのサービス
 tools/apps/           核を JSContext 用に1つのスクリプトにまとめる(bundle.mjs)
 server/               よみりんのサーバ(FastAPI・Vercel)。うんちくの単語の候補・クイズと問いの本文(本人がオンのときだけ)・使われ方の要約(Postgres)を受ける
 docs/                 設計ドキュメント(古い版は docs/archive/)

@@ -1,0 +1,38 @@
+# 題	Mac(ReadingApps.normalize・Swift)の結果。Swift を動かして作った。手で直さない
+こころ	こころ
+  ＡＢＣ　の  本 	abc の 本
+Moby Dick	moby dick
+MOBY  DICK	moby dick
+ガラスの本	ガラスの本
+ｶﾅの本	カナの本
+パリ	パリ
+か\u{3099}らす	がらす
+が\u{3099}	が\u{3099}
+㈱よみ①	(株)よみ1
+ﬁction	fiction
+Straße	straße
+İstanbul	i\u{307}stanbul
+ΟΔΟΣ	οδοσ
+ΟΔΟΣ ΣΑΣ	οδοσ σασ
+É\u{301}cole	é\u{301}cole
+E\u{301}COLE	école
+a\u{a0}b	a b
+a\u{200b}b	a\u{200b}b
+\u{200b}a\u{200b}	a
+\u{3000}\u{200b} a \u{200b}\u{3000}	a
+a\u{85}b	a b
+a\u{1c}b	a\u{1c}b
+a\u{d}\u{a}b	a b
+a\u{9}\u{a}\u{b}\u{c}b	a b
+a\u{180e}b	a\u{180e}b
+\u{feff}a\u{feff}	\u{feff}a\u{feff}
+\u{2028}a\u{2029}b	a b
+葛\u{e0100}飾	葛\u{e0100}飾
+𠮷野家	𠮷野家
+𐐀𐐁	𐐨𐐩
+Ⅻの夜	xiiの夜
+本 : 第1巻	本 : 第1巻
+本：第１巻	本:第1巻
+Ǆ Ǆ	dž dž
+ẞ	ß
+\u{1f468}\u{200d}\u{1f469}	👨\u{200d}👩

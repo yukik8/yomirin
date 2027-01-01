@@ -1,0 +1,184 @@
+package yomirin.app
+
+import android.content.Intent
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.util.regex.Pattern
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * 前に出す → たずねる → はい → 触れる → 離れる → 戻る → 終える → ダッシュボード を、本物の端末の出来事で通す。
+ * 読書アプリの代わりは Chrome(開発版だけの Targets.kt)。Kindle と Play ブックスでは別に確かめる。
+ * 動かす前に許可を出す(android/scripts/emulator-test.sh)。CI では回さない。
+ */
+@RunWith(AndroidJUnit4::class)
+class FlowTest {
+  private val inst = InstrumentationRegistry.getInstrumentation()
+  private val app = inst.targetContext
+  private val ui = UiDevice.getInstance(inst)
+  private val chrome get() = app.shell.apps.all.single { "com.android.chrome" in it.packages }
+
+  private fun sh(c: String) = ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(c)).use { it.readBytes().decodeToString() }
+
+  private fun openChrome() = sh("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.chrome")
+
+  private fun page(type: String, vararg extra: Pair<String, Any>) = runBlocking {
+    app.shell.pageAsks("ui.send", JSONArray().put(JSONObject().put("type", type).apply { extra.forEach { (k, v) -> put(k, v) } })) as JSONObject
+  }
+
+  private fun current() = page("get_status").optJSONObject("session")
+
+  private fun rows(table: String): List<JSONObject> = runBlocking {
+    val a = app.shell.pageAsks("sql", JSONArray().put("SELECT v FROM $table ORDER BY k").put(JSONArray()).put("all")) as JSONArray
+    (0 until a.length()).map { JSONObject(a.getJSONObject(it).getString("v")) }
+  }
+
+  private fun waitFor(what: String, ms: Long = 8_000, ok: () -> Boolean): Long {
+    val t = SystemClock.elapsedRealtime()
+    while (!ok()) {
+      assertTrue("待っても来ない: $what", SystemClock.elapsedRealtime() - t < ms)
+      SystemClock.sleep(50)
+    }
+    return (SystemClock.elapsedRealtime() - t).also { Log.i("FLOW", "$what: $it ms") }
+  }
+
+  private fun tapNotice(label: String) {
+    val button = By.text(Pattern.compile(label, Pattern.CASE_INSENSITIVE)).pkg("com.android.systemui")
+    if (ui.wait(Until.findObject(button), 1_500) == null) ui.openNotification()
+    var found = ui.wait(Until.findObject(button), 4_000)
+    if (found == null) { // 畳まれていたら、よみりんの行を開く
+      val row = ui.findObject(By.text(Pattern.compile("計測中|「.*」")).pkg("com.android.systemui")) ?: error("よみりんの通知が無い")
+      val y = row.visibleCenter.y
+      ui.findObjects(By.desc(Pattern.compile("Expand|展開"))).minByOrNull { kotlin.math.abs(it.visibleCenter.y - y) }?.click()
+      found = ui.wait(Until.findObject(button), 3_000)
+    }
+    assertNotNull("通知に「$label」が無い", found)
+    found.click()
+    sh("cmd statusbar collapse")
+  }
+
+  @Before fun setUp() {
+    assertTrue("使用状況へのアクセスの許可が無い", app.shell.device.canSeeUsage())
+    ui.pressHome()
+  }
+
+  @Test fun 前に出してから終えるまでが記録に残る() {
+    // はじめに(外へは何も送らない)・いま読む本
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    val title = "テストの本 ${System.currentTimeMillis() % 100_000}"
+    runBlocking { app.shell.choose(chrome, title) }
+    val before = rows("sessions").size
+
+    // 見張りを入れる(本人と同じに、画面のスイッチから)
+    app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val switch = By.text("読書アプリを開いたら、計測するかをたずねる")
+    assertNotNull(ui.wait(Until.findObject(By.text("いま読む本")), 8_000))
+    if (ui.findObject(switch) == null) ui.swipe(ui.displayWidth / 2, ui.displayHeight * 3 / 4, ui.displayWidth / 2, ui.displayHeight / 4, 20)
+    val toggle = ui.wait(Until.findObject(switch), 3_000)
+    if (!toggle.isChecked) toggle.click()
+    waitFor("見張りが動く") { app.shell.state.value.watching }
+
+    openChrome()
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.front == chrome.name }
+    assertNull("たずねただけで始まった", current())
+    tapNotice("はい")
+    waitFor("計測が始まる") { app.shell.state.value.measuring == title }
+
+    // 触れたことが分かれば、読んだ時間に入る
+    SystemClock.sleep(1_500)
+    val asked = runBlocking { app.shell.secondsSinceTouch() }!!
+    ui.click(ui.displayWidth / 2, ui.displayHeight / 6)
+    SystemClock.sleep(300)
+    val touched = runBlocking { app.shell.secondsSinceTouch() }!!
+    Log.i("FLOW", "触れる前 $asked 秒 → 後 $touched 秒")
+    assertTrue("触れたことが分からない($asked → $touched)", touched < 1.0 && asked > 1.0)
+    waitFor("読んだ時間が入る", 25_000) { current()!!.getInt("read_ms") == 20_000 }
+    val since = System.currentTimeMillis() - current()!!.getLong("started_at")
+    assertTrue("始めて $since ms で 20 秒が付いた", since >= 19_500)
+
+    ui.pressHome()
+    waitFor("離れた") { current()!!.getString("state") == "escaped" }
+    openChrome()
+    waitFor("戻った") { current()!!.getString("state") == "active" }
+
+    // 画面を消すのは離脱にしない
+    sh("input keyevent SLEEP")
+    waitFor("画面が消えて分からなくなる") { app.shell.state.value.front == null }
+    sh("input keyevent WAKEUP")
+    sh("wm dismiss-keyguard")
+    waitFor("また前だと分かる") { app.shell.state.value.front == chrome.name }
+
+    tapNotice("終える")
+    waitFor("終わる") { current() == null }
+    val s = rows("sessions").also { assertEquals(before + 1, it.size) }.maxBy { it.getLong("started_at") }
+    assertEquals(1, s.getInt("escapes"))
+    assertEquals("manual", s.getString("reason"))
+    assertTrue(s.getInt("read_ms") >= 20_000)
+    val events = rows("events").filter { it.getString("session_id") == s.getString("session_id") }.map { it.getString("type") }
+    assertEquals(listOf("session_start", "tab_escape", "tab_return", "session_end"), events.filter { it.startsWith("tab_") || it.startsWith("session_") })
+    Log.i("FLOW", "記録: read_ms=${s.getInt("read_ms")} escapes=${s.getInt("escapes")} away=${s.getInt("away_total_ms")} events=$events")
+
+    // ダッシュボードに出る
+    app.startActivity(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    assertNotNull("本棚に無い", ui.wait(Until.findObject(By.textContains(title)), 15_000))
+  }
+
+  private fun sql(s: String) = runBlocking { app.shell.pageAsks("sql", JSONArray().put(s).put(JSONArray()).put("run")) }
+
+  @Test fun 記録に書けなくても見張りは止まらず_書けるようになったら渡し直す() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "書けないときの本") }
+    WatchService.set(app, true)
+    openChrome()
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.front == chrome.name }
+    runBlocking { app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) } }
+    sql("CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'broken'); END")
+    try {
+      ui.pressHome()
+      waitFor("失敗していると分かる") { app.shell.state.value.trouble }
+      assertEquals("active", current()!!.getString("state"))
+      SystemClock.sleep(2_500) // 続けて失敗しても、見張りは生きている
+      assertTrue(app.shell.state.value.watching)
+    } finally {
+      sql("DROP TRIGGER broken")
+    }
+    waitFor("離れたと渡し直した") { current()!!.getString("state") == "escaped" }
+    waitFor("失敗の印が消える") { !app.shell.state.value.trouble }
+    assertEquals(1, current()!!.getInt("escapes"))
+    openChrome()
+    waitFor("戻った") { current()!!.getString("state") == "active" }
+    assertNull(runBlocking { app.shell.run { it.end() } }.takeIf { it != Unit })
+    assertNull(current())
+  }
+
+  @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
+    val page = inst.startActivitySync(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PageActivity
+    assertNotNull(ui.wait(Until.findObject(By.clazz("android.webkit.WebView").pkg(app.packageName)), 15_000))
+    ui.pressHome()
+    inst.runOnMainSync { assertTrue("描画を落とせない", page.web.webViewRenderProcess!!.terminate()) }
+    waitFor("画面だけが閉じる") { page.isDestroyed }
+  }
+
+  @Test fun はじめにの画面が開く() {
+    app.startActivity(PageActivity.intent(app, PageActivity.ONBOARDING).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+    val begin = ui.wait(Until.findObject(By.text("はじめる").pkg(app.packageName)), 15_000)
+    assertNotNull(begin)
+    begin.click()
+    assertNotNull("質問が出ない", ui.wait(Until.findObject(By.textContains("ショート動画")), 5_000))
+  }
+}

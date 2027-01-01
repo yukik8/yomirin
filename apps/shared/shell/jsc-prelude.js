@@ -1,5 +1,5 @@
-// JavaScriptCore(JSContext)を素のまま使うときの前置き(#74)。ふつうのスクリプト(モジュールではない)で、核をまとめた
-// スクリプト(tools/apps/bundle.mjs)より先に読む。核が使う Web の標準の機能のうち、素の JSContext に無いものを、
+// JavaScriptCore(Mac の JSContext・#74)と QuickJS(Android・#78)を素のまま使うときの前置き。ふつうのスクリプト(モジュールではない)で、核をまとめた
+// スクリプト(tools/apps/bundle.mjs)より先に読む。核が使う Web の標準の機能のうち、素のままでは無いものを、
 // 殻が置く __host の小さな関数の上に作る:
 //   setTimeout・clearTimeout       __host.setTimer(id, ms)・__host.clearTimer(id) → 殻が時間に __fireTimer(id) を呼ぶ
 //   crypto.randomUUID              __host.uuid()

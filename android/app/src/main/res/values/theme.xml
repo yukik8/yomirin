@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 色は docs/style.md §2 の「静」と同じ -->
+<resources>
+    <color name="bg">#f6f0e6</color>
+    <color name="paper">#fdfaf3</color>
+    <color name="ink">#4f3a2c</color>
+    <color name="muted">#ad4f3a2c</color>
+    <color name="faint">#1a4f3a2c</color>
+    <color name="caramel">#c58a5c</color>
+    <color name="caramel_deep">#94623f</color>
+    <color name="caramel_pale">#ecd7c3</color>
+
+    <style name="Paper" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:textColorHint">@color/muted</item>
+        <item name="android:colorAccent">@color/caramel</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

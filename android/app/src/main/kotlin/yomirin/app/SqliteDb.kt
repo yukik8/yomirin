@@ -1,0 +1,89 @@
+// 端末に入っている SQLite で、核の SQL を1本ずつ流す(#78)。Mac の SQLiteBridge にあたる。表の作り方・鍵・索引は
+// apps/shared/sqlite-ports.js が決める。呼ぶのは1本のスレッドからだけ(BEGIN〜COMMIT は、そのスレッドのものになる)。
+
+package yomirin.app
+
+import android.database.Cursor
+import android.database.sqlite.SQLiteCursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteProgram
+import java.io.Closeable
+import java.io.File
+import java.nio.file.Files
+import org.json.JSONArray
+import org.json.JSONObject
+import yomirin.shell.Sql
+import yomirin.shell.SqlValue
+
+/**
+ * [onBroken] は、記録のファイルが壊れていると分かったときに呼ぶ。Android の既定の処理は、壊れたファイルを黙って消して空から作り直す。
+ * 本人の記録を消さないように、ここでは何もせず、開けない・読めないというエラーのままにする。
+ */
+class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closeable {
+  private val db: SQLiteDatabase = if (file == null) {
+    SQLiteDatabase.createInMemory(SQLiteDatabase.OpenParams.Builder().build())
+  } else {
+    file.parentFile?.mkdirs()
+    // 書き込みの途中で落ちても壊れないように WAL
+    SQLiteDatabase.openDatabase(
+      file,
+      SQLiteDatabase.OpenParams.Builder().addOpenFlags(SQLiteDatabase.CREATE_IF_NECESSARY).setJournalMode("WAL").setErrorHandler { onBroken() }.build(),
+    )
+  }
+
+  override fun execute(statement: String, params: JSONArray, all: Boolean): Any {
+    if (!all) {
+      db.compileStatement(statement).use { st ->
+        bind(st, params)
+        // execSQL と違い、BEGIN・COMMIT も CREATE も通る
+        return JSONObject().put("changes", st.executeUpdateDelete())
+      }
+    }
+    // rawQuery は値を文字でしか渡せない(JSON の中の数と等しくならない)ので、渡すところだけ自分でする
+    val rows = JSONArray()
+    db.rawQueryWithFactory({ _, driver, table, query ->
+      bind(query, params)
+      SQLiteCursor(driver, table, query)
+    }, statement, null, "").use { c ->
+      while (c.moveToNext()) {
+        val row = JSONObject()
+        for (i in 0 until c.columnCount) {
+          row.put(
+            c.getColumnName(i),
+            when (c.getType(i)) {
+              Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+              Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+              Cursor.FIELD_TYPE_STRING -> c.getString(i)
+              else -> JSONObject.NULL // BLOB は使わない
+            },
+          )
+        }
+        rows.put(row)
+      }
+    }
+    return rows
+  }
+
+  private fun bind(st: SQLiteProgram, params: JSONArray) {
+    for (i in 0 until params.length()) when (val v = SqlValue.of(params.get(i))) {
+      SqlValue.Null -> st.bindNull(i + 1)
+      is SqlValue.Whole -> st.bindLong(i + 1, v.value)
+      is SqlValue.Real -> st.bindDouble(i + 1, v.value)
+      is SqlValue.Text -> st.bindString(i + 1, v.value)
+    }
+  }
+
+  override fun close() = db.close()
+
+  companion object {
+    /** 壊れた記録を別の名前に変えて残す(消さない)。変えた後の名前を返す。書き込みの控え(-wal)も、いっしょに開けるように揃える。 */
+    fun setAside(file: File, stamp: String): File {
+      val to = File(file.parentFile, "${file.nameWithoutExtension}-broken-$stamp.${file.extension}")
+      for (suffix in listOf("-wal", "-shm", "")) {
+        val from = File(file.path + suffix)
+        if (from.exists()) Files.move(from.toPath(), File(to.path + suffix).toPath()) // 同じ名前があれば失敗する(上書きしない)
+      }
+      return to
+    }
+  }
+}

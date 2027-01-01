@@ -1,0 +1,60 @@
+# 名前	出来事(時刻:種類[:アプリ[/画面]])	知らせ(時刻:site か - か ?site。? は分からなくなった)	最後の front
+# アプリは架空: k = 読書アプリ1(kindle)・p = 読書アプリ2(play_books)・x y = ほかのアプリ
+# 種類: R 前に出た・P 退いた・S 止まった・off on 画面・lock unlock 鍵・gap 取りこぼし
+# 始めに画面が点いて鍵が開いている(0:on 0:unlock)とする。「! 」で始まる列は、それを渡さない
+離れて戻る	10:R:k 20:P:k 21:R:x 50:P:x 51:R:k	10:kindle 20:?kindle 21:- 51:kindle	Reading(kindle)
+ほかのアプリから始まる	10:R:x 20:P:x 21:R:k	10:- 21:kindle	Reading(kindle)
+読書アプリの中で画面が替わっても離脱にしない	10:R:k/list 20:P:k/list 21:R:k/page 30:P:k/page 31:R:k/list	10:kindle 20:?kindle 21:kindle 30:?kindle 31:kindle	Reading(kindle)
+同じアプリの次の画面が、前の画面が退くより先に出る	10:R:k/list 20:R:k/page 21:P:k/list	10:kindle	Reading(kindle)
+別の読書アプリへ移る	10:R:k 20:P:k 21:R:p	10:kindle 20:?kindle 21:play_books	Reading(play_books)
+ほかのアプリどうしの行き来は1回だけ	10:R:x 20:P:x 21:R:y 30:P:y 31:R:x	10:-	Elsewhere
+退いただけでは離脱にしない	10:R:k 20:P:k	10:kindle 20:?kindle	Unknown(BETWEEN)
+画面が消えても離脱にしない	10:R:k 20:P:k 21:off 90:on 91:R:k	10:kindle 20:?kindle 91:kindle	Reading(kindle)
+画面が先に消えても同じ	10:R:k 20:off	10:kindle 20:?kindle	Unknown(SCREEN_OFF)
+鍵の画面の間は分からない	10:R:k 20:off 21:lock 60:on	10:kindle 20:?kindle	Unknown(LOCKED)
+鍵を開けて同じ読書アプリ	10:R:k 20:off 21:lock 60:on 70:unlock	10:kindle 20:?kindle 70:kindle	Reading(kindle)
+鍵を開けたらほかのアプリ	10:R:k 20:P:k 21:off 22:lock 60:on 65:R:x 70:unlock	10:kindle 20:?kindle 70:-	Elsewhere
+分割画面は分からない	10:R:k 20:R:x	10:kindle 20:?kindle	Unknown(SIDE_BY_SIDE)
+分割画面をやめて読書アプリに戻る	10:R:k 20:R:x 40:P:x	10:kindle 20:?kindle 40:kindle	Reading(kindle)
+分割画面からほかのアプリだけになる	10:R:k 20:R:x 40:P:k	10:kindle 20:?kindle 40:-	Elsewhere
+読書アプリを2つ並べる	10:R:k 20:R:p	10:kindle 20:?kindle	Unknown(SIDE_BY_SIDE)
+ほかのアプリを2つ並べる	10:R:x 20:R:y	10:-	Elsewhere
+取りこぼしの間の離脱は作らない	10:R:k 20:gap 21:on 21:unlock 90:R:k	10:kindle 20:?kindle 90:kindle	Reading(kindle)
+取りこぼした直後は分からない	10:R:k 20:gap	10:kindle 20:?kindle	Unknown(GAP)
+取りこぼしの後にほかのアプリ	10:R:k 20:gap 21:on 21:unlock 90:R:x	10:kindle 20:?kindle 90:-	Elsewhere
+時刻が前後したら次に出るまで分からない	20:R:k 10:R:x	20:kindle 20:?kindle	Unknown(OUT_OF_ORDER)
+時刻が前後した後に持ち直す	20:R:k 10:P:k 30:R:k	20:kindle 20:?kindle 30:kindle	Reading(kindle)
+知らない画面が退いても変わらない	10:R:k 20:P:x	10:kindle	Reading(kindle)
+同じ出来事が2回届いても1回	10:R:k 10:R:k 21:R:k	10:kindle	Reading(kindle)
+同じ時刻の出来事は届いた順	10:R:k 20:P:k 20:R:x	10:kindle 20:?kindle 20:-	Elsewhere
+時計が戻っても、取りこぼしを渡せば持ち直す	10:R:k 3600010:P:k 20:gap 21:on 21:unlock 22:R:k 30:P:k 31:R:x	10:kindle 3600010:?kindle 22:kindle 30:?kindle 31:-	Elsewhere
+時計が戻ったことを渡さなければ、分からないまま	10:R:k 3600010:P:k 20:R:k 31:R:x	10:kindle 3600010:?kindle	Unknown(OUT_OF_ORDER)
+遅れた出来事が2つ続いても離脱を作らない	50:R:k 10:R:x 20:R:y	50:kindle 50:?kindle	Unknown(OUT_OF_ORDER)
+読書アプリの「退いた」が届かない列は、分割画面と同じ扱い	10:R:k 20:R:x 30:P:x 30:R:y	10:kindle 20:?kindle 30:kindle 30:?kindle	Unknown(SIDE_BY_SIDE)
+「退いた」が届かなくても、取りこぼしを渡せば持ち直す	10:R:x 20:R:k 30:gap 31:on 31:unlock 40:R:k	10:- 40:kindle	Reading(kindle)
+同じ名前の画面が重なって片方が退いたら、次に出るまで分からない	10:R:k/page 20:R:k/page 21:P:k/page 30:R:k/page	10:kindle 21:?kindle 30:kindle	Reading(kindle)
+画面と鍵の状態を渡されるまで分からない	! 10:R:k		Unknown(SCREEN_NOT_TOLD)
+鍵の状態だけ渡されていない	! 10:on 11:R:k		Unknown(SCREEN_NOT_TOLD)
+画面が前に出た後で、画面と鍵の状態が届く	! 10:R:k 11:on 12:unlock	12:kindle	Reading(kindle)
+始めから鍵がかかっている	! 10:on 10:lock 11:R:k 50:unlock	50:kindle	Reading(kindle)
+始めから画面が消えている	! 10:off 10:unlock 11:R:k		Unknown(SCREEN_OFF)
+取りこぼしの後に、画面と鍵の状態を渡していない	10:R:k 20:gap 90:R:k	10:kindle 20:?kindle	Unknown(SCREEN_NOT_TOLD)
+遅れて届いた鍵の後は、ほかのアプリが出ても離脱にしない	10:R:k 20:P:k 21:off 60:on 22:lock 70:R:x	10:kindle 20:?kindle	Unknown(SCREEN_NOT_TOLD)
+遅れて届いた鍵の後、鍵の状態を渡し直せば持ち直す	10:R:k 20:P:k 21:off 60:on 22:lock 70:R:x 80:unlock	10:kindle 20:?kindle 80:-	Elsewhere
+遅れて届いた鍵の後、取りこぼしを渡せば持ち直す	10:R:k 20:P:k 21:off 60:on 22:lock 80:gap 80:on 80:unlock 90:R:k	10:kindle 20:?kindle 90:kindle	Reading(kindle)
+遅れて届いた「鍵が開いた」も、開いているとは決めない	10:R:k 20:off 21:lock 60:on 75:R:k 70:unlock 80:R:x	10:kindle 20:?kindle	Unknown(SCREEN_NOT_TOLD)
+遅れて届いた消灯の後は、画面の状態を渡し直すまで分からない	10:off 12:on 20:R:k 11:off 30:R:k	20:kindle 20:?kindle	Unknown(SCREEN_NOT_TOLD)
+遅れて届いた消灯の後、画面の状態を渡し直せば持ち直す	10:off 12:on 20:R:k 11:off 30:R:k 40:on	20:kindle 20:?kindle 40:kindle	Reading(kindle)
+古い鍵の出来事がもう1回届いても、離脱を作らない	10:R:k 20:lock 30:unlock 20:lock 40:R:x	10:kindle 20:?kindle 30:kindle 30:?kindle	Unknown(SCREEN_NOT_TOLD)
+同じ時刻の画面と鍵の出来事は、遅れとみなさない	10:R:k 20:off 20:lock 30:on 30:unlock	10:kindle 20:?kindle 30:kindle	Reading(kindle)
+時計が戻ったことを渡さないまま鍵がかかり、時計が追いついても、離脱を作らない	3600000:R:k 1000:lock 3600001:R:x	3600000:kindle 3600000:?kindle	Unknown(SCREEN_NOT_TOLD)
+【残る限界】遅れた鍵が届く前に知らせた離脱は、取り消せない	10:R:k 20:P:k 21:off 60:on 61:R:x 22:lock	10:kindle 20:?kindle 61:-	Unknown(OUT_OF_ORDER)
+退いた後の「止まった」は何も変えない	10:R:k 20:P:k 21:R:x 25:S:k	10:kindle 20:?kindle 21:-	Elsewhere
+同じ名前の画面を開き直した後に、古い画面の「止まった」が届いても、いまの画面は前のまま	10:R:k/page 20:P:k/page 21:R:k/page 25:S:k/page	10:kindle 20:?kindle 21:kindle	Reading(kindle)
+読書アプリが落ちた(「退いた」が無く「止まった」だけ)	10:R:k 20:S:k 21:R:x	10:kindle 20:?kindle 21:-	Elsewhere
+ほかのアプリが落ちて読書アプリが出る	10:R:x 20:S:x 21:R:k	10:- 21:kindle	Reading(kindle)
+透ける画面を重ねて戻り(止まったが来ない)、しばらくして落ちた	10:R:k 20:P:k 21:R:x 30:P:x 31:R:k 32:S:x 60000:S:k 60100:R:x	10:kindle 20:?kindle 21:- 31:kindle 60000:?kindle 60100:-	Elsewhere
+透ける画面から戻ってすぐ落ちても、次のアプリが出れば抜け出す	10:R:k 20:P:k 21:R:x 30:P:x 31:R:k 32:S:x 5000:S:k 5100:R:x	10:kindle 20:?kindle 21:- 31:kindle 5100:-	Elsewhere
+ほかのアプリに透ける画面を重ねて落ちたあと、読書アプリを開く	10:R:y 20:P:y 21:R:x 30:P:x 31:R:y 32:S:x 60000:S:y 60100:R:k	10:- 60100:kindle	Reading(kindle)
+ほかのアプリが戻ってすぐ落ちたあと、読書アプリを開く	10:R:y 20:P:y 21:R:x 30:P:x 31:R:y 32:S:x 5000:S:y 5100:R:k	10:- 5100:kindle	Reading(kindle)
+同じ名前の古い画面が遅れて止まっても、いまの画面は前のまま	10:R:k 20:P:k 21:R:k 900:S:k	10:kindle 20:?kindle 21:kindle	Reading(kindle)
