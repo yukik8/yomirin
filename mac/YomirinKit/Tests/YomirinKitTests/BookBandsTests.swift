@@ -133,6 +133,27 @@ struct BookBandsTests {
     #expect(read([L("長い書名", CGRect(x: 420, y: 60, width: 60, height: 11)), L("上", CGRect(x: 510, y: 60, width: 11, height: 11)), L("改訂版の本", CGRect(x: 540, y: 60, width: 40, height: 11))]) == "長い書名 上 改訂版の本")
   }
 
+  @Test("欄が開いていて、書名のすぐ横に印があっても、始めた本なら書名に付けない。続きの字のある別の本は、始めた本とみなさない")
+  func neighbourWithPane() {
+    // 幅 1000・欄 268(本文側の真ん中は 366)
+    let read = { (lines: [BookBands.Line], book: String?) in BookBands.parse(top: lines, bottom: [], width: 1_000, chromeHeight: 10, pane: 268, book: book) }
+    let title = L("こころ", CGRect(x: 349, y: 60, width: 34, height: 11)), mark = L("Aa", CGRect(x: 405, y: 60, width: 16, height: 11))
+    let got = read([title, mark], "こころ")
+    #expect(got.title == "こころ" && abs((got.pane ?? 0) - 268) < 4)
+    #expect(read([title, mark], "別の本").title == "こころ Aa")
+    let other = [L("こころ", CGRect(x: 322, y: 60, width: 34, height: 11)), L("続編の話", CGRect(x: 366, y: 60, width: 44, height: 11))]
+    #expect(read(other, "こころ").title == "こころ 続編の話")
+  }
+
+  @Test("上の帯の、柱より下にある本文の切れた行は読み直さない(柱の切れた行は読み直す)")
+  func bodyInTopBand() async throws {
+    let w = 1_900, long = String(repeating: "山の上の小さな図書館で見つけた古い手紙", count: 5)
+    let image = band(w, [(long, CGFloat(w) / 2)])
+    let rect = CGRect(x: 0, y: 0, width: w, height: 120) // 字は上から 65pt 前後
+    #expect(try await BookBands.lines(in: image, rect: rect, until: 40).isEmpty)
+    #expect(try await BookBands.lines(in: image, rect: rect, until: 90).count == 1)
+  }
+
   /// 字の小さい帯(2px/pt)を描く。x は行の真ん中
   private func band(_ w: Int, _ items: [(text: String, x: CGFloat)]) -> CGImage {
     let ctx = CGContext(data: nil, width: w * 2, height: 240, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

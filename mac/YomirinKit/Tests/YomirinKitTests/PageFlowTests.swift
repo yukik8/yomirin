@@ -800,7 +800,7 @@ struct PageFlowTests {
     #expect(f.turns == 2 && f.texts == ["作りものの本A・1", "作りものの本A・3"])
   }
 
-  @Test("字を読む1枚を撮る瞬間だけ次のページで、すぐ戻ったら、次のページの字を付けず、同じページを読み直す")
+  @Test("字を読む1枚を撮るときだけ次のページで、本を確かめている間に戻ったら、次のページの字を付けず、同じページを読み直す")
   func peekedNext() async throws {
     let f = try await FlowRig()
     try await f.start("作りものの本A")
@@ -813,7 +813,7 @@ struct PageFlowTests {
       peeks = 1
       f.show("作りものの本A", page: 3)
     }
-    f.r.screen.afterShot = { if peeks == 1 { peeks = 2; f.r.screen.scenes.append(two) } }
+    f.r.screen.duringRead = { if peeks == 1 { peeks = 2; f.r.screen.scenes.append(two) } }
     await f.steps(6)
     #expect(peeks == 2)
     #expect(!f.texts.contains("作りものの本A・3"))

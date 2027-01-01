@@ -98,6 +98,8 @@ public enum PageFrames {
     guard !ys.isEmpty else { return false }
     let range = (ys.lowerBound * a.width)..<(ys.upperBound * a.width)
     let bgA = background(a, range), bgB = background(b, range)
+    // 地の明るさが替わったら(暗い表紙 → 白いページ)、前の字と同じ明るさの地は、字が残ったのではない
+    let flipped = abs(bgA - bgB) > backgroundShift
     var old = 0, altered = 0, new = 0
     a.pixels.withUnsafeBufferPointer { pa in
       b.pixels.withUnsafeBufferPointer { pb in
@@ -105,7 +107,7 @@ public enum PageFrames {
           let x = Int(pa[i]), y = Int(pb[i])
           if abs(x - bgA) > inkLevel {
             old += 1
-            if abs(x - y) > changeLevel { altered += 1 }
+            if abs(x - y) > changeLevel || (flipped && abs(y - bgB) <= inkLevel) { altered += 1 }
           }
           if abs(y - bgB) > inkLevel { new += 1 }
         }
@@ -145,7 +147,7 @@ public enum PageFrames {
   }
 
   /// 画素が「はっきり変わった」とみなす明るさの差(0〜255)
-  static let changeLevel = 24
+  public static let changeLevel = 24
   /// 字(地の色とはっきり違う)とみなす明るさの差
   static let inkLevel = 60
 
@@ -173,14 +175,14 @@ public enum PageFrames {
   }
 
   /// 2つのコマの、本文の範囲で、はっきり変わった画素の割合(0〜1)。大きさが違えば 1。
-  public static func change(_ a: GrayFrame, _ b: GrayFrame, insets: BodyInsets) -> Double {
+  public static func change(_ a: GrayFrame, _ b: GrayFrame, insets: BodyInsets, level: Int = changeLevel) -> Double {
     guard a.width == b.width, a.height == b.height else { return 1 }
     let ys = rows(a, insets)
     guard !ys.isEmpty else { return 0 }
     var n = 0
     for y in ys {
       let row = y * a.width
-      for x in 0..<a.width where abs(Int(a.pixels[row + x]) - Int(b.pixels[row + x])) > changeLevel { n += 1 }
+      for x in 0..<a.width where abs(Int(a.pixels[row + x]) - Int(b.pixels[row + x])) > level { n += 1 }
     }
     return Double(n) / Double(ys.count * a.width)
   }
@@ -349,6 +351,7 @@ public struct PageTracker: Sendable {
 
   let insets: BodyInsets
   private var prev: GrayFrame?
+  private var prevAt: Date?
   /// 最後に読ませたページのコマ(前から外れて戻ったときに、同じページを読み直さない)
   private(set) var pageFrame: GrayFrame?
   /// 始めた本だと確かめられた、いちばん新しいページのコマ。本を確かめられない間にめくったかは、これと比べて決める
@@ -454,7 +457,8 @@ public struct PageTracker: Sendable {
       hold()
       return []
     }
-    defer { prev = frame }
+    let close = prevAt.map { now.timeIntervalSince($0) < PageWatcher.interval * 0.75 } ?? false
+    defer { (prev, prevAt) = (frame, now) }
     guard let p = prev, p.width == frame.width, p.height == frame.height else {
       detector.reset()
       // 前にあるまま見られなかっただけなら、窓の描き直しは無い。続けてのめくりをすぐ数える
@@ -462,7 +466,8 @@ public struct PageTracker: Sendable {
       unsettled = true
       return []
     }
-    let moved = PageFrames.change(p, frame, insets: insets)
+    // 短い間隔で撮ったコマは、ゆっくり溶けるように替わる途中だと差が小さい。細かい差まで見て、途中で落ち着いたとみなさない
+    let moved = PageFrames.change(p, frame, insets: insets, level: close && detector.moving ? PageFrames.changeLevel / 2 : PageFrames.changeLevel)
     let replaced = PageFrames.replaced(p, frame, insets: insets)
     if unsettled {
       guard moved < TurnDetector.settled, !replaced else { return [] }

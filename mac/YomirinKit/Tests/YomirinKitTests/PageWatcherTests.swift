@@ -238,6 +238,27 @@ struct PageWatcherTests {
     }
   }
 
+  @Test("ゆっくり溶けるように替わるめくりも、途中で落ち着いたとみなさず1回", arguments: [0.3, 0.6, 1.0, 1.5])
+  func fade(_ motion: Double) {
+    let pages = (0..<4).map { Self.large(28, seed: $0) }
+    for phase in stride(from: 0.0, to: 0.4, by: 0.05) {
+      var t = PageTracker(insets: insets), turns = 0
+      let t0 = Date(timeIntervalSince1970: 1_000)
+      var at = phase
+      while at < 18 {
+        let n = at < 5 ? 0 : min(3, Int((at - 5) / 3) + 1), into = at - 5 - Double(n - 1) * 3
+        var f = pages[n]
+        if n > 0, into < motion {
+          let k = into / motion
+          f = GrayFrame(width: f.width, height: f.height, pixels: zip(pages[n - 1].pixels, f.pixels).map { UInt8(Double($0) * (1 - k) + Double($1) * k) }, scale: 0.5)
+        }
+        turns += t.feed(f, at: t0 + at).filter { $0 == .turn }.count
+        at += PageWatcher.wait(turning: t.turning)
+      }
+      #expect(turns == 3, "ずれ \(phase)")
+    }
+  }
+
   @Test("めくりでないもの: 字に色が付いた(選んだ)・めくった直後に字が描き足された、は数えない。描き足された分は読み直す")
   func notTurns() {
     let a = Self.large(28), b = Self.large(3, seed: 1)
