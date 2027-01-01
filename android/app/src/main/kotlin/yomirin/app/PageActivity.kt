@@ -74,7 +74,7 @@ class PageActivity : Activity() {
       val bytes = path?.let { runCatching { assets.open(it).use { f -> f.readBytes() } }.getOrNull() }
         ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
       // 口は、画面の JS が動く前に置く(head の一番上)
-      val body = if (path.endsWith(".html")) bytes.decodeToString().replaceFirst("<head>", "<head><script>$BOOT</script>").toByteArray() else bytes
+      val body = if (path.endsWith(".html")) bytes.decodeToString().replaceFirst("<head>", "<head>$PHONE<script>$BOOT</script>").toByteArray() else bytes
       return WebResourceResponse(WebFiles.mime(path), "utf-8", 200, "OK", mapOf("Cache-Control" to "no-cache"), ByteArrayInputStream(body))
     }
 
@@ -142,6 +142,10 @@ class PageActivity : Activity() {
     private const val SAVE = 1
 
     fun intent(c: Context, page: String): Intent = Intent(c, PageActivity::class.java).putExtra(PAGE, page)
+
+    /** 拡張の画面は広い窓のつもりで書いてあるので、電話の幅に収める(中身の幅で列が広がらないように)。 */
+    private const val PHONE =
+      """<meta name="viewport" content="width=device-width, initial-scale=1"><style>main { grid-template-columns: minmax(0, 1fr); } select { min-width: 0; }</style>"""
 
     /** 画面に置く口(apps/shared/shell/native.js が使う __native と __yomirin)。エラーは文言だけを殻の記録へ。 */
     private val BOOT = """
