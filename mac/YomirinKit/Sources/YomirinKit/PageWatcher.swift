@@ -182,11 +182,30 @@ public enum PageFrames {
           x1 > x0, y1 > y0 else { return nil }
     // 縦書きか: 列の間の広いすき間(3px 以上)が、行の間の広いすき間より多い
     let between = (gaps(Array(cols[x0...x1])), gaps(Array(rowInk[y0...y1])))
-    // すき間がどちらにも無ければ1列か1行だけ。形で仮に決め、本の書き方が分かっていればそちらに従う(PageTracker)
-    let sure = between != (0, 0)
-    let vertical = sure ? between.0 > between.1 : y1 - y0 > x1 - x0
+    // 列か行が少ないと、句読点や単語の間の空きのほうが多くなる。多いほうの向きだと言い切らず、本の書き方に従う(PageTracker)。
+    // 本の書き方がまだ分からなければ、少ないほうを列(行)とみなす。どちらも少なければ形で仮に決める
+    let few = (isFew(cols, axis: f.width), isFew(rowInk, axis: f.height))
+    let more = between.0 > between.1
+    let sure = between != (0, 0) && !(more ? few.1 : few.0)
+    let vertical = sure ? more : few.0 != few.1 ? few.0 : y1 - y0 > x1 - x0
     let s = f.scale
     return TextRect(left: CGFloat(x0) / s, top: CGFloat(y0) / s, right: CGFloat(x1 + 1) / s, bottom: CGFloat(y1 + 1) / s, vertical: vertical, sure: sure)
+  }
+
+  /// 列(行)が数えるほどしか無いか: 字のまとまりが 5 つ以下で、どれも字の幅ほど(窓の 1/8 まで)しかない。
+  /// 本文が並ぶ向きのまとまりは窓いっぱいに伸びるので、これには入らない。
+  static func isFew(_ profile: [Int], axis: Int) -> Bool {
+    var widths: [Int] = [], start: Int?, last = 0
+    for (i, v) in profile.enumerated() where v > 0 {
+      if let s = start, i - last > 3 {
+        widths.append(last - s + 1)
+        start = i
+      }
+      if start == nil { start = i }
+      last = i
+    }
+    if let s = start { widths.append(last - s + 1) }
+    return widths.count <= 5 && widths.allSatisfy { $0 * 8 <= axis }
   }
 
   /// 字の無い所が 3 つ以上続く所の数。
