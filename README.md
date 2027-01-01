@@ -14,7 +14,7 @@ Google Play ブックス(ウェブ版)で本を読む時間を支える Chrome �
 - プライバシーポリシー(公開用): [PRIVACY.md](PRIVACY.md)
 - サーバ(うんちく・使われ方の要約)の運用: [server/README.md](server/README.md)
 - 文献の調査: [docs/research/](docs/research/)。古い設計書は [docs/archive/](docs/archive/)
-- ステータス: 拡張 v0.32.3 / Play ブックス専用。Chrome ウェブストア公開の準備中。Mac アプリ・Android アプリは設計中(#67・#69)
+- ステータス: 拡張は Play ブックス専用（このリポジトリでの版は [`extension/manifest.json`](extension/manifest.json) の `version`）。Mac アプリは開発中・Android アプリは設計中で、どちらも未完成・未公開（#67・#69）
 
 ## 原則(コードで守るもの・抜粋)
 
