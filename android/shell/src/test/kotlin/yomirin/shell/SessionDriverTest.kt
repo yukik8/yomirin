@@ -263,6 +263,27 @@ class SessionDriverTest {
     assertEquals(listOf(20_000), rows("sessions").map { it.getInt("read_ms") })
   }
 
+  @Test fun `計測中に落ち、次の起動で残りを読むのに失敗しても、起動はして記録が見られ、また始められる`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    var tried = 0
+    sql.refuses = { s, p -> (s.startsWith("SELECT") && "currentSession" in p.toString()).also { if (it) tried++ } }
+    Rig(sql).use { next -> // 同じ記録で起動し直す
+      assertTrue("読むのを失敗させていない", tried > 0)
+      sql.refuses = { _, _ -> false }
+      assertEquals(0, next.rows("sessions").size)
+      assertTrue(next.page("get_status").getBoolean("ok"))
+      next.front(OTHER) // 残りは、前の窓が替わったときに閉じる
+      assertNull(next.current())
+      assertEquals(listOf(20_000), next.rows("sessions").map { it.getInt("read_ms") })
+      assertEquals(listOf(0), next.rows("sessions").map { it.getInt("escapes") })
+      next.books.choose(next.kindle, "羅生門")
+      next.front("test.kindle", from = OTHER)
+      assertEquals(Start.STARTED, next.driver.read())
+    }
+  }
+
   @Test fun `終えるときに書けなくても計測は終わり、あとの見張りで1回だけ記録に残る。その間の離脱は付かない`() = rig {
     ready()
     driver.read()
