@@ -382,10 +382,15 @@ public struct PageTracker: Sendable {
     odd = nil
   }
 
-  /// 渡したページは、始めた本のものだった。ここで決めた書き方と地の明るさを、この本のものとする
-  mutating func confirm(_ frame: GrayFrame?) {
+  /// 渡したページは、始めた本のものだった。ここで決めた書き方と地の明るさを、この本のものとする。
+  /// 返すのは、前に確かめたページからめくったと言えるか。めくりは見つけたときに直前の1枚と比べて決めるが、その1枚が
+  /// あとで捨てられていることがある(一覧をページと取り違え、確かめている間に元のページへ戻った)
+  @discardableResult
+  mutating func confirm(_ frame: GrayFrame?) -> Bool {
     sure = (vertical, background)
-    base = frame
+    defer { base = frame }
+    guard let base, let frame else { return true }
+    return isTurn(base, frame)
   }
 
   /// 書き方を決め直す(違う向きの画面が、始めた本のページだと確かめられた)。次に落ち着いたコマで決め、ページとして出す
@@ -579,7 +584,8 @@ public final class PageWatcher {
   func retry(_ pass: CaptureGate.Pass) -> Bool { self.pass == pass && tracker?.retry() == true }
 
   /// 渡したページは始めた本のものだった。
-  func confirm(_ pass: CaptureGate.Pass, _ frame: GrayFrame?) { if self.pass == pass { tracker?.confirm(frame) } }
+  @discardableResult
+  func confirm(_ pass: CaptureGate.Pass, _ frame: GrayFrame?) -> Bool { self.pass == pass && tracker?.confirm(frame) == true }
 
   /// 最後に知らせたページのコマ
   var shown: GrayFrame? { tracker?.pageFrame }

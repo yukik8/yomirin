@@ -133,11 +133,17 @@ class PageTracker(private val insets: BodyInsets) {
     oddCount = 0
   }
 
-  /** 渡したページは、始めた本のものだった。ここで決めた書き方と地の明るさを、この本のものとする。 */
-  fun confirm(frame: GrayFrame?) {
+  /**
+   * 渡したページは、始めた本のものだった。ここで決めた書き方と地の明るさを、この本のものとする。
+   * 返すのは、前に確かめたページからめくったと言えるか。めくりは見つけたときに直前の1枚と比べて決めるが、その1枚があとで
+   * 捨てられていることがある(一覧をページと取り違え、確かめている間に元のページへ戻った)。
+   */
+  fun confirm(frame: GrayFrame?): Boolean {
     sureVertical = vertical
     sureBackground = background
+    val before = base
     base = frame
+    return before == null || frame == null || isTurn(before, frame)
   }
 
   /** 書き方を決め直す(違う向きの画面が、始めた本のページだと確かめられた)。次に落ち着いたコマで決め、ページとして出す。 */
@@ -202,8 +208,9 @@ class PageTracker(private val insets: BodyInsets) {
     if (settled == TurnDetector.Settled.NONE) return emptyList()
     if (since?.let { nowMs - it < GRACE_MS } == true) return accept(frame, turn = false)
     // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
-    // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)
-    val turned = pageFrame?.let { isTurn(it, frame) } ?: true
+    // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)。
+    // 渡したページを使えなかったあと(一覧が開く途中をページと取り違えた)は、最後に確かめたページと比べる
+    val turned = (pageFrame ?: base)?.let { isTurn(it, frame) } ?: true
     return accept(frame, turn = turned, changed = turned || settled == TurnDetector.Settled.TURN)
   }
 

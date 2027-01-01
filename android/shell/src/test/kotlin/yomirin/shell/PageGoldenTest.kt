@@ -56,7 +56,7 @@ class PageGoldenTest {
             "lost" -> t.lost()
             "hold" -> t.hold()
             "forget" -> t.forget()
-            "confirm" -> t.confirm(t.pageFrame)
+            "confirm" -> out = if (t.confirm(t.pageFrame)) "替" else "同"
             "redecide" -> t.redecide()
             "readAgain" -> t.readAgain()
             "retry" -> out = if (t.retry()) "もう一度" else "やめる"

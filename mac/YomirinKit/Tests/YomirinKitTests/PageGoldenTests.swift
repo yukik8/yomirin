@@ -138,7 +138,7 @@ struct PageGoldenTests {
         case "lost": t.lost()
         case "hold": t.hold()
         case "forget": t.forget()
-        case "confirm": t.confirm(t.pageFrame)
+        case "confirm": got = t.confirm(t.pageFrame) ? "替" : "同"
         case "redecide": t.redecide()
         case "readAgain": t.readAgain()
         case "retry": got = t.retry() ? "もう一度" : "やめる"
