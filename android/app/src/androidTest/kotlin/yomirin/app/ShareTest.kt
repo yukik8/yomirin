@@ -27,6 +27,7 @@ import yomirin.shell.GrayFrame
 import yomirin.shell.PageFrames
 import yomirin.shell.PageTracker
 import yomirin.shell.SessionDriver
+import yomirin.shell.ShareProbe
 
 /**
  * 画面の共有で撮る所を、端末の本物の共有の画面から通す。読書アプリの代わりは、テストの APK の、触れるとめくれる画面(PagesActivity)。
@@ -84,6 +85,7 @@ class ShareTest {
   @After fun tearDown() {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
+    shell.capture.probesForTest = true
     ui.pressHome()
   }
 
@@ -108,7 +110,8 @@ class ShareTest {
 
   private fun read() {
     runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
-    waitFor("最初のページが落ち着く") { pages() == 1 }
+    waitFor("最初のページが落ち着く", 16_000) { pages() == 1 }
+    if (shell.capture.probesForTest) assertEquals(ShareProbe.Kind.APP, shell.capture.probed!!.answer)
     SystemClock.sleep(2_200) // 始めてすぐの大きな変化は、描き直しとみなして数えない(PageTracker)
     Log.i("FLOW", "撮った大きさ ${shell.capture.seen} 枠 ${shell.capture.seen?.let { PageFrames.textRect(it, body) }}")
   }
@@ -187,7 +190,8 @@ class ShareTest {
     ?.let { (it.groupValues[1] + it.groupValues[2]).toInt(16) } ?: error("前面サービスが無い")
 
   @Test fun 離れている間と_画面が消えている間は撮らず_戻っても同じページは数えない() {
-    share(whole = true) // 全体の共有では、離れた先の画面も撮れてしまう
+    shell.capture.probesForTest = false // 本当は全体の共有では撮らない。離れた先の画面も撮れる形で、撮らないことを確かめる
+    share(whole = true)
     read()
     turn()
     val seen = pages()
@@ -225,6 +229,24 @@ class ShareTest {
     notSharingType()
   }
 
+  @Test fun 画面全体の共有なら_撮るのをやめ_計測は続く() {
+    share(whole = true)
+    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    waitFor("全体だと分かって手放す", 15_000) { !shell.sharing.value }
+    assertEquals(ShareProbe.Kind.WHOLE, shell.capture.probed!!.answer)
+    SystemClock.sleep(700)
+    sh("screencap -p /sdcard/toast.png")
+    assertEquals(0, pages())
+    assertNull(shell.capture.seen)
+    assertEquals("active", session()!!.getString("state"))
+    assertEquals(0, escapes())
+    notSharingType()
+    waitFor("印を消した", 2_000) { main { shell.seesTouch } && shell.mark.shown?.color == null }
+    ui.click(ui.displayWidth / 2, ui.displayHeight / 2) // 触れたことは、そのあとも分かる
+    SystemClock.sleep(600)
+    assertTrue(runBlocking { shell.secondsSinceTouch() }!! < 2)
+  }
+
   @Test fun 共有を断っても_計測は始められ_何も撮らない() {
     app.startActivity(ShareActivity.intent(app))
     ui.wait(Until.findObject(By.text("Cancel")), 12_000).click()
@@ -242,6 +264,7 @@ class ShareTest {
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {
+    shell.capture.probesForTest = false // 本当は撮らない
     share(whole = true)
     read()
     turn()

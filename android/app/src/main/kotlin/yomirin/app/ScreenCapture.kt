@@ -3,6 +3,8 @@
 // 撮ってよいかは CaptureGate が決める(計測中で、始めた読書アプリが前の間だけ)。よくない間は、端末からの絵の受け口そのものを外す。
 // 絵はメモリの中の最後の1枚だけで、次の1枚が来たら捨てる。ファイルにもサーバにも出さない(約束 11)。
 //
+// 撮るのは「1つのアプリ」の共有だけ。画面全体の共有だと分かったとき・どちらか分からないときは、共有を手放す(ShareProbe)。
+//
 // 絵は画面が変わったときにだけ届く。届いたらすぐ受け取り、いちばん新しい1枚を持っておく(受け取らずにためると、ためる場所が
 // いっぱいになったあとの変化を落とし、めくりの途中の絵のまま止まる)。見るのは 0.4 秒ごとで、変わっていなければ前のコマを使う。
 
@@ -24,6 +26,7 @@ import yomirin.shell.CaptureGate
 import yomirin.shell.GrayFrame
 import yomirin.shell.PageTracker
 import yomirin.shell.PageWatcher
+import yomirin.shell.ShareProbe
 import yomirin.shell.Shrink
 
 /** どのスレッドから呼んでもよい。[onEvents] と [onSharing] は、撮るためのスレッドから呼ぶ。 */
@@ -34,7 +37,16 @@ class ScreenCapture(
   private val onEvents: (List<PageTracker.Event>) -> Unit,
   /** 共有を持っているかが替わった。 */
   private val onSharing: (Boolean) -> Unit,
+  /** 共有のしかたを見分けるための印(触れたことを見る 1px の窓)。 */
+  private val mark: Mark,
+  /** 1つのアプリの共有だと言えないので、撮るのをやめた。計測は続く。 */
+  private val onRefused: (ShareProbe.Kind) -> Unit,
 ) {
+  interface Mark {
+    fun paint(color: Int?)
+    val shown: TouchWatch.Shown?
+  }
+
   private val eyes = Handler(HandlerThread("yomirin-eyes").apply { start() }.looper)
   private val gate = CaptureGate(SystemClock::elapsedRealtime)
   private val watcher = PageWatcher(gate, insets) { _, events -> onEvents(events) }
@@ -49,7 +61,14 @@ class ScreenCapture(
     var last: Image? = null
     var fresh = false
     var frame: GrayFrame? = null
+    val probe = ShareProbe()
+    var painted: Int? = null
   }
+
+  /** 共有のしかたを見分けるか・いちばん新しい答え(テスト用)。 */
+  @Volatile internal var probesForTest = true
+  @Volatile internal var probed: ShareProbe? = null
+    private set
 
   /** 何枚受け取ったか・いまのコマ(テスト用)。 */
   @Volatile internal var received = 0
@@ -157,6 +176,7 @@ class ScreenCapture(
     val pass = gate.pass
     ticking = s != null && pass != null
     if (s == null || pass == null) return
+    if (probesForTest && s.probe.answer != ShareProbe.Kind.APP) return probe(s)
     if (s.receiving) {
       if (s.fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false
@@ -166,6 +186,41 @@ class ScreenCapture(
       watcher.step(pass, null, SystemClock.elapsedRealtime())
     }
     eyes.postDelayed(::tick, PageWatcher.INTERVAL_MS)
+  }
+
+  /** 1つのアプリの共有だと分かるまでは、印の画素だけを見る。言えなければ共有を手放す。 */
+  private fun probe(s: Share) {
+    val p = s.probe
+    if (s.receiving) {
+      val at = mark.shown?.takeIf { it.color == p.paint }
+      p.step(at?.let { s.last?.let { i -> pixel(i, it.x, it.y) } }, at != null, SystemClock.elapsedRealtime())
+    } else {
+      p.pause()
+    }
+    paint(s, p.paint)
+    p.answer?.let {
+      probed = p
+      Log.i(TAG, "共有: $it(同 ${p.same}・替 ${p.saw}・不明 ${p.unclear}、${p.spentMs} ms)")
+      if (it != ShareProbe.Kind.APP) {
+        drop()
+        onRefused(it)
+      }
+    }
+    ticking = share === s
+    if (ticking) eyes.postDelayed(::tick, PROBE_MS)
+  }
+
+  private fun paint(s: Share, color: Int?) {
+    if (s.painted == color) return
+    s.painted = color
+    mark.paint(color)
+  }
+
+  private fun pixel(image: Image, x: Int, y: Int): Int? {
+    if (x !in 0 until image.width || y !in 0 until image.height) return null
+    val p = image.planes[0]
+    val at = y * p.rowStride + x * p.pixelStride
+    return (0..2).fold(0) { a, c -> a shl 8 or (p.buffer.get(at + c).toInt() and 0xff) }
   }
 
   private fun shrink(image: Image): GrayFrame {
@@ -186,6 +241,7 @@ class ScreenCapture(
   private fun drop() {
     val s = share ?: return
     share = null
+    paint(s, null)
     gate.close()
     watcher.stop()
     forget(s)
@@ -197,5 +253,6 @@ class ScreenCapture(
 
   private companion object {
     const val TAG = "yomirin"
+    const val PROBE_MS = 50L
   }
 }

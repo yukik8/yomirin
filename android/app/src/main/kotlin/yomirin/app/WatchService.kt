@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import yomirin.shell.SessionDriver.Start
+import yomirin.shell.ShareProbe
 
 class WatchService : Service() {
   // 核が起動できなかったときに、ボタンを押しても落ちない(通知には「起動できませんでした」と出ている)
@@ -38,6 +39,11 @@ class WatchService : Service() {
     foreground(sharing = false)
     registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) })
     ui.launch { shell.sharing.collect { if (!it) foreground(sharing = false) } }
+    ui.launch {
+      shell.refused.collect {
+        say(if (it == ShareProbe.Kind.WHOLE) "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください" else "共有のしかたが分からないので、撮りません\n計測は続きます")
+      }
+    }
     ui.launch {
       shell.state.collect { getSystemService(NotificationManager::class.java).notify(Notices.WATCH_ID, Notices.watch(this@WatchService, it)) }
     }

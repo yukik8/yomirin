@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -41,6 +42,7 @@ import yomirin.shell.PageTracker
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
+import yomirin.shell.ShareProbe
 import yomirin.shell.SessionDriver
 import yomirin.shell.TouchClock
 import yomirin.shell.UsageFeed
@@ -111,6 +113,13 @@ class Shell(private val context: Context) {
   /** 本の上の絵(メインスレッドから使う)。 */
   internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
+  internal val mark = object : ScreenCapture.Mark {
+    override fun paint(color: Int?) {
+      main.post { touch.paint(color) }
+    }
+    override val shown get() = touch.shown
+  }
+
   private val _sharing = MutableStateFlow(false)
   val sharing: StateFlow<Boolean> = _sharing
 
@@ -118,7 +127,14 @@ class Shell(private val context: Context) {
    * 読書アプリの画面を撮る所。**見つけたことは、まだ核にも本の上の絵にも渡さない。** 撮ったのが始めた本のページかを、確かめられない
    * (文字認識が決まってから・#79)。許しをもらう画面(ShareActivity)も、まだどこからも開かない。
    */
-  internal val capture = ScreenCapture(context, onEvents = { found(it) }, onSharing = { _sharing.value = it })
+  internal val capture = ScreenCapture(
+    context, onEvents = { found(it) }, onSharing = { _sharing.value = it },
+    mark = mark,
+    onRefused = { refused.tryEmit(it) },
+  )
+
+  /** 共有を断った(1つのアプリの共有だと言えない)。WatchService が本人に知らせる。 */
+  val refused = MutableSharedFlow<ShareProbe.Kind>(extraBufferCapacity = 1)
 
   /** 撮った画面から見つけたこと(テスト用)。 */
   @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null
