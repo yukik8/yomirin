@@ -197,6 +197,21 @@ class SessionDriverTest {
     assertEquals("こころ", prompts.last()!!.title)
   }
 
+  @Test fun `始める途中で書き込みに失敗したら、核にセッションを残さず、また始められる`() = rig {
+    ready()
+    val theta = page("get_status").getJSONObject("state").getDouble("theta")
+    for (table in listOf("events", "pages")) {
+      breakWrites(table)
+      assertEquals(table, Start.FAILED, driver.read())
+      mendWrites()
+      assertTrue(!driver.measuring && driver.live == null)
+      assertEquals(table, Start.STARTED, driver.read())
+      driver.end()
+      assertNull(current())
+    }
+    assertEquals("始め損ねを失敗に数えない", theta, page("get_status").getJSONObject("state").getDouble("theta"), 0.0)
+  }
+
   @Test fun `許可が切れたら数えるのをやめ、離脱にはしない。戻れば続き`() = rig {
     ready()
     driver.read()

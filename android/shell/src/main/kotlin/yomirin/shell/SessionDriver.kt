@@ -92,14 +92,28 @@ class SessionDriver(
       live = book
       clock.touched() // 始めるのに押した
       val (fn, args) = call(book)
-      val ok = (core(fn, args) as? JSONObject)?.optBoolean("ok") == true
-      if (!ok) finish()
-      return if (ok) Start.STARTED else Start.FAILED
+      if ((core(fn, args) as? JSONObject)?.optBoolean("ok") == true) return Start.STARTED
+      undo()
+      return Start.FAILED
     } catch (e: CoreHost.JsError) {
-      finish()
+      undo()
       return Start.FAILED
     } finally {
       starting = false
+    }
+  }
+
+  /**
+   * 始め損ねた。核は、セッションを作ってから記録に書くので、途中で失敗するとセッションだけが残り、次が始められない。核にも終わらせる
+   * (ほとんど読んでいないセッションなので、θ は動かない)。
+   */
+  private suspend fun undo() {
+    try {
+      end()
+    } catch (e: CoreHost.JsError) {
+      // 終わりの記録も書けなかった。核は、書けなくてもセッションを閉じる
+    } finally {
+      finish()
     }
   }
 
