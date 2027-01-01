@@ -139,6 +139,7 @@ class CoreHost(
   /** 待っている呼び出しは、答えが来ないので失敗にする。JS を動かすスレッドから呼ぶ。 */
   override fun close() {
     closed = true
+    booted.completeExceptionally(JsError("閉じた")) // 起動を待っていたもの。起動できていれば何も変わらない
     scope.cancel()
     waiting.values.toList().forEach { it.completeExceptionally(JsError("閉じた")) }
     if (::js.isInitialized) js.close()

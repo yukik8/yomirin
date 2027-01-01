@@ -92,6 +92,9 @@ class Shell(private val context: Context) {
   private val polling = Mutex()
   private var asking = 0
   private var overlaySite: String? = null
+
+  /** 起動の途中(核を作ってから、動かす前)にすること(テスト用)。 */
+  internal var duringBootForTest: (suspend () -> Unit)? = null
   private var overlayWindow = 0
 
   private val _state = MutableStateFlow(State())
@@ -129,6 +132,7 @@ class Shell(private val context: Context) {
         beat(on)
         publish()
       }
+      duringBootForTest?.invoke()
       core.start(asset("web/apps/shared/shell/jsc-prelude.js"), asset("web/core-bundle.js"), env)
       debug("核が動いた(${SystemClock.elapsedRealtime() - t} ms)")
       _state.value = State()

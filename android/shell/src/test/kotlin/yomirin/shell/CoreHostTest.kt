@@ -2,6 +2,9 @@ package yomirin.shell
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -67,5 +70,25 @@ class CoreHostTest {
     core.close()
     val e = kotlinx.coroutines.withTimeout(2_000) { runCatching { core.invoke("getCurrent") }.exceptionOrNull() }
     org.junit.Assert.assertTrue("$e", e is CoreHost.JsError)
+  }
+
+  /** 待っている間、呼んだ側は見張りの鍵を持っていることがある。待ち続けると、見張りごと止まる。 */
+  @Test fun `起動に失敗した核へ、起動の前や途中に頼んでいても、待ち続けずに失敗する`() = kotlinx.coroutines.runBlocking {
+    val thread = java.util.concurrent.Executors.newSingleThreadExecutor()
+    val core = CoreHost(thread.asCoroutineDispatcher(), {}) { _, _ -> null }
+    try {
+      val early = async { runCatching { core.invoke("getCurrent") }.exceptionOrNull() }
+      kotlinx.coroutines.yield() // 頼んでから起動が始まる
+      org.junit.Assert.assertTrue(runCatching { core.start("", "throw new Error('起動できない')", org.json.JSONObject()) }.isFailure)
+      withContext(thread.asCoroutineDispatcher()) { core.close() }
+      val late = async { runCatching { core.invoke("getCurrent") }.exceptionOrNull() }
+      for (e in listOf(early, late)) {
+        val got = kotlinx.coroutines.withTimeoutOrNull(2_000) { e.await() }
+        org.junit.Assert.assertTrue("待ち続けた・別の失敗: $got", got is CoreHost.JsError)
+      }
+    } finally {
+      coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.cancel() }
+      thread.shutdown()
+    }
   }
 }

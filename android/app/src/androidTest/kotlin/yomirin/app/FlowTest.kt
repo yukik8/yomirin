@@ -10,6 +10,9 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -226,6 +229,36 @@ class FlowTest {
     assertNull(runBlocking { app.shell.end() })
     waitFor("終えたら窓も無い", 12_000) { overlays() == 0 }
     assertEquals(before + 2, rows("sessions").size)
+  }
+
+  @Test fun 起動し直しが失敗する途中で前のアプリを読みにいっても_次に起動できたら見張りが戻る() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    runBlocking { app.shell.choose(chrome, "起動に失敗したときの本") }
+    WatchService.set(app, true)
+    openChrome()
+    waitFor("読書アプリが前だと分かる") { app.shell.state.value.run { watching && front == chrome.name } }
+    var polled: Job? = null
+    app.shell.duringBootForTest = {
+      polled = app.shell.scope.launch { app.shell.poll() } // 「読む」を押したのと同じ(鍵を持って、まだ動いていない核に頼む)
+      delay(300)
+      error("起動しない")
+    }
+    try {
+      runBlocking {
+        app.shell.breakForTest()
+        app.shell.retry()
+      }
+    } finally {
+      app.shell.duringBootForTest = null
+    }
+    assertEquals(Shell.Failure.OTHER, app.shell.state.value.failed)
+    waitFor("待ち続けない", 2_000) { polled!!.isCompleted }
+    runBlocking { app.shell.retry() }
+    waitFor("見張りが戻る") { app.shell.state.value.run { failed == null && watching && front == chrome.name } }
+    runBlocking {
+      app.shell.run { assertEquals(yomirin.shell.SessionDriver.Start.STARTED, it.read()) }
+      assertNull(app.shell.end())
+    }
   }
 
   @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
