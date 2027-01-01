@@ -41,8 +41,12 @@ public struct BookWindow: Sendable, Equatable {
   public let windowID: Int
   public let bounds: CGRect
 
-  /// 本の鍵の元(核が SHA-256 して page_id にする)。アプリ + 正規化した書名。
-  public var key: String { "\(site):\(ReadingApps.normalize(title))" }
+  /// 本の鍵の元(核が SHA-256 して page_id にする)。アプリ + 正規化した書名。文字認識で読む書名(Kindle)は、同じ本かの判定と
+  /// 同じ正規化(ReadingApps.readLetters)を通す。見せる書名(title)は読んだまま
+  public var key: String {
+    let read = ReadingApps.all.first { $0.site == site }?.readsBands ?? false
+    return "\(site):\(read ? ReadingApps.readLetters(title) : ReadingApps.normalize(title))"
+  }
 }
 
 public enum ReadingApps {
@@ -95,5 +99,12 @@ public enum ReadingApps {
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
       .lowercased()
+  }
+
+  /// 文字認識で読んだ書名の正規化。normalize に加えて、読むたびに揺れ、別の本を分けることのない2つを無視する:
+  /// 空白の有無と、形が同じ「一」と「ー」。同じ本かの判定(BookIdentity)と本の鍵(BookWindow.key)の両方がこれを使う。
+  /// 窓の題から取れる書名(ファイル名など)には使わない(空白だけ違う別の物がありうる)。
+  public static func readLetters(_ title: String) -> String {
+    String(normalize(title).filter { !$0.isWhitespace }.map { $0 == "一" ? "ー" : $0 })
   }
 }

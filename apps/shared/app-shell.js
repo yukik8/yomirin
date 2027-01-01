@@ -143,14 +143,53 @@ export function createAppShell(native) {
     return true;
   });
 
+  let halfStarted = false; // 始める途中で失敗し、その片付けもできなかった
+
+  /**
+   * 始める(run)。途中で記録の書き込みなどに失敗すると、核にセッションが残り、「ほかの本で計測しています」と断り続けるので捨てる。
+   * 計測にも制御器にも入れない(始まっていない。本の上の絵をつなげなかったときと同じ)。
+   */
+  async function begin(run) {
+    await clearLeftover();
+    const before = live;
+    const failed = async () => {
+      if (before === null) halfStarted = true;
+      await dropHalfStarted(before).catch(() => {}); // 片付けも失敗したら、次に始めるときに
+    };
+    try {
+      const r = await run();
+      if (r?.ok === false) await failed(); // 核の頼みごとの入口は、失敗を投げずに返す
+      return r;
+    } catch (err) {
+      await failed();
+      throw err;
+    }
+  }
+  const dropHalfStarted = core.serial(async (before) => {
+    const s = await core.inner.getCurrent();
+    if (s && s.session_id !== before) {
+      live = null;
+      await core.inner.setCurrent(null);
+    }
+    halfStarted = false;
+  });
+  /** 計測していないのに残っているセッションを片付ける。終えるときに失敗した分は、最後の記録の時点で終わったことにする。 */
+  const clearLeftover = core.serial(async () => {
+    const s = live === null ? await core.inner.getCurrent() : null;
+    if (!s) return;
+    if (halfStarted || s.state === SessionState.ENDED) await core.inner.setCurrent(null);
+    else await core.inner.endSession(EndReason.CLOSE, { at: s.last_event_at, notify: false });
+    halfStarted = false;
+  });
+
   /** 始めるのは、最初の設定が済んでいて、たずねた本がまだ前にあり、ほかに計測していないときだけ。 */
-  const fromPrompt = async (windowId, key) => {
+  const fromPrompt = (windowId, key) => begin(async () => {
     const b = books.get(windowId);
     if (!(await core.getCurrent()) && (front !== windowId || !b || (key != null && b.key !== key))) {
       return { ok: false, error: 'not-front' };
     }
     return handle({ type: Msg.START_PROMPTED }, { from: windowId, prompted: true, onStarted: markAsked });
-  };
+  });
 
   return {
     ready,
@@ -171,7 +210,7 @@ export function createAppShell(native) {
     /** 前の本の窓で始める(前が本でなければ投げる)。 */
     start: async (windowId = front) => {
       if (windowId == null) throw new Error('本を前に出してから始めてください');
-      const session = await core.startSession(windowId);
+      const session = await begin(() => core.startSession(windowId));
       markAsked(session);
       return session;
     },
@@ -194,10 +233,11 @@ export function createAppShell(native) {
     recover: () => core.recoverSession(),
     getCurrent: () => core.getCurrent(),
     /** 拡張の書き出しを取り込む(計測中は断る。アプリに記録があれば断る)。 */
-    importExport: async (data) => {
-      if (await core.getCurrent()) return { ok: false, error: 'measuring' };
+    importExport: core.serial(async (data) => {
+      // 核の処理と同じ列に並べる(取り込みの transaction の間に計測が始まって、その記録が巻き込まれないように)
+      if (await core.inner.getCurrent()) return { ok: false, error: 'measuring' };
       return importExtensionExport({ db, restore }, data);
-    },
+    }),
     setTheta: (value) => core.setTheta(value),
     db,
     kv,

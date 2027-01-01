@@ -27,7 +27,6 @@ public final class AppModel {
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
-  private var tickTimer: Timer?
   private var watchdogTimer: Timer?
   public var front: FrontState { driver.front }
   public var measuring: Bool { driver.measuring }
@@ -76,9 +75,7 @@ public final class AppModel {
       Self.debug("核が動いた(鼓動の見回り \(Int(self.core.tickMs)) ms)")
       Self.debug("画面収録の許可: \(CGPreflightScreenCaptureAccess() ? "あり" : "なし")")
       self.watcher.start()
-      self.tickTimer = Timer.scheduledTimer(withTimeInterval: self.core.tickMs / 1000, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated { _ = Task { await self?.driver.tick() } }
-      }
+      self.driver.tickInterval = self.core.tickMs / 1000
       #if DEBUG
       if self.testProfile {
         await self.debugOnboard()

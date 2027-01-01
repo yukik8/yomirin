@@ -19,7 +19,7 @@ const KEY = {
 };
 
 /**
- * @param {{ db: object, restore: (table: string, rows: object[]) => Promise<number> }} store
+ * @param {{ db: object, restore: (tables: Record<string, object[]>, state: object | null) => Promise<Record<string, number>> }} store
  * @param {object} data 拡張の書き出し
  * @returns {Promise<{ ok: true, counts: Record<string, number> } | { ok: false, error: string }>}
  */
@@ -34,11 +34,11 @@ export async function importExtensionExport(store, data) {
     }
     tables[t] = rows;
   }
-  const counts = {};
-  for (const t of TABLES) counts[t] = await store.restore(t, tables[t]);
+  let state = null;
   if (data.state && typeof data.state === 'object') {
-    const { key: _key, updated_at: _at, ...state } = data.state;
-    await store.db.putState({ ...(await store.db.getState()), ...state });
+    const { key: _key, updated_at: _at, ...rest } = data.state;
+    state = rest;
   }
-  return { ok: true, counts };
+  // 全部入るか、何も入らないか(途中で止まると「もう記録がある」と断られ、やり直せなくなる)
+  return { ok: true, counts: await store.restore(tables, state) };
 }
