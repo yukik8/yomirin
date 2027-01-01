@@ -45,6 +45,8 @@ public enum BookBands {
     public var pane: CGFloat?
     /// ページや % の字の高さ(pt)。柱の書名も同じ小さい字
     public var chromeHeight: CGFloat?
+    /// そのうち小さいほう(% の枠だけ大きく読まれることがある)
+    var chromeLow: CGFloat?
   }
 
   /// 撮る帯の高さ(pt)。上は窓の題と柱、下はページと %(本文の下の端にかからない高さ)。
@@ -117,7 +119,7 @@ public enum BookBands {
           info.pane = same.info.pane ?? info.pane // 柱の絵が同じなら、欄の幅も同じ
         } else {
           let lines = try await seen(top)
-          let head = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight, pane: info.pane)
+          let head = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight, chromeLow: info.chromeLow, pane: info.pane)
           (info.title, info.pane) = (head.title, head.pane ?? info.pane)
         }
       }
@@ -126,7 +128,9 @@ public enum BookBands {
         info.isSearch = BookBands.hasCancel(head, width: size.width)
         if !info.isSearch, let band = try await lower(), let line = BookBands.overviewLine(try await seen(band), width: size.width) {
           info.isOverview = true
-          info.title = parse(top: head, bottom: [], width: size.width, chromeHeight: line).title
+          // 広い窓では、上の書名を文字認識が見落とすことがある。同じ書名が行の終わりにも出ているので、そちらも見る
+          let titles = [parse(top: head, bottom: [], width: size.width, chromeHeight: line.box.height).title, BookBands.titleInOverview(line.text)].compactMap { $0 }
+          info.title = titles.first { t in book.map { BookIdentity.mayBeOverview(of: $0, t) } ?? false } ?? titles.first
         }
         info.isBlank = !info.isSearch && !info.isOverview && BookBands.isBlank(top: head, bottom: foot)
       }
@@ -153,7 +157,7 @@ public enum BookBands {
   }
 
   /// 帯の行から、本の窓か・書名・ページを取り出す。
-  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil, pane: CGFloat? = nil) -> Info {
+  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil, chromeLow: CGFloat? = nil, pane: CGFloat? = nil) -> Info {
     var info = Info()
     var left: CGFloat?, right: CGFloat?
     var chrome: [CGFloat] = [] // ページや % の行の字の高さ(柱も同じ小さい字)
@@ -180,23 +184,25 @@ public enum BookBands {
       }
     }
     info.isBook = !chrome.isEmpty
-    if info.isBook { info.chromeHeight = chrome.reduce(0, +) / CGFloat(chrome.count) }
+    if info.isBook { (info.chromeHeight, info.chromeLow) = (chrome.reduce(0, +) / CGFloat(chrome.count), chrome.min()) }
     // ページの行は左、% は右に、同じ余白で並ぶ。両端の和が本文側の幅
     if let l = left, let r = right {
       let rest = width - l - r
       info.pane = rest >= paneMin ? rest : 0
     }
     guard let h = info.chromeHeight ?? chromeHeight else { return info }
+    let low = info.chromeLow ?? chromeLow ?? h
     // 書名(柱)は、本文より上の帯(headerBottom まで)の真ん中の行。字はページの行より少し大きいことがある
     // (字の大きさの設定で 1.2〜1.5 倍)。大きすぎる行(章の見出し)と小さすぎる行(ふりがな)は外す
-    let small = top.filter { line in
+    let small = joined(top.filter { line in
       let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-      return !t.isEmpty && t.lowercased() != "kindle" && line.box.maxY <= headerBottom && line.box.height >= h * 0.7 && line.box.height <= h * 2
-    }
+      return !t.isEmpty && t.lowercased() != "kindle" && line.box.maxY <= headerBottom
+    }, height: low).filter { $0.box.height >= low * 0.7 && $0.box.height <= h * 2 }
     // 書名は本文側の真ん中にある。% は読み損ねやすい(1倍の画面で「72⅜」など)ので、欄の幅は書名の位置で決める:
     // ページの行と % から出た幅の真ん中 → 窓の真ん中(欄は無い)→ 左へ寄った行(右に欄がある)の順に探す
+    let near = min(width * 0.06, 60) // 欄があれば真ん中は 135pt ずれるので、広い窓でもそれより十分に狭く
     let centered = { (p: CGFloat) in
-      small.filter { abs($0.box.midX - (width - p) / 2) <= width * 0.06 }.min { $0.box.minY < $1.box.minY }.map { ($0, p) }
+      small.filter { abs($0.box.midX - (width - p) / 2) <= near }.min { $0.box.minY < $1.box.minY }.map { ($0, p) }
     }
     let shifted = {
       small.map { ($0, width - 2 * $0.box.midX) }.filter { $0.1 >= paneMin && $0.1 <= width * paneMax }.min { $0.0.box.minY < $1.0.box.minY }
@@ -206,6 +212,22 @@ public enum BookBands {
       info.pane = p
     }
     return info
+  }
+
+  /// 同じ高さに並ぶ、すき間の狭い行をつなぐ(書名の中の2つ続きの空白や全角の空白で、2行に割れて読まれることがある)。
+  /// 欄の見出し(注釈)や道具の印は、字 4 つ分より離れているのでつながない。
+  static func joined(_ lines: [Line], height: CGFloat) -> [Line] {
+    var out: [Line] = []
+    for line in lines.sorted(by: { $0.box.minX < $1.box.minX }) {
+      if let i = out.lastIndex(where: {
+        abs($0.box.midY - line.box.midY) <= height * 0.5 && line.box.minX - $0.box.maxX <= height * 4 && line.box.minX >= $0.box.midX
+      }) {
+        out[i] = Line(out[i].text + " " + line.text, out[i].box.union(line.box))
+      } else {
+        out.append(line)
+      }
+    }
+    return out
   }
 
   /// 上の帯の右端に、検索をやめるボタンがあるか(語を入れると欄の案内の字は消えるので、ボタンで見分ける)。
@@ -222,13 +244,18 @@ public enum BookBands {
     return words(bottom) == 0 && words(top) <= 1
   }
 
-  /// ページの一覧の、ページ(位置)の表示の行の字の高さ。無ければ nil。行は本文側の真ん中にあり、右に注釈の欄があれば左へ寄り、
+  /// 一覧の行の終わりの書名(「23ページ中の14ページ目・…・60%・みどりの舟」)。% のあとに何も無ければ nil。
+  static func titleInOverview(_ text: String) -> String? {
+    text.firstMatch(of: /\d\s*[%％⅜]\s*[・·•.．]\s*(\S.*)$/).map { String($0.1).trimmingCharacters(in: .whitespacesAndNewlines) }
+  }
+
+  /// ページの一覧の、ページ(位置)の表示の行。無ければ nil。行は本文側の真ん中にあり、右に注釈の欄があれば左へ寄り、
   /// 左から目次がかぶさると頭が隠れる。本棚の「続きを読む」(書名・60%まで読んでいます)は、ページの表示が無いので当たらない。
-  static func overviewLine(_ lines: [Line], width: CGFloat) -> CGFloat? {
+  static func overviewLine(_ lines: [Line], width: CGFloat) -> Line? {
     lines.first {
       $0.box.minX < width / 2 && $0.box.maxX > width * 0.42
         && $0.text.contains(/中の\s*\d+\s*ページ目|(?i)page\s*\d+\s*of\s*\d+|位置\s*No|(?i)\blocation\s*\d|(?i)\bloc\s*\d/)
-    }?.box.height
+    }
   }
 
   /// 2つの書名が読み違いの範囲か(正規化して、編集距離が長いほうの 1/4 以下)。
@@ -249,8 +276,59 @@ public enum BookBands {
     return row[y.count] * 4 <= max(x.count, y.count)
   }
 
-  /// 帯の絵の中の文字の行(窓の座標に直す)。
+  /// 帯を分ける幅と、隣と重ねる幅(pt)。1行(一覧の行は 420pt ほど)が、どれかの切れ端に丸ごと入るように重ねる
+  static let tile: CGFloat = 1200
+  static let tileOverlap: CGFloat = 600
+
+  /// 帯の絵の中の文字の行(窓の座標に直す)。横に細長い絵は、文字認識が縮めて小さい字を落とす(幅 1400pt の窓から一覧の書名を、
+  /// 2560pt ではふつうのページの行も落とした)ので、横に分けて縦に積んだ1枚にしてから読む(時間は丸ごと読むのとほぼ同じ)。
   public static func lines(in image: CGImage, rect: CGRect) async throws -> [Line] {
+    let xs = tiles(rect.width)
+    guard xs.count > 1, let sheet = stacked(image, xs, scale: CGFloat(image.width) / rect.width) else { return try await recognized(in: image, rect: rect) }
+    let h = rect.height
+    let got = try await recognized(in: sheet, rect: CGRect(x: 0, y: 0, width: tile, height: h * CGFloat(xs.count)))
+    return merged(got.map { l in
+      let i = min(xs.count - 1, max(0, Int(l.box.midY / h)))
+      let cut = (i > 0 && l.box.minX < 4) || (i < xs.count - 1 && l.box.maxX > tile - 4)
+      return (Line(l.text, l.box.offsetBy(dx: rect.minX + xs[i], dy: rect.minY - CGFloat(i) * h)), cut)
+    })
+  }
+
+  /// 分けた切れ端の左端(pt)。狭い帯は分けない。
+  static func tiles(_ width: CGFloat) -> [CGFloat] {
+    guard width > tile else { return [0] }
+    let n = Int(((width - tileOverlap) / (tile - tileOverlap)).rounded(.up))
+    return (0..<n).map { ((width - tile) * CGFloat($0) / CGFloat(n - 1)).rounded() }
+  }
+
+  private static func stacked(_ image: CGImage, _ xs: [CGFloat], scale: CGFloat) -> CGImage? {
+    let w = Int(tile * scale), h = image.height
+    guard let ctx = CGContext(
+      data: nil, width: w, height: h * xs.count, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+    for (i, x) in xs.enumerated() {
+      guard let part = image.cropping(to: CGRect(x: Int(x * scale), y: 0, width: w, height: h)) else { return nil }
+      ctx.draw(part, in: CGRect(x: 0, y: h * (xs.count - 1 - i), width: part.width, height: h))
+    }
+    return ctx.makeImage()
+  }
+
+  /// 重ねた所で2度読んだ行を1つにする。切れ目で切れた行は、丸ごと読めたものが無いときだけ残す。
+  static func merged(_ lines: [(line: Line, cut: Bool)]) -> [Line] {
+    var out: [Line] = []
+    for (line, _) in lines.sorted(by: { ($0.cut ? 1 : 0, -$0.line.box.width) < ($1.cut ? 1 : 0, -$1.line.box.width) }) {
+      let b = line.box
+      let seen = out.contains {
+        abs($0.box.midY - b.midY) <= max($0.box.height, b.height) / 2
+          && min($0.box.maxX, b.maxX) - max($0.box.minX, b.minX) > min($0.box.width, b.width) / 2
+      }
+      if !seen { out.append(line) }
+    }
+    return out
+  }
+
+  private static func recognized(in image: CGImage, rect: CGRect) async throws -> [Line] {
     var request = RecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
