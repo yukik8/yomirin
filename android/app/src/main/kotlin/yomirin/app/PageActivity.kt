@@ -19,6 +19,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -133,15 +134,19 @@ class PageActivity : Activity() {
     saving = text
     val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
     @Suppress("DEPRECATION") // androidx.activity を足さない
-    startActivityForResult(i, SAVE)
+    runCatching { startActivityForResult(i, SAVE) }.onFailure { saved(false) }
   }
 
   @Deprecated("androidx.activity を足さない")
   override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-    val text = saving.also { saving = null } ?: return
-    val to = data?.data?.takeIf { request == SAVE && result == RESULT_OK } ?: return
-    runCatching { contentResolver.openOutputStream(to, "wt")?.use { it.write(text.toByteArray()) } }
+    val text = saving.also { saving = null }
+    val to = data?.data?.takeIf { request == SAVE && result == RESULT_OK } ?: return // 本人がやめた
+    // 場所を選ぶ間に画面が作り直されると、中身が残っていない(text が null)。空のファイルを、書けたことにしない
+    saved(text != null && runCatching { checkNotNull(contentResolver.openOutputStream(to, "wt")).use { it.write(text.toByteArray()) } }.isSuccess)
   }
+
+  private fun saved(ok: Boolean) =
+    Toast.makeText(this, if (ok) "書き出しました" else "書き出せませんでした。もう一度試してください", Toast.LENGTH_LONG).show()
 
   companion object {
     const val DASHBOARD = "dashboard"
