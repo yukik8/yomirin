@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import yomirin.shell.ReadingApp
 
@@ -88,6 +89,7 @@ class MainActivity : Activity() {
     } catch (e: Exception) {
       return failed()
     }
+    if (shell.state.value.failed != null) return failed() // 起動はできたが、記録の一部が読めない
     val d = shell.device
     column.removeAllViews()
     column.addView(text("よみりん", 24f, bold = true))
@@ -138,7 +140,7 @@ class MainActivity : Activity() {
     column.addView(end, below(16))
     column.addView(button("ダッシュボード") { startActivity(PageActivity.intent(this, PageActivity.DASHBOARD)) }, below(10))
 
-    shell.state.collect { s ->
+    shell.state.takeWhile { it.failed == null }.collect { s ->
       end.visibility = if (s.measuring != null) View.VISIBLE else View.GONE
       status.text = when {
         s.measuring != null -> "「${s.measuring}」を計測中"
@@ -146,6 +148,7 @@ class MainActivity : Activity() {
         else -> "見張りは止まっています"
       }
     }
+    failed()
   }
 
   /** 起動できなかった・記録を読めなかった。やり直しの口だけを出す。 */
@@ -153,8 +156,8 @@ class MainActivity : Activity() {
     val broken = shell.state.value.failed == Shell.Failure.BROKEN
     column.removeAllViews()
     column.addView(text("よみりん", 24f, bold = true))
-    card(if (shell.state.value.failed != null) "起動できませんでした" else "記録を読めませんでした") {
-      if (broken) addView(text("記録のファイルが壊れていて、開けません。ファイルは消さずに、そのまま残してあります。", 14f), below(4))
+    card(if (broken) "記録のファイルが壊れています" else if (shell.state.value.failed != null) "起動できませんでした" else "記録を読めませんでした") {
+      if (broken) addView(text("記録を開けないか、一部を読めません。ファイルは消さずに、そのまま残してあります。", 14f), below(4))
       addView(button("もう一度", main = true) { again { shell.retry() } }, below(12))
       if (broken) addView(
         button("空の記録で始める") {

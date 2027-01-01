@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -46,7 +47,7 @@ import yomirin.shell.UsageFeed
 class Shell(private val context: Context) {
   /** 画面と通知に見せるもの。 */
   data class State(
-    val failed: Failure? = null,
+    val failed: Failure? = null, // 起動できない・記録を読めない。やり直すまで続く
     val watching: Boolean = false,
     val measuring: String? = null, // 計測中の書名
     val front: String? = null, // 前にある読書アプリの名前
@@ -58,7 +59,7 @@ class Shell(private val context: Context) {
     override fun toString() = "State(watching=$watching, measuring=${measuring != null}, front=${front != null})"
   }
 
-  /** 起動できなかったわけ。BROKEN は、記録のファイルが壊れている。 */
+  /** BROKEN は、記録のファイルが壊れている(起動のときに開けない・動いている間に一部が読めない)。 */
   enum class Failure { BROKEN, OTHER }
 
   private val dispatcher = Handler(HandlerThread("yomirin-core").apply { start() }.looper).asCoroutineDispatcher("yomirin-core")
@@ -71,11 +72,8 @@ class Shell(private val context: Context) {
   val apps = ReadingApps(ReadingApps.REAL + TEST_TARGETS)
   private val clock = TouchClock(SystemClock::elapsedRealtime)
   private val touch = TouchWatch(context) { scope.launch { clock.touched() } }
-  private val feed = UsageFeed(apps, device::events, device::state)
-  private val relay = FrontRelay(feed) { signal ->
-    debug("前: $signal")
-    driver.frontChanged(signal)
-  }
+  private lateinit var feed: UsageFeed
+  private lateinit var relay: FrontRelay
   private val screen = MutableStateFlow(true)
   private val file = context.getDatabasePath("yomirin.sqlite")
   private lateinit var db: SqliteDb
@@ -84,6 +82,7 @@ class Shell(private val context: Context) {
   private lateinit var core: CoreHost
   private val booting = Mutex()
   @Volatile private var ready = CompletableDeferred<Unit>()
+  @Volatile private var broken = false // 記録のファイルが壊れていると分かった
   @Volatile private var wanted = false // 見張りを入れてあるか
   private var watchdog: Job? = null
   private var heartbeat: Job? = null
@@ -106,7 +105,7 @@ class Shell(private val context: Context) {
   }
 
   private suspend fun boot() {
-    var broken = false
+    broken = false
     var opened: SqliteDb? = null
     var host: CoreHost? = null
     try {
@@ -115,6 +114,11 @@ class Shell(private val context: Context) {
       books = BookChoice(db, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
+      feed = UsageFeed(apps, device::events, device::state) // 核が替わったら、前のアプリも知らせ直す
+      relay = FrontRelay(feed) { signal ->
+        debug("前: $signal")
+        driver.frontChanged(signal)
+      }
       driver.onPrompt = { book -> prompt(book) }
       driver.onMeasuring = { on ->
         beat(on)
@@ -134,7 +138,20 @@ class Shell(private val context: Context) {
     }
   }
 
-  /** 起動に失敗していたら、もう一度試す。起動できていれば何もしない。 */
+  /** 動いている核と記録を閉じる(記録の一部が読めないと分かったあと、やり直すとき)。計測中だったものは、次の起動で閉じる。 */
+  private suspend fun shut() {
+    watch?.cancel()
+    watchdog?.cancel()
+    beat(false)
+    polling.withLock { // 読んでいる途中なら、終わるのを待つ
+      core.close()
+      db.close()
+    }
+    prompt(null)
+    main.post { touch.show(false) }
+  }
+
+  /** 起動に失敗していた・記録を読めなかったなら、もう一度試す。動いていれば何もしない。 */
   suspend fun retry() = again {}
 
   /** 本人が選んだとき: 壊れた記録を別の名前で残し、空の記録で始める。 */
@@ -143,9 +160,11 @@ class Shell(private val context: Context) {
   }
 
   // 頼んだ画面が閉じても、起動は途中でやめない
+  @OptIn(ExperimentalCoroutinesApi::class) // getCompletionExceptionOrNull
   private suspend fun again(before: () -> Unit) = scope.async {
     booting.withLock {
       if (_state.value.failed == null) return@withLock
+      if (ready.isCompleted && ready.getCompletionExceptionOrNull() == null) shut()
       before()
       ready = CompletableDeferred()
       boot()
@@ -226,6 +245,7 @@ class Shell(private val context: Context) {
   private fun publish() {
     val app = (feed.front as? Front.Reading)?.app
     val next = State(
+      failed = if (broken) Failure.BROKEN else null,
       watching = watch?.isActive == true,
       measuring = driver.live?.takeIf { driver.measuring }?.title,
       front = app?.name,

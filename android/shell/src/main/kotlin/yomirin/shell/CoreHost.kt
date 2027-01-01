@@ -41,6 +41,7 @@ class CoreHost(
   private val waiting = HashMap<Int, CompletableDeferred<String>>()
   private val booted = CompletableDeferred<Unit>()
   private var next = 1
+  @Volatile private var closed = false
   private lateinit var js: QuickJs
 
   /** 鼓動の見回りの間隔(核が決める)。 */
@@ -68,6 +69,7 @@ class CoreHost(
   }
 
   private suspend fun call(fn: String, args: JSONArray): Any? {
+    if (closed) throw JsError("閉じた")
     val id = next++
     val reply = CompletableDeferred<String>()
     waiting[id] = reply
@@ -134,8 +136,11 @@ class CoreHost(
     evaluate(code)
   }
 
+  /** 待っている呼び出しは、答えが来ないので失敗にする。JS を動かすスレッドから呼ぶ。 */
   override fun close() {
+    closed = true
     scope.cancel()
+    waiting.values.toList().forEach { it.completeExceptionally(JsError("閉じた")) }
     if (::js.isInitialized) js.close()
   }
 

@@ -62,4 +62,10 @@ class CoreHostTest {
     assertEquals("\"字\"", CoreHost.json("字"))
     assertThrows(IllegalArgumentException::class.java) { CoreHost.json(listOf(1)) }
   }
+
+  @Test fun `閉じたあとに頼まれても、待ち続けずに失敗する`() = rig {
+    core.close()
+    val e = kotlinx.coroutines.withTimeout(2_000) { runCatching { core.invoke("getCurrent") }.exceptionOrNull() }
+    org.junit.Assert.assertTrue("$e", e is CoreHost.JsError)
+  }
 }
