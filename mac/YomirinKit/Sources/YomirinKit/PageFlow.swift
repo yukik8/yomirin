@@ -23,6 +23,8 @@ public final class PageFlow {
     /// 知らせたページのコマ(確かめられたら、次のめくりを見分ける基準にする)
     let frame: GrayFrame?
     let layout: Int
+    /// 読み終えた画面らしいか(分からなければ nil)
+    let dimmed: Bool?
   }
 
   private let driver: SessionDriver
@@ -111,6 +113,8 @@ public final class PageFlow {
   /// 帯を読んだ。最後のページに着いたら、本の上の絵に知らせる(フィナーレは次の「読み終えた」画面で)。
   public func bandsRead(_ info: BookBands.Info) {
     place = info.page
+    // 見回りで読んだページの表示が進んでいるのに、めくりに気づいていない。番号の読み違い(11 → 1)で数えないよう、近いときだけ
+    if !draining, Self.advanced(seenPlace, place) { watcher.placeAdvanced() }
     if let p = info.pane, abs(p - pane) > 16 { // 字の位置の読みの揺れより大きく替わった
       AppModel.debug("横の欄: \(Int(pane)) → \(Int(p)) pt(組み直しはめくりに数えない)")
       pane = p
@@ -127,10 +131,16 @@ public final class PageFlow {
     }
   }
 
+  /// 1回のめくりでページの表示が進む(戻る)範囲か
+  private static func advanced(_ from: Int?, _ to: Int?) -> Bool {
+    guard let from, let to else { return false }
+    return (1...3).contains(abs(to - from))
+  }
+
   func take(_ pass: CaptureGate.Pass, _ events: [PageTracker.Event]) {
     guard let session = driver.sessionID, driver.live?.pass == pass else { return }
     if !events.contains(where: \.isOther) { latest += 1 } // 一覧などを開いただけなら、読みかけのページはいまのページのまま
-    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout))
+    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout, dimmed: watcher.dimmed))
     guard !draining else { return }
     draining = true
     Task { await drain(generation) }
@@ -151,13 +161,17 @@ public final class PageFlow {
       if finished { // 最後のページで一覧や検索を開いただけなら、読み終えた画面ではない(フィナーレを使い切らない)
         if let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil)) { _ = await driver.verify(shot, b.pass) }
         guard driver.gate.isOpen(b.pass) else { return }
-        finished = !driver.isAside
+        // 一覧らしいが本を確かめられない画面もある。地の明るい本では、地を半分ほど暗く覆った画面だけを、読み終えた画面とする
+        finished = !driver.isAside && b.dimmed != false
       }
       send(b.session, finished ? ["type": "rs_book_end_screen"] : ["type": "rs_visible", "on": false])
       if !finished, b.events.contains(.other(sideways: true)) { await lookSideways(b) }
       return
     }
     let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil))
+    // この1枚が、見つけたときのページのものか。撮った直後のコマで見る(本を確かめたあとだと、撮るときだけ次のページで、確かめている間に
+    // 戻ったときに、次のページの字を付けてしまう)。めくりを数えるのを遅らせないよう、本の確かめと並べて撮る
+    let still = Task { await watcher.stillShowing(b.pass) }
     guard driver.gate.isOpen(b.pass) else { return }
     guard let shot, await driver.verify(shot, b.pass) else {
       guard driver.gate.isOpen(b.pass) else { return }
@@ -169,7 +183,8 @@ public final class PageFlow {
     }
     // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
     guard b.layout == layout else { return }
-    let moved = watcher.confirm(b.pass, b.frame)
+    // ページの表示が進んでいれば、同じ位置に同じ字が残るページへのめくりでも、めくり
+    let moved = watcher.confirm(b.pass, b.frame) || Self.advanced(seenPlace, place)
     seenPlace = place
     (sideways, inRow) = (0, 0)
     for e in b.events {
@@ -180,8 +195,7 @@ public final class PageFlow {
         AppModel.debug("めくり")
         _ = try? await core("onTurn", [b.pass.windowID, b.session])
       case .page(let r):
-        // 撮るまでに次へめくられていたら、この1枚の字は次のページのもの。見つけたときのページのままのときだけ読む
-        if await watcher.stillShowing(b.pass) { readLater(b, shot, r) } else { watcher.readAgain(b.pass) }
+        if await still.value { readLater(b, shot, r) } else { watcher.readAgain(b.pass) }
       case .other: break
       }
     }

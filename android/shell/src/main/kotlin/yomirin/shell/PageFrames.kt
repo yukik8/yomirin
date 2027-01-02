@@ -50,7 +50,7 @@ object PageFrames {
   private const val REPLACED_SHARE = 0.4
 
   /** 字があるとみなす画素の数(1dp を 0.5px で見て、本文の字1つの半分ほど)。 */
-  private const val FEW_INK = 20
+  internal const val FEW_INK = 20
 
   /** 画素が「はっきり変わった」とみなす明るさの差(0〜255)。 */
   private const val CHANGE_LEVEL = 24
@@ -67,6 +67,8 @@ object PageFrames {
     if (samePage(last, frame, insets)) return false
     // 地の明るさが本と違う(読み終えた画面は本を暗く覆う。後ろの字が透けて、向きでは分からない)
     if (background != null && abs(background(frame) - background) > BACKGROUND_SHIFT) return false
+    // 明るい札が大きく重なると、いちばん多い明るさは本と同じになる。左右の端で見る
+    if (background != null && background >= 128 && isDimmed(frame, background, insets)) return false
     if (vertical != null) textRect(frame, insets)?.let { if (it.sure && it.vertical != vertical) return false }
     return true
   }
@@ -88,6 +90,8 @@ object PageFrames {
     val to = (ys.last + 1) * a.width
     val bgA = usual(a, from, to)
     val bgB = usual(b, from, to)
+    // 地の明るさが替わったら(暗い表紙 → 白いページ)、前の字と同じ明るさの地は、字が残ったのではない
+    val flipped = abs(bgA - bgB) > BACKGROUND_SHIFT
     var old = 0
     var altered = 0
     var new = 0
@@ -96,12 +100,68 @@ object PageFrames {
       val y = b.pixels[i].toInt() and 0xff
       if (abs(x - bgA) > INK_LEVEL) {
         old++
-        if (abs(x - y) > CHANGE_LEVEL) altered++
+        if (abs(x - y) > CHANGE_LEVEL || (flipped && abs(y - bgB) <= INK_LEVEL)) altered++
       }
       if (abs(y - bgB) > INK_LEVEL) new++
     }
     if (old < FEW_INK) return new >= FEW_INK
     return altered.toDouble() >= old.toDouble() * REPLACED_SHARE
+  }
+
+  /** 本文の範囲の字の画素の数(白いページなら FEW_INK より少ない)。 */
+  internal fun ink(f: GrayFrame, insets: BodyInsets): Int {
+    val ys = rows(f, insets)
+    if (ys.isEmpty()) return 0
+    val from = ys.first * f.width
+    val to = (ys.last + 1) * f.width
+    val bg = usual(f, from, to)
+    return (from until to).count { abs((f.pixels[it].toInt() and 0xff) - bg) > INK_LEVEL }
+  }
+
+  /**
+   * 字が少しでも入れ替わったか(消えた字と現れた字が、どちらも 4px 以上)。濃い色で選んだ・線を引いた・印や棒が付いただけなら、
+   * 現れるだけで消えないので、替わらない。
+   */
+  internal fun touched(a: GrayFrame, b: GrayFrame, insets: BodyInsets): Boolean {
+    if (!a.sameSize(b)) return false
+    val ys = rows(a, insets)
+    if (ys.isEmpty()) return false
+    val from = ys.first * a.width
+    val to = (ys.last + 1) * a.width
+    val bgA = usual(a, from, to)
+    val bgB = usual(b, from, to)
+    var gone = 0
+    var came = 0
+    for (i in from until to) {
+      val x = a.pixels[i].toInt() and 0xff
+      val y = b.pixels[i].toInt() and 0xff
+      if (abs(x - y) <= INK_LEVEL) continue
+      val was = abs(x - bgA) > INK_LEVEL
+      val now = abs(y - bgB) > INK_LEVEL
+      if (was && !now) gone++
+      if (!was && now) came++
+    }
+    return gone >= 4 && came >= 4
+  }
+
+  /**
+   * 本の地([book])を半分ほどの暗さにして覆った画面か(Mac の Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が
+   * 重なるので、画面の左右の端で見る。一覧や目次の端は、本と同じ明るさか、ほとんど黒。端まである挿絵と間違えないよう、端が1色の
+   * ときだけ。
+   */
+  internal fun isDimmed(f: GrayFrame, book: Int, insets: BodyInsets): Boolean {
+    val ys = rows(f, insets)
+    val edge = maxOf(2, f.width / 50)
+    if (ys.isEmpty() || f.width <= edge * 4) return false
+    fun dark(xs: IntRange): Boolean {
+      val hist = IntArray(256)
+      for (y in ys) for (x in xs) hist[f.at(x, y)]++
+      var most = 0
+      for (v in 1..255) if (hist[v] > hist[most]) most = v
+      if (hist[most] * 5 < ys.count() * xs.count() * 4) return false
+      return most.toDouble() / maxOf(1, book).toDouble() in 0.35..0.65
+    }
+    return dark(1..edge) && dark((f.width - 1 - edge)..(f.width - 2))
   }
 
   /** 地の色(コマ全体でいちばん多い明るさ。同じ数なら暗いほう)。 */

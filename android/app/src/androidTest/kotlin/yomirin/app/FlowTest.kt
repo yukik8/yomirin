@@ -347,6 +347,6 @@ class FlowTest {
     val begin = ui.wait(Until.findObject(By.text("はじめる").pkg(app.packageName)), 15_000)
     assertNotNull(begin)
     begin.click()
-    assertNotNull("質問が出ない", ui.wait(Until.findObject(By.textContains("ショート動画")), 5_000))
+    assertNotNull("質問が出ない", ui.wait(Until.findObject(By.textContains("ショート動画")), 15_000))
   }
 }

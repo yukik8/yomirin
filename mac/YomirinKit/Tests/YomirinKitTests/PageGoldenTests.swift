@@ -123,7 +123,7 @@ struct PageGoldenTests {
 
   static func answer(_ a: GrayFrame, _ b: GrayFrame, _ i: BodyInsets) -> String {
     let pages = [nil, true, false].map { PageFrames.isPage(b, insets: i, vertical: $0, background: PageReader.background(a), last: a) ? "1" : "0" }.joined()
-    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)"
+    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)\(PageFrames.touched(a, b, insets: i) ? " 触" : "")\(PageFrames.isDimmed(b, book: PageReader.background(a), insets: i) ? " 暗" : "")"
   }
 
   static func answer(_ r: Cases.Run, _ frames: [String: GrayFrame]) -> [String] {
@@ -140,6 +140,8 @@ struct PageGoldenTests {
         case "forget": t.forget()
         case "confirm": got = t.confirm(t.pageFrame) ? "替" : "同"
         case "redecide": t.redecide()
+        case "placeAdvanced": t.placeAdvanced()
+        case "dimmed": got = t.dimmed.map { $0 ? "暗" : "明" } ?? "-"
         case "readAgain": t.readAgain()
         case "retry": got = t.retry() ? "もう一度" : "やめる"
         default: Issue.record("知らない手")

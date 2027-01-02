@@ -34,7 +34,7 @@ class PageGoldenTest {
       val b = frames.getValue(p.getString(1))
       "${p.getString(0)} → ${p.getString(1)}: " + insets.first().let { i ->
         val pages = listOf(null, true, false).joinToString("") { if (PageFrames.isPage(b, i, it, PageFrames.background(a), a)) "1" else "0" }
-        "${n(PageFrames.change(a, b, i) * 1000)} ${if (PageFrames.replaced(a, b, i)) "替" else "-"} ${if (PageFrames.samePage(a, b, i)) "同" else "-"} $pages"
+        "${n(PageFrames.change(a, b, i) * 1000)} ${if (PageFrames.replaced(a, b, i)) "替" else "-"} ${if (PageFrames.samePage(a, b, i)) "同" else "-"} $pages${if (PageFrames.touched(a, b, i)) " 触" else ""}${if (PageFrames.isDimmed(b, PageFrames.background(a), i)) " 暗" else ""}"
       }
     }
     assertEquals(answers.getJSONArray("pairs").toList(), got)
@@ -58,6 +58,8 @@ class PageGoldenTest {
             "forget" -> t.forget()
             "confirm" -> out = if (t.confirm(t.pageFrame)) "替" else "同"
             "redecide" -> t.redecide()
+            "placeAdvanced" -> t.placeAdvanced()
+            "dimmed" -> out = t.dimmed?.let { if (it) "暗" else "明" } ?: "-"
             "readAgain" -> t.readAgain()
             "retry" -> out = if (t.retry()) "もう一度" else "やめる"
             else -> error("知らない手: $s")

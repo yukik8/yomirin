@@ -4,6 +4,17 @@ import Foundation
 import Testing
 @testable import YomirinKit
 
+/// 2 秒おきに読んだものとして確かめる
+private struct Judge {
+  var identity: BookIdentity, at = Date(timeIntervalSince1970: 0)
+  init(title: String) { identity = BookIdentity(title: title) }
+  mutating func judge(_ info: BookBands.Info?) -> BookVerdict {
+    at += 2
+    return identity.judge(info, at: at)
+  }
+  mutating func takeDoubt() -> Bool { identity.takeDoubt() }
+}
+
 // 帯の行は、Kindle for Mac の本の窓(1111×875pt)で読めた位置と大きさを写したもの。文字は作りもの。
 @Suite("Kindle の窓の帯から、本の窓か・書名を見分ける")
 struct BookBandsTests {
@@ -133,6 +144,27 @@ struct BookBandsTests {
     #expect(read([L("長い書名", CGRect(x: 420, y: 60, width: 60, height: 11)), L("上", CGRect(x: 510, y: 60, width: 11, height: 11)), L("改訂版の本", CGRect(x: 540, y: 60, width: 40, height: 11))]) == "長い書名 上 改訂版の本")
   }
 
+  @Test("欄が開いていて、書名のすぐ横に印があっても、始めた本なら書名に付けない。続きの字のある別の本は、始めた本とみなさない")
+  func neighbourWithPane() {
+    // 幅 1000・欄 268(本文側の真ん中は 366)
+    let read = { (lines: [BookBands.Line], book: String?) in BookBands.parse(top: lines, bottom: [], width: 1_000, chromeHeight: 10, pane: 268, book: book) }
+    let title = L("こころ", CGRect(x: 349, y: 60, width: 34, height: 11)), mark = L("Aa", CGRect(x: 405, y: 60, width: 16, height: 11))
+    let got = read([title, mark], "こころ")
+    #expect(got.title == "こころ" && abs((got.pane ?? 0) - 268) < 4)
+    #expect(read([title, mark], "別の本").title == "こころ Aa")
+    let other = [L("こころ", CGRect(x: 322, y: 60, width: 34, height: 11)), L("続編の話", CGRect(x: 366, y: 60, width: 44, height: 11))]
+    #expect(read(other, "こころ").title == "こころ 続編の話")
+  }
+
+  @Test("上の帯の、柱より下にある本文の切れた行は読み直さない(柱の切れた行は読み直す)")
+  func bodyInTopBand() async throws {
+    let w = 1_900, long = String(repeating: "山の上の小さな図書館で見つけた古い手紙", count: 5)
+    let image = band(w, [(long, CGFloat(w) / 2)])
+    let rect = CGRect(x: 0, y: 0, width: w, height: 120) // 字は上から 65pt 前後
+    #expect(try await BookBands.lines(in: image, rect: rect, until: 40).isEmpty)
+    #expect(try await BookBands.lines(in: image, rect: rect, until: 90).count == 1)
+  }
+
   /// 字の小さい帯(2px/pt)を描く。x は行の真ん中
   private func band(_ w: Int, _ items: [(text: String, x: CGFloat)]) -> CGImage {
     let ctx = CGContext(data: nil, width: w * 2, height: 240, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -214,7 +246,7 @@ struct BookBandsTests {
   @Test("一覧の書名は1字読み違えることがある。似ていれば待ち、似ていなければ離脱へ数える")
   func overviewIdentity() {
     let list = { (t: String?) in BookBands.Info(title: t, isOverview: true) }
-    var t = BookIdentity(title: "セロのひきかた入門")
+    var t = Judge(title: "セロのひきかた入門")
     #expect((0..<5).allSatisfy { _ in t.judge(list("セロのびきかた入門")) == .unsure })
     #expect([nil, "まったく別の話", nil].map { t.judge(list($0)) } == [.unsure, .unsure, .away])
   }
@@ -230,7 +262,7 @@ struct BookBandsTests {
 
   @Test("計測中の本を確かめる: 読み違いは同じ本、1回読めないだけなら待つ、3回続けて本でなければ離れた")
   func identity() {
-    var t = BookIdentity(title: "ローマの朝")
+    var t = Judge(title: "ローマの朝")
     let book = { (title: String?) in BookBands.Info(isBook: true, title: title) }
     #expect(t.judge(book("ローマの朝")) == .same)
     #expect(t.judge(book("ロ一マの朝")) == .same)
@@ -308,13 +340,13 @@ struct BookBandsTests {
   func lookalike() {
     // 空白が落ちるのは、窓の幅・字の大きさが替わると実際によく起きる(作りものの帯を Vision で読んで確かめた)
     for (a, b) in [("作りものの図書室 上", "作りものの図書室上"), ("作りものの手帖 2", "作りものの手帖2"), ("一二三番地の猫", "ー二三番地の猫")] {
-      var t = BookIdentity(title: a)
+      var t = Judge(title: a)
       #expect(t.judge(.init(isBook: true, title: b)) == .same, "\(a) と \(b)")
       let doubt = t.takeDoubt()
       #expect(!doubt)
     }
     for (a, b) in [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two"), ("作りものの本A", "作りものの本B"), ("作りものの朝", "作りもの朝")] {
-      var t = BookIdentity(title: a)
+      var t = Judge(title: a)
       for _ in 0..<5 { #expect(t.judge(.init(isBook: true, title: b)) == .unsure, "\(a) と \(b)") }
       #expect(t.judge(.init(isBook: true, title: a)) == .same)
       let doubts = [t.takeDoubt(), t.takeDoubt()]
