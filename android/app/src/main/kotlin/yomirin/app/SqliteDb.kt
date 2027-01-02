@@ -19,8 +19,15 @@ import yomirin.shell.SqlValue
  * [onBroken] は、記録のファイルが壊れていると分かったときに呼ぶ。Android の既定の処理は、壊れたファイルを黙って消して空から作り直す。
  * 本人の記録を消さないように、ここでは何もせず、開けない・読めないというエラーのままにする。
  */
-class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closeable {
-  private val db: SQLiteDatabase = if (file == null) {
+class SqliteDb(private val file: File?, private val onBroken: () -> Unit = {}) : Sql, Closeable {
+  /** 開き直せなかった間と、閉じたあとは null。 */
+  private var db: SQLiteDatabase? = open()
+  private var closed = false
+
+  /** テストだけが使う(端末の SQLite に、COMMIT を失敗させる)。 */
+  internal val rawForTest: SQLiteDatabase get() = ready()
+
+  private fun open(): SQLiteDatabase = if (file == null) {
     SQLiteDatabase.createInMemory(SQLiteDatabase.OpenParams.Builder().build())
   } else {
     file.parentFile?.mkdirs()
@@ -31,7 +38,30 @@ class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closea
     )
   }
 
+  private fun ready(): SQLiteDatabase {
+    check(!closed) { "記録を閉じた" }
+    return db ?: open().also { db = it }
+  }
+
+  /**
+   * COMMIT か ROLLBACK に失敗すると、Android は自分の印だけ先に外し、ファイルの側の transaction は開いたまま残る。もう COMMIT も
+   * ROLLBACK も届かず、BEGIN も断られる。接続を閉じれば戻るので、閉じて、次に使うときに開き直す(#87)。
+   */
   override fun execute(statement: String, params: JSONArray, all: Boolean): Any {
+    val db = ready()
+    val together = db.inTransaction()
+    try {
+      return run(db, statement, params, all)
+    } catch (e: Exception) {
+      if (together && !db.inTransaction() && file != null) { // メモリの中の記録(テスト)は、閉じると消えるのでそのまま
+        this.db = null
+        runCatching { db.close() }
+      }
+      throw e
+    }
+  }
+
+  private fun run(db: SQLiteDatabase, statement: String, params: JSONArray, all: Boolean): Any {
     if (!all) {
       db.compileStatement(statement).use { st ->
         bind(st, params)
@@ -64,6 +94,8 @@ class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closea
     return rows
   }
 
+  override val inTransaction: Boolean get() = db?.inTransaction() == true
+
   private fun bind(st: SQLiteProgram, params: JSONArray) {
     for (i in 0 until params.length()) when (val v = SqlValue.of(params.get(i))) {
       SqlValue.Null -> st.bindNull(i + 1)
@@ -73,7 +105,11 @@ class SqliteDb(file: File?, private val onBroken: () -> Unit = {}) : Sql, Closea
     }
   }
 
-  override fun close() = db.close()
+  override fun close() {
+    closed = true
+    db?.close()
+    db = null
+  }
 
   companion object {
     /** 壊れた記録を別の名前に変えて残す(消さない)。変えた後の名前を返す。書き込みの控え(-wal)も、いっしょに開けるように揃える。 */

@@ -10,6 +10,9 @@ interface Sql {
    * そうでなければ { changes: 件数 }(JSONObject)を返す。
    */
   fun execute(statement: String, params: JSONArray = JSONArray(), all: Boolean = true): Any
+
+  /** まとめて書いている途中か(BEGIN から COMMIT・ROLLBACK まで)。流すのと同じスレッドからたずねる。 */
+  val inTransaction: Boolean
 }
 
 /** SQL に渡す値。JS の整数は整数のまま渡す(文字で渡すと、JSON の中の数と等しくならない)。 */

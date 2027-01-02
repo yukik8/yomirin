@@ -41,6 +41,7 @@ import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
 import yomirin.shell.SessionDriver
+import yomirin.shell.SharedSql
 import yomirin.shell.TouchClock
 import yomirin.shell.UsageFeed
 
@@ -77,6 +78,7 @@ class Shell(private val context: Context) {
   private val screen = MutableStateFlow(true)
   private val file = context.getDatabasePath("yomirin.sqlite")
   private lateinit var db: SqliteDb
+  private lateinit var sql: SharedSql
   private lateinit var books: BookChoice
   private lateinit var driver: SessionDriver
   private lateinit var core: CoreHost
@@ -121,7 +123,8 @@ class Shell(private val context: Context) {
     try {
       val t = SystemClock.elapsedRealtime()
       db = SqliteDb(file, ::foundBroken).also { opened = it }
-      books = BookChoice(db, apps)
+      sql = SharedSql(db)
+      books = BookChoice(sql, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
       feed = UsageFeed(apps, device::events, device::state) // 核が替わったら、前のアプリも知らせ直す
@@ -162,6 +165,7 @@ class Shell(private val context: Context) {
     beat(false)
     polling.withLock { // 読んでいる途中なら、終わるのを待つ
       core.close()
+      sql.close() // 待っていた画面には失敗を返し、途中のまとめ書きは戻す
       db.close()
     }
     prompt(null)
@@ -368,7 +372,7 @@ class Shell(private val context: Context) {
   /** 画面(ダッシュボード・はじめに)の WebView から頼まれること。サーバへの通信と計測の口は受けない。 */
   suspend fun pageAsks(method: String, args: JSONArray): Any? = run {
     when (method) {
-      "sql" -> sql(args)
+      "sql" -> sql.page(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
       "ui.send" -> core.invoke("fromPage", args.opt(0)).also { publish() }
       else -> throw IllegalArgumentException("その頼みは受けない: $method")
     }
@@ -386,7 +390,7 @@ class Shell(private val context: Context) {
   // MARK: 核から頼まれること
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
-    "sql" -> sql(args)
+    "sql" -> sql.core(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
     "fetch" -> ServerFetch.perform(args.getJSONObject(0), "Yomirin/${BuildConfig.VERSION_NAME}")
     "idleSeconds" -> clock.seconds()
     // 読書アプリが落ちても、Android は窓が無くなったとは教えない。前にないことは前のアプリの知らせで分かる
@@ -412,7 +416,7 @@ class Shell(private val context: Context) {
     else -> throw IllegalArgumentException("その頼みは受けない: $method")
   }
 
-  private fun sql(args: JSONArray): Any = db.execute(args.getString(0), args.optJSONArray(1) ?: JSONArray(), args.optString(2, "all") == "all")
+  private fun all(args: JSONArray) = args.optString(2, "all") == "all"
 
   /** 鼓動は1回で 20 秒ぶん。時計は計測ごとに、始めたときから数える(見張りを入れたときからだと、始めて数秒で1回入る)。 */
   private fun beat(on: Boolean) {
