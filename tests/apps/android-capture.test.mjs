@@ -62,3 +62,15 @@ test('字を読む部品(ONNX Runtime)は、取ってきたものの SHA-256 が
   assert.deepEqual(trust, ['group="^(?!com\\.microsoft\\.onnxruntime$).*" regex="true"']); // ほかは確かめない。onnxruntime は外さない
   assert.match(xml, /onnxruntime-android-1\.28\.0\.aar">\s*<sha256 value="f351a0638696f54b35184290dbc001d66daae17281ad0b548d2c70347d53b8a9"/);
 });
+
+test('開発版の「共有の試し」は、数だけを出す。絵にも字にも、残す手段が無い。出す版には入らない', () => {
+  const source = readFileSync(new URL('app/src/debug/kotlin/yomirin/app/ShareTry.kt', root), 'utf8').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(source, /\bFile\b|Bitmap|OutputStream|HttpURLConnection|ServerFetch|SqliteDb|PageReader|NdlModel|createVirtualDisplay|ImageReader/);
+  assert.equal((source.match(/\bLog\./g) ?? []).length, 1); // say だけ
+  assert.deepEqual(users(/onLookForTry/), ['ScreenCapture.kt']);
+  assert.deepEqual(users(/onLookForTry\s*=|ShareTry/), [], '出す版では、だれも使わない');
+  const manifest = readFileSync(new URL('app/src/debug/AndroidManifest.xml', root), 'utf8');
+  for (const name of ['OcrBenchActivity', 'ShareTryActivity']) {
+    assert.match(new RegExp(`<activity[^>]*"\\.${name}"[^>]*>`).exec(manifest)[0], /android:permission="android\.permission\.DUMP"/);
+  }
+});

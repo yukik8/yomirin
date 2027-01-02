@@ -14,5 +14,13 @@
             android:label="読み取りの試し"
             android:launchMode="singleTask"
             android:permission="android.permission.DUMP" />
+        <!-- 本物の読書アプリを共有で撮れるかを試す画面。出すのは数だけ。上と同じく、adb とよみりん自身からだけ始められる -->
+        <activity
+            android:name=".ShareTryActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
+            android:label="共有の試し"
+            android:launchMode="singleTask"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

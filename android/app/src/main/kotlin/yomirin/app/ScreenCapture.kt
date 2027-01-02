@@ -84,6 +84,9 @@ class ScreenCapture(
   /** 縮める1行ごとに呼ぶ(テスト用。遅い端末の代わりに待たせる)。 */
   @Volatile internal var onRowForTest: (() -> Unit)? = null
 
+  /** 持っている1枚を見るたびに呼ぶ(開発版の「共有の試し」だけが使う。数を数えるだけで、絵は渡したあとすぐ手放す)。 */
+  @Volatile internal var onLookForTry: ((image: Image, small: GrayFrame?, fresh: Boolean) -> Unit)? = null
+
   /** 何枚受け取ったか・いまのコマ(テスト用)。 */
   @Volatile internal var received = 0
     private set
@@ -309,10 +312,12 @@ class ScreenCapture(
       return other()
     }
     if (gate.shooting && here) {
-      if (s.fresh) s.frame = s.last?.let(::shrink)
+      val fresh = s.fresh
+      if (fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false
       seen = s.frame.takeIf { here }
       watcher.step(pass, s.frame.takeIf { here }, SystemClock.elapsedRealtime())
+      if (share === s && here) onLookForTry?.let { look -> s.last?.let { look(it, s.frame, fresh) } }
     } else {
       watcher.step(pass, null, SystemClock.elapsedRealtime())
     }
