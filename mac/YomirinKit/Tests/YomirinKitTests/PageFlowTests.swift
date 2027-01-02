@@ -230,6 +230,108 @@ struct PageFlowTests {
     #expect(rects.enumerated().allSatisfy { i, r in ((i == 1 || i == 2) != openFirst) ? r.right <= 196 : true })
   }
 
+  @Test("注釈の欄を開け閉めしたすぐあとにめくっても、ページの番号が進んでいれば(戻っていれば)1回数える", arguments: [true, false], [1, 2, 4, 6])
+  func turnAfterPane(_ closing: Bool, _ wait: Int) async throws {
+    for step in [1, -1] {
+      let f = try await FlowRig()
+      try await f.start("作りものの本A")
+      let go = { (page: Int, open: Bool) in f.show("作りものの本A", page: page, columns: open ? 4 : 8, pane: open ? 204 : 0) }
+      go(2, closing)
+      f.clock += 5
+      await f.steps(8)
+      f.clock += 5
+      await f.steps(2)
+      let n = f.turns
+      go(2, !closing)
+      await f.steps(2 + wait) // 2枚めで、欄の幅が替わったと分かる
+      #expect(f.turns == n)
+      go(2 + step, !closing)
+      await f.steps(8)
+      #expect(f.turns == n + 1 && f.texts.last == "作りものの本A・\(2 + step)", "\(step)")
+      f.clock += 5
+      await f.steps(2)
+      go(2 + step * 2, !closing) // そのあとの、ふつうのめくり
+      await f.steps(4)
+      #expect(f.turns == n + 2)
+    }
+  }
+
+  /// 欄の開け閉めのあとに起きる、めくりでないこと
+  enum NotTurn: CaseIterable {
+    /// 組み直しで番号が1つ替わった・組み直しの途中で番号だけ先に(あとに)替わった・同じ番号のまま、あとから描き直した
+    case renumbered, halfway, redrawn
+    /// 欄の幅が替わったと分かった1枚のすぐあとに、組み直しが続いて番号も替わった
+    case settling
+    /// すぐ窓の大きさを替えて、番号も替わった・ほかのアプリへ行って、戻ったら番号が替わっていた
+    case resized, away
+    /// 番号が読めない・遠くの番号に替わった
+    case noNumber, far
+  }
+  @Test("注釈の欄を開け閉めしたすぐあとの、めくりでない変化は数えない", arguments: [true, false], NotTurn.allCases)
+  func notTurnAfterPane(_ closing: Bool, _ what: NotTurn) async throws {
+    for wait in [1, 4] { // 欄の幅が替わったと分かってから 2 秒まで
+      let f = try await FlowRig()
+      try await f.start("作りものの本A")
+      let go = { (page: Int, open: Bool) in
+        f.show("作りものの本A", page: page, columns: open ? 4 : 8, pane: open ? 204 : 0)
+        if what == .noNumber { f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom.removeFirst() }
+      }
+      go(5, closing)
+      f.clock += 5
+      await f.steps(8)
+      f.clock += 5
+      await f.steps(2)
+      let n = f.turns
+      switch what {
+      case .renumbered:
+        go(6, !closing)
+        await f.steps(2 + wait)
+        go(6, !closing)
+      case .halfway: // 欄だけが先に開いて(閉じて)、0.4 秒ごとに組み直しが続く
+        go(5, !closing)
+        await f.r.driver.check()
+        await f.steps(1)
+        for k in 0..<wait { go(k % 2 == 0 ? 5 : 6, !closing); await f.steps(1) }
+        go(6, !closing)
+      case .settling:
+        go(5, !closing)
+        await f.steps(wait == 1 ? 1 : 0)
+        f.r.screen.beforeShot = { area in
+          guard area.pxPerPt == nil, case .whole = area else { return }
+          f.r.screen.beforeShot = nil
+          f.r.screen.afterShot = { f.r.screen.afterShot = nil; go(6, !closing) }
+        }
+      case .redrawn:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        go(5, !closing)
+      case .resized:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        f.r.screen.size.height += 20
+        go(6, !closing)
+        let i = f.r.screen.scenes.count - 1
+        f.r.screen.scenes[i].bottom = f.r.screen.scenes[i].bottom.map { BookBands.Line($0.text, $0.box.offsetBy(dx: 0, dy: 20)) }
+        f.repaint { GrayFrame(width: $0.width, height: $0.height + 10, pixels: $0.pixels + [UInt8](repeating: 250, count: $0.width * 10), scale: $0.scale) }
+      case .away:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        await f.r.go(.none)
+        await f.steps(1)
+        go(6, !closing)
+        await f.r.go(Rig.kindle())
+      case .noNumber, .far:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        go(what == .far ? 15 : 6, !closing)
+      }
+      await f.steps(8)
+      #expect(f.turns == n, "\(wait)")
+      let last = switch what { case .redrawn: 5; case .far: 15; default: 6 }
+      #expect(f.texts.last == "作りものの本A・\(last)", "\(wait)") // 替わった先は読んでいる(使えずに捨てたから数えなかった、のではない)
+    }
+  }
+
   @Test("縦書きの扉から始まる横書きの本で、同じページ番号の画面が2〜3枚ずつ続いても、番号が4回進めば書き方を決め直す", arguments: [2, 3])
   func coverDownSlowNumbers(_ screens: Int) async throws {
     let f = try await FlowRig()
