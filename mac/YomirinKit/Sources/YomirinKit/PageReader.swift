@@ -237,7 +237,7 @@ public enum PageReader {
       req.textRecognitionOptions.recognitionLanguages = [Locale.Language(identifier: "ja-JP")]
       req.textRecognitionOptions.automaticallyDetectLanguage = false
     }
-    let docs = try await req.perform(on: image)
+    let docs = try await TextRecognition.shared.run { try await req.perform(on: image) }
     let W = CGFloat(image.width), H = CGFloat(image.height)
     let ox = crop?.minX ?? 0, oy = crop?.minY ?? 0
     var out: [Seen] = []
