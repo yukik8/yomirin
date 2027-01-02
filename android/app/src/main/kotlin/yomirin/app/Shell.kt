@@ -90,6 +90,7 @@ class Shell(private val context: Context) {
   @Volatile private var broken = false // 記録のファイルが壊れていると分かった
   @Volatile private var wanted = false // 見張りを入れてあるか
   @Volatile private var frontKnown = false // 前のアプリを、いちばん新しい周で読めたか
+  @Volatile private var frontReadAt = 0L // 前のアプリを、最後に読めた時刻
   private val placing = Any()
   private var watchdog: Job? = null
   private var heartbeat: Job? = null
@@ -133,6 +134,9 @@ class Shell(private val context: Context) {
 
   /** 共有のしかたが分かった。APP でなければ撮らない(WatchService が本人に知らせる)。 */
   val checked = MutableSharedFlow<ShareProbe.Kind>(extraBufferCapacity = 1)
+
+  /** 前のアプリを読まない(テスト用。離れたと分かるのが遅れる間を作る)。 */
+  @Volatile internal var lateForTest = false
 
   /** 撮った画面から見つけたこと(テスト用)。 */
   @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null
@@ -292,6 +296,7 @@ class Shell(private val context: Context) {
 
   /** 前のアプリの出来事を読み、核へ渡す。通知の「はい」「読む」の前にも呼ぶ。 */
   suspend fun poll() = polling.withLock { // 重なると、知らせの順番が入れ替わる
+    if (lateForTest) return@withLock
     val now = SystemClock.elapsedRealtime()
     try {
       relay.read(System.currentTimeMillis(), now)
@@ -301,6 +306,7 @@ class Shell(private val context: Context) {
       throw e
     }
     frontKnown = true
+    frontReadAt = now
     placeWindows() // 核へ渡せなくても(記録に書けないなど)、ほかのアプリの上に窓を残さない
     if (now - lastPoll > SLEPT_MS) driver.woke()
     lastPoll = now
@@ -316,7 +322,7 @@ class Shell(private val context: Context) {
     val known = wanted && frontKnown
     val reading = known && driver.reading
     val site = (feed.front as? Front.Reading)?.app?.site
-    capture.reading(reading)
+    capture.reading(reading, frontReadAt)
     val overBook = known && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
     main.post {
       touch.show(reading)
@@ -325,7 +331,7 @@ class Shell(private val context: Context) {
   }
 
   private fun hideWindows() = synchronized(placing) {
-    capture.reading(false)
+    capture.reading(false, frontReadAt)
     main.post {
       touch.show(false)
       overlay.follow(false)

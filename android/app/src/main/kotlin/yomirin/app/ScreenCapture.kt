@@ -24,6 +24,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
 import java.util.function.Consumer
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import yomirin.shell.BodyInsets
 import yomirin.shell.CaptureGate
 import yomirin.shell.GrayFrame
@@ -89,11 +91,15 @@ class ScreenCapture(
     private set
 
   /**
-   * 本人がもう1度許した。新しい共有を始める**前に**、いまの共有を手放す(WatchService が呼ぶ)。始めると端末が前の共有を止め、
-   * その知らせ(onStop)が granted より先に届いて、「共有が終わった」と知らせてしまうため。
+   * 本人がもう1度許した。新しい共有を始める**前に**、いまの共有を手放し、終わるまで待つ(WatchService が呼ぶ)。始めると端末が前の
+   * 共有を止め、その知らせ(onStop)が granted より先に届いて、「共有が終わった」と知らせてしまうため。戻ったあと、granted まで
+   * 「終わった」は出ない。
    */
-  fun replacing() {
-    eyes.post { drop(next = true) }
+  suspend fun replacing() = suspendCancellableCoroutine { done ->
+    eyes.post {
+      drop(next = true)
+      done.resume(Unit)
+    }
   }
 
   /** 新しい共有を始められなかった。replacing で知らせなかった「終わった」を知らせる。 */
@@ -161,12 +167,12 @@ class ScreenCapture(
   /** 離れた印。撮るスレッドが手いっぱいでも(縮めている途中など)、頼みの順番を待たずに効かせる。 */
   @Volatile private var here = false
 
-  /** 始めた読書アプリが前にあると、いま分かっているか。 */
-  fun reading(on: Boolean) {
+  /** 始めた読書アプリが前にあると、いま分かっているか。[atMs] は、前のアプリを端末から読んだ時刻(elapsedRealtime)。 */
+  fun reading(on: Boolean, atMs: Long) {
     here = on
     if (!on) seen = null
     eyes.post {
-      gate.reading(on)
+      gate.reading(on, atMs)
       apply()
     }
   }
@@ -286,6 +292,7 @@ class ScreenCapture(
     val old = s.reader
     if (old != null && old.width == s.width && old.height == s.height) return
     forget(s)
+    gate.resized()
     s.reader = reader(s, s.width, s.height)
     s.display?.resize(s.width, s.height, dpi())
     s.display?.surface = s.reader?.surface
