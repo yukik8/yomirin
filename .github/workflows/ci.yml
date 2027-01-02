@@ -100,6 +100,39 @@ jobs:
           swift test --skip-build --filter PageGoldenTests | tee golden.log
           grep -qE 'Test run with [1-9][0-9]* test' golden.log
         working-directory: mac/YomirinKit
+      # テストのプロセスごと落ちると(signal 11 など)、ログに場所が残らない。mac が書いた落ちた記録から、例外の種類と、落ちた
+      # スレッドの関数の名前だけを出す。失敗したときだけ走る(記録は少し遅れて書かれるので、無ければ 60 秒まで待つ)
+      - name: 落ちた場所
+        if: ${{ failure() }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, time
+
+          since = os.path.getmtime('Package.swift')  # 取り出した時刻。これより新しい記録だけを見る
+          dirs = [os.path.expanduser('~/Library/Logs/DiagnosticReports'), '/Library/Logs/DiagnosticReports']
+
+          def found():
+              files = [f for d in dirs for f in glob.glob(d + '/swiftpm-testing-helper*.ips')]
+              return sorted(f for f in files if os.path.getmtime(f) > since)
+
+          end = time.time() + 60
+          while not found() and time.time() < end:
+              time.sleep(2)
+          time.sleep(2)  # 書きかけを読まない
+          for f in found():
+              try:
+                  report = json.loads(open(f).read().split('\n', 1)[1])
+                  images, threads = report.get('usedImages', []), report.get('threads', [])
+                  e, t = report.get('exception', {}), threads[report.get('faultingThread', 0)]
+                  print(e.get('type'), e.get('signal'), e.get('subtype', ''), '/ 落ちたスレッド:', t.get('queue') or t.get('name') or '(名前なし)')
+                  for n, x in enumerate(t.get('frames', [])[:60]):
+                      print(f"  {n:2} {images[x['imageIndex']].get('name', '?')}  {x.get('symbol') or hex(x.get('imageOffset', 0))}")
+              except Exception as e:
+                  print('読めない記録:', type(e).__name__)
+          if not found():
+              print('落ちた記録は無い(テストの失敗か、記録が書かれなかった)')
+          PY
+        working-directory: mac/YomirinKit
       - run: brew install xcodegen
       - run: xcodegen generate
         working-directory: mac
