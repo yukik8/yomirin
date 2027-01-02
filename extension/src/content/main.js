@@ -253,8 +253,11 @@ function visibleWords() {
 // めくりの合図は新しいページが出たあとに届くことがあるので、その瞬間に見えている段落では数えない(#65)。
 // 離脱(非表示)を挟んだページは標本にしない
 const pageSample = createPageSampler();
+let leftAt = 0; // 本から最後に離れた時
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pageSample.hide();
+  if (!document.hidden) return;
+  leftAt = Date.now();
+  pageSample.hide();
 });
 
 // ---- 読む速さの推定(v0.24) --------------------------------------------------
@@ -1113,15 +1116,17 @@ function lateItem(item) {
   const fate = () => {
     const now = Date.now();
     const free =
-      !paced && !stopped && !stage.modalOpen && !document.hidden && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
-    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free });
+      !paced && !stopped && !stage.modalOpen && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
+    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free, item, lastBearAt, leftAt });
   };
   if (fate() === 'carry') {
     carry = item;
     return;
   }
   setTimeout(() => {
-    if (fate() === 'show') showTrivia(item, { from: 'prev', side: bearSide(null) });
+    if (fate() !== 'show') return;
+    lastBearAt = Date.now(); // 次のくままでの間隔は、出した時から数える
+    showTrivia(item, { from: 'prev', side: bearSide(null), timing: 'late' });
   }, PAGE_EVENTS.delayMs);
 }
 
@@ -1139,7 +1144,7 @@ function cancelPaced() {
  */
 function schedulePaced(talk, est) {
   cancelPaced();
-  const mine = { turn: pageTurns, timer: 0 };
+  const mine = { turn: pageTurns, timer: 0, bearAt: lastBearAt };
   paced = mine;
   const alive = () => paced === mine && !stopped && !stage.modalOpen;
   const at = (fireAt, fn) => {
@@ -1165,7 +1170,7 @@ function schedulePaced(talk, est) {
     try {
       const res = await chrome.runtime.sendMessage({ type: Msg.TRIVIA_REQUEST, paragraph_text: text });
       if (res?.ok && res.trivia?.text && !shownTrivia.has(res.trivia.text)) {
-        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn };
+        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn, bearAt: mine.bearAt };
       }
     } catch {
       /* SW不在・生成失敗は静かに諦める */
