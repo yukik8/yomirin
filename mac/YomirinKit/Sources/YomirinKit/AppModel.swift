@@ -43,6 +43,10 @@ public final class AppModel {
 
   /// 計測中の印が替わった(メニューバーの絵を替える)。
   public var onIndicator: ((Bool) -> Void)?
+  /// Dock と上のメニューを出す(true)・出さない。ダッシュボードを開いてから、よみりんの窓が全部閉じるまで出す
+  /// (本の窓を残して引っ込めると、macOS がその窓まで後ろへ回すことがある)
+  public var onInDock: ((Bool) -> Void)?
+  private var inDock = false { didSet { if inDock != oldValue { onInDock?(inDock) } } }
   #if DEBUG
   /// 開発版だけ: 試しの記録(本人の記録と別のファイル)。最初の設定を自動で済ませ、「計測しますか?」に自動で「はい」と答える
   public var testProfile = false
@@ -141,7 +145,31 @@ public final class AppModel {
     }
   }
 
+  /// アプリがもう一度開かれた(Finder・Launchpad・Spotlight・Dock)。メニューバーのアイコンは画面の切り欠きに隠れることがあるので、
+  /// いつもダッシュボードを出す。
+  public func reopen() {
+    if let w = pages[.dashboard] { w.show() } else { open(.dashboard) }
+  }
+
+  /// 上のメニューの「読む」の相手。よみりんの本の窓が前ならそれ、ダッシュボードが前なら、最後に前にあった本の窓
+  public var nextBook: FrontState { front == .none ? watcher.recent : front }
+
+  /// 上のメニューの「読む」。本の窓を前へ戻してから始める。
+  public func readNext() async -> String? {
+    if let id = nextBook.windowID, liveFront().windowID != id {
+      if let own = books.values.first(where: { $0.window.windowNumber == id }) {
+        own.open()
+      } else if let app = FrontWindowWatcher.owner(ofWindow: id) {
+        NSApp.yieldActivation(to: app)
+        app.activate(from: .current)
+      }
+      for _ in 0..<60 where liveFront().windowID != id { try? await Task.sleep(for: .milliseconds(50)) } // 全画面の本へは、画面が移るのに 1 秒ほどかかる
+    }
+    return await read()
+  }
+
   public func open(_ page: PageWindow.Page) {
+    if page == .dashboard { inDock = true } // 前へ出す前に替えないと、上のメニューが出ない
     if let w = pages[page] {
       w.reload()
       w.show()
@@ -151,7 +179,10 @@ public final class AppModel {
       guard let self else { return nil }
       return try await self.pageAsks(method, args)
     }
-    w.onClose = { [weak self] in self?.pages[page] = nil }
+    w.onClose = { [weak self] in
+      self?.pages[page] = nil
+      self?.windowClosed()
+    }
     pages[page] = w
     w.show()
   }
@@ -165,11 +196,14 @@ public final class AppModel {
   /// よみりんの窓で、いちばん手前にある本
   public var frontBook: BookWindowController? { NSApp.isActive ? books.values.first { $0.window === NSApp.mainWindow } : nil }
 
+  private func windowClosed() { if pages.isEmpty, books.isEmpty { inDock = false } }
+
   private func opened(_ w: BookWindowController, _ file: BookFile) {
     books[file] = w
     var settled = false // 覚えた向きを読んだ(か、本人が選んだ向きを覚えた)
     w.onClose = { [weak self, weak w] in
       self?.books[file] = nil
+      self?.windowClosed()
       guard let id = w?.window.windowNumber else { return }
       Task { await self?.driver.windowClosed(id) }
     }

@@ -81,4 +81,32 @@ struct ReadingAppsTests {
     #expect(pages.count == 1)
     #expect((pages.first?["total_read_ms"] as? NSNumber)?.intValue == 40_000)
   }
+
+  @Test("よみりんの画面やほかのアプリが前に来ても、最後に前にあった本の窓を覚えている。閉じたら忘れる")
+  @MainActor
+  func recent() {
+    let w = FrontWindowWatcher()
+    var open: Set<Int> = [1, 2], front = FrontState.none, closed: [Int] = [], changes = 0
+    w.exists = { open.contains($0) }
+    w.live = { front }
+    w.onClosed = { closed.append($0) }
+    w.onChange = { _ in changes += 1 }
+    w.poll()
+    #expect(w.recent == .none)
+    let book = FrontState.book(BookWindow(site: "play_books", title: "作りものの本A", windowID: 1, bounds: r)), kindle = FrontState.unnamed(UnnamedWindow(site: "kindle", windowID: 2, bounds: r))
+    for f in [book, .none, kindle, .none, .none] {
+      front = f
+      w.poll()
+    }
+    #expect(w.recent == kindle && changes == 5 && closed.isEmpty) // 前の窓の知らせ方は替わらない
+    open = [1]
+    #expect(w.recent == .none)
+    w.poll()
+    #expect(w.recent == .none && closed == [2])
+    front = book
+    w.poll()
+    front = .none
+    w.poll()
+    #expect(w.recent == book)
+  }
 }

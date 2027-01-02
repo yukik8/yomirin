@@ -22,9 +22,16 @@ public final class FrontWindowWatcher {
   private var timer: Timer?
   private var observer: NSObjectProtocol?
   private var last: FrontState?
+  /// 最後に前にあった、本の(本のアプリの)窓。よみりんの画面が前に来ても覚えている
+  private var lastBook: FrontState = .none
+  /// 窓がまだあるか(変えるのはテストだけ)
+  var exists: @MainActor (Int) -> Bool = FrontWindowWatcher.windowExists
   private var known: Set<Int> = []
 
   public init() {}
+
+  /// 最後に前にあった本の窓。もう閉じていれば .none
+  var recent: FrontState { lastBook.windowID.map(exists) == true ? lastBook : .none }
 
   public func start(interval: TimeInterval = 1.0) {
     observer = NSWorkspace.shared.notificationCenter.addObserver(
@@ -86,6 +93,12 @@ public final class FrontWindowWatcher {
     return !list.isEmpty
   }
 
+  /// その窓を持つアプリ
+  static func owner(ofWindow id: Int) -> NSRunningApplication? {
+    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]] ?? []
+    return (list.first?[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0) }
+  }
+
   /// その窓のいまの位置(画面の座標・左上が原点)。無ければ nil。
   public static func bounds(ofWindow id: Int) -> CGRect? {
     let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]] ?? []
@@ -100,8 +113,11 @@ public final class FrontWindowWatcher {
   /// 見回る(1 秒ごと・前のアプリが替わったとき・よみりんの本の窓が前に来たとき)。
   func poll() {
     let now = live()
-    if let id = now.windowID { known.insert(id) }
-    for id in known where id != now.windowID && !Self.windowExists(id) {
+    if let id = now.windowID {
+      known.insert(id)
+      lastBook = now
+    }
+    for id in known where id != now.windowID && !exists(id) {
       known.remove(id)
       onClosed?(id)
     }
