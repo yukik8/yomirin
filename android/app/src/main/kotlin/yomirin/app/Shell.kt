@@ -102,6 +102,9 @@ class Shell(private val context: Context) {
 
   /** 起動の途中(核を作ってから、動かす前)にすること(テスト用)。 */
   internal var duringBootForTest: (suspend () -> Unit)? = null
+
+  /** サーバの代わり(テスト用)。 */
+  @Volatile internal var fetchForTest: (suspend (JSONObject) -> JSONObject)? = null
   private var overlayWindow = 0
 
   private val _state = MutableStateFlow(State())
@@ -119,11 +122,12 @@ class Shell(private val context: Context) {
   val sharing: StateFlow<Boolean> = _sharing
 
   /**
-   * 読書アプリの画面を撮る所。**見つけたことは、まだ核にも本の上の絵にも渡さない。** 撮ったのが始めた本のページかを、確かめられない
-   * (文字認識が決まってから・#79)。許しをもらう画面(ShareActivity)も、まだどこからも開かない。
+   * 読書アプリの画面を撮る所。**見つけたことのうち、核に渡すのはめくりだけ。** 撮ったのが始めた本のページかを、まだ確かめられない
+   * (文字認識が決まってから・#79)ので、ページと本文の枠は、核にも本の上の絵にも渡さない。許しをもらう画面(ShareActivity)も、まだ
+   * どこからも開かない。
    */
   internal val capture = ScreenCapture(
-    context, onEvents = { found(it) }, onSharing = { _sharing.value = it },
+    context, onEvents = ::found, onSharing = { _sharing.value = it },
     onChecked = { checked.tryEmit(it) },
   )
 
@@ -133,9 +137,16 @@ class Shell(private val context: Context) {
   /** 撮った画面から見つけたこと(テスト用)。 */
   @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null
 
-  private fun found(events: List<PageTracker.Event>) {
+  private fun found(session: String, events: List<PageTracker.Event>) {
     debug("画面: ${events.joinToString { it.javaClass.simpleName }}")
     onFoundForTest?.invoke(events)
+    if (PageTracker.Event.Turn in events) scope.launch { turned(session) }
+  }
+
+  private suspend fun turned(session: String) = try {
+    debug("めくり: ${if (driver.turned(session)) "記録した" else "数えない"}")
+  } catch (e: CoreHost.JsError) { // 書けなかっためくりは伝え直さない(その1回が抜けるだけ。Mac と同じ)
+    Log.e(TAG, "めくりのエラー: ${e.javaClass.simpleName}")
   }
 
   init {
@@ -145,11 +156,12 @@ class Shell(private val context: Context) {
   private suspend fun boot() {
     broken = false
     var opened: SqliteDb? = null
+    var shared: SharedSql? = null
     var host: CoreHost? = null
     try {
       val t = SystemClock.elapsedRealtime()
       db = SqliteDb(file, ::foundBroken).also { opened = it }
-      sql = SharedSql(db)
+      sql = SharedSql(db).also { shared = it }
       books = BookChoice(sql, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
@@ -161,7 +173,7 @@ class Shell(private val context: Context) {
       driver.onPrompt = { book -> prompt(book) }
       driver.onMeasuring = { on ->
         beat(on)
-        capture.measuring(on)
+        capture.measuring(if (on) driver.session else null)
         publish()
       }
       duringBootForTest?.invoke()
@@ -173,6 +185,7 @@ class Shell(private val context: Context) {
     } catch (e: Exception) {
       Log.e(TAG, "起動できない", e)
       runCatching { host?.close() }
+      runCatching { shared?.close() } // 待っていた画面には失敗を返す
       runCatching { opened?.close() }
       _state.value = State(failed = if (broken) Failure.BROKEN else Failure.OTHER)
       ready.completeExceptionally(e)
@@ -190,7 +203,7 @@ class Shell(private val context: Context) {
     watch?.cancel()
     watchdog?.cancel()
     beat(false)
-    capture.measuring(false)
+    capture.measuring(null)
     polling.withLock { // 読んでいる途中なら、終わるのを待つ
       core.close()
       sql.close() // 待っていた画面には失敗を返し、途中のまとめ書きは戻す
@@ -264,7 +277,7 @@ class Shell(private val context: Context) {
     watch = null
     frontKnown = false // 入れ直したときは、読んでから出す
     hideWindows()
-    capture.measuring(false) // 許しをもらったまま、まだ始まっていない共有も手放す
+    capture.measuring(null) // 許しをもらったまま、まだ始まっていない共有も手放す
     scope.launch {
       ready.await()
       if (driver.live != null) end()
@@ -401,13 +414,28 @@ class Shell(private val context: Context) {
   }
 
   /** 画面(ダッシュボード・はじめに)の WebView から頼まれること。サーバへの通信と計測の口は受けない。 */
-  suspend fun pageAsks(method: String, args: JSONArray): Any? = run {
+  suspend fun pageAsks(method: String, args: JSONArray): Any? = if (method == "ui.send" && args.optJSONObject(0)?.optString("type") == "wipe_all") wipe(args) else run {
     when (method) {
       "sql" -> sql.page(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
       "ui.send" -> core.invoke("fromPage", args.opt(0)).also { publish() }
       else -> throw IllegalArgumentException("その頼みは受けない: $method")
     }
   }
+
+  /**
+   * 「データを全部消す」。壊れて別の名前で残した記録も消す。核は表を消したあと、サーバの返事を 10 秒まで待つので、残した記録を先に消す
+   * (待つ間にアプリが殺されても残らない)。頼んだ画面が閉じても、途中でやめない。
+   */
+  private suspend fun wipe(args: JSONArray): Any? = scope.async {
+    run {
+      val aside = runCatching { SqliteDb.dropAside(file) }
+      try {
+        core.invoke("fromPage", args.opt(0)).also { aside.getOrThrow() } // 消せないものがあっても、いまの記録は消してから知らせる
+      } finally {
+        publish()
+      }
+    }
+  }.await()
 
   /** 本の上の絵から。核は、前のセッションの絵から遅れて届いたものを受けない。 */
   private suspend fun overlayAsks(method: String, args: JSONArray, session: String): Any? = run {
@@ -422,7 +450,7 @@ class Shell(private val context: Context) {
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
     "sql" -> sql.core(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
-    "fetch" -> ServerFetch.perform(args.getJSONObject(0), "Yomirin/${BuildConfig.VERSION_NAME}")
+    "fetch" -> args.getJSONObject(0).let { fetchForTest?.invoke(it) ?: ServerFetch.perform(it, "Yomirin/${BuildConfig.VERSION_NAME}") }
     "idleSeconds" -> clock.seconds()
     // 読書アプリが落ちても、Android は窓が無くなったとは教えない。前にないことは前のアプリの知らせで分かる
     "windowAlive" -> true
@@ -433,7 +461,7 @@ class Shell(private val context: Context) {
       driver.indicator(args.optBoolean(0))
     }
     "overlay.attach" -> {
-      driver.attach(args.getInt(0))
+      driver.attach(args.getInt(0), args.getString(1))
       overlaySite = driver.live?.site
       overlayWindow = args.getInt(0)
       val session = args.getString(1)
@@ -441,7 +469,7 @@ class Shell(private val context: Context) {
       null
     }
     "overlay.send" -> {
-      if (args.getInt(0) == overlayWindow) args.optJSONObject(1)?.let { msg -> main.post { overlay.send(msg) } }
+      if (args.getInt(0) == overlayWindow) args.optJSONObject(1)?.takeIf(driver::forOverlay)?.let { msg -> main.post { overlay.send(msg) } }
       null
     }
     else -> throw IllegalArgumentException("その頼みは受けない: $method")

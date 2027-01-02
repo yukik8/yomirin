@@ -200,10 +200,19 @@ struct BookWindowTests {
     #expect(!Self.finishes(within: 0.2) { await MainActor.run {} }) // 画面の列が要るものは終わらない
   }
 
-  /// 画面の列を塞いだまま待って、終わるか
+  /// 自分の列を持つ実行役。ほかのテストが並んで走り、みんなで使う列が混んでいても、番を待たない
+  final class Own: TaskExecutor {
+    private let queue = DispatchQueue(label: "own", qos: .userInitiated)
+    func enqueue(_ job: consuming ExecutorJob) {
+      let job = UnownedJob(job)
+      queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+  }
+
+  /// 画面の列を塞いだまま待って、終わるか(actor の中の仕事も、この実行役の列で動く)
   static func finishes(within limit: Double = 60, _ work: @escaping @Sendable () async throws -> Void) -> Bool {
     let done = DispatchSemaphore(value: 0)
-    Task.detached {
+    Task.detached(executorPreference: Own()) {
       try? await work()
       done.signal()
     }

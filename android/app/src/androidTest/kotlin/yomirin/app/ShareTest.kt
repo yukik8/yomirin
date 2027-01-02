@@ -173,6 +173,20 @@ class ShareTest {
     turn()
     assertEquals(0.0, paintChange(), 0.01)
     turn()
+    waitFor("めくりが記録に入る") { recorded() == 2 }
+    val s = session()!!
+    assertEquals("めくりで補助を数えた", 0, s.getInt("effects_shown") + s.getInt("hints_shown"))
+    runBlocking { shell.end() }
+    SystemClock.sleep(1_000)
+    assertEquals(2, recorded())
+  }
+
+  /** いまの(終えたなら、最後の)計測に残っためくり。 */
+  private fun recorded(): Int {
+    val rows = runBlocking { shell.pageAsks("sql", JSONArray().put("SELECT v FROM events ORDER BY k").put(JSONArray()).put("all")) } as JSONArray
+    val all = (0 until rows.length()).map { JSONObject(rows.getJSONObject(it).getString("v")) }
+    val last = all.last { it.getString("type") == "session_start" }.getString("session_id")
+    return all.count { it.getString("type") == "page_turn" && it.getString("session_id") == last }
   }
 
   @Test fun 一つのアプリだけの共有でも_離れて戻れば_また撮る() {
@@ -368,7 +382,7 @@ class ShareTest {
   }
 
   @Test fun Android14では_はじめからたずねない() {
-    assertEquals(Build.VERSION.SDK_INT >= 35, ScreenCapture(app, onEvents = {}, onSharing = {}, onChecked = {}).shareable)
+    assertEquals(Build.VERSION.SDK_INT >= 35, ScreenCapture(app, onEvents = { _, _ -> }, onSharing = {}, onChecked = {}).shareable)
   }
 
   /** Android 14 は、写し始める瞬間に画面が消えていると、全体の共有でも「相手が見えない」と言ったままになる。 */

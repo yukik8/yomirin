@@ -60,6 +60,9 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   val prompts = ArrayList<Book?>()
   val marks = ArrayList<Boolean>()
 
+  /** 本の上の絵まで届いた合図。 */
+  val toOverlay = ArrayList<String>()
+
   var wall = 1_800_000_000_000L
   var up = 5_000_000L
   var screen = true
@@ -79,7 +82,8 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
       "sql" -> shared.core(args.getString(0), args.getJSONArray(1), args.getString(2) == "all")
       "idleSeconds" -> clock.seconds()
       "windowAlive" -> true
-      "overlay.attach" -> if (attachFails) error("重ねる窓を出せない") else driver.attach(args.getInt(0))
+      "overlay.attach" -> if (attachFails) error("重ねる窓を出せない") else driver.attach(args.getInt(0), args.getString(1))
+      "overlay.send" -> null.also { args.getJSONObject(1).let { if (driver.forOverlay(it)) toOverlay += it.getString("type") } }
       "indicator" -> driver.indicator(args.getBoolean(0))
       "fetch" -> error("テストではサーバを呼ばない")
       else -> null

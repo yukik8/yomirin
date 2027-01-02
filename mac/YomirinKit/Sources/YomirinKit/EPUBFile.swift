@@ -3,6 +3,7 @@
 
 import Compression
 import Foundation
+import UniformTypeIdentifiers
 
 public struct EPUBFile: Sendable {
   public enum Refused: Error, Equatable {
@@ -86,13 +87,19 @@ public struct EPUBFile: Sendable {
     return .init(data: data, mime: types[path] ?? Self.mime(path))
   }
 
+  /// 広げた大きさ(束の一覧に書かれたもの。違っていれば find が nil を返す)。無ければ nil。
+  public func size(_ path: String) -> Int? { obfuscated.contains(path) ? nil : zip.size(path) }
+
   private static let package = "application/oebps-package+xml"
   /// 書体の難読化(IDPF・Adobe)。本の中身の鍵ではない
   private static let fontOnly: Set<String> = ["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"]
 
   private static func mime(_ path: String) -> String {
-    let file = URL(filePath: "/" + path)
-    return ["xhtml", "xht"].contains(file.pathExtension.lowercased()) ? "application/xhtml+xml" : WebAssets.mime(file)
+    switch URL(filePath: "/" + path).pathExtension.lowercased() {
+    case "xhtml", "xht": "application/xhtml+xml"
+    case "html", "htm": "text/html"
+    case let e: UTType(filenameExtension: e)?.preferredMIMEType ?? "application/octet-stream"
+    }
   }
 
   /// 束の中の相対の道を、束の根からの道にする。束の外を指すもの・別の場所(http など)は nil。
@@ -158,6 +165,7 @@ struct Zip: Sendable {
   }
 
   func has(_ name: String) -> Bool { entries[name] != nil }
+  func size(_ name: String) -> Int? { entries[name]?.size }
 
   /// 広げた中身。書かれた大きさ・CRC と合わなければ nil。
   func read(_ name: String) -> Data? {
@@ -243,9 +251,9 @@ final class XMLTree: NSObject, XMLParserDelegate {
 
   static func parse(_ data: Data) -> Node? {
     guard data.count <= sizeLimit else { return nil }
-    // 厳しすぎて読めなくなるものだけ直す: <?xml の前の空行・決まりに無い &nbsp;
-    var data = Data(data.drop { [0x20, 0x09, 0x0A, 0x0D].contains($0) })
-    if data.range(of: Data("&nbsp;".utf8)) != nil, let s = String(data: data, encoding: .utf8) { data = Data(s.replacing("&nbsp;", with: "&#160;").utf8) }
+    // 厳しすぎて読めなくなるものだけ直す: <?xml の前の印(BOM)と空行・決まりに無い &nbsp;(ただの空白にする)
+    var data = Data((data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data).drop { [0x20, 0x09, 0x0A, 0x0D].contains($0) })
+    if data.range(of: Data("&nbsp;".utf8)) != nil, let s = String(data: data, encoding: .utf8) { data = Data(s.replacing("&nbsp;", with: " ").utf8) }
     let p = XMLParser(data: data), t = XMLTree()
     p.shouldProcessNamespaces = true
     p.shouldResolveExternalEntities = false
