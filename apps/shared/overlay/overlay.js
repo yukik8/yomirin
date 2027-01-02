@@ -308,6 +308,7 @@ async function chapterMacro(label) {
   pendingRare = [];
   queuedHints.length = 0;
   slots.length = 0;
+  lastBearAt = Date.now(); // 拡張と同じ: 章の演出の直後に、くまを続けない
   stage.dismissCorner();
   const [{ progress = 1, aside = null } = {}] = await Promise.all([story?.ending(), margin.collapse()]);
   if (stopped || stage.modalOpen) return;
@@ -331,6 +332,7 @@ const retryAt = { quiz: 0, trivia: 0 }; // 作れなかった後は数ページ�
 const STALE_TURNS = { quiz: 6, trivia: 4 }; // これより前に作ったストックは「さっきのページ」でない
 const shownTrivia = new Set();
 let lastBearAt = 0;
+let leftAt = 0; // 本から最後に離れた時
 let lastQuizAt = 0;
 let macroUntil = 0;
 
@@ -501,9 +503,9 @@ function showPeek({ side = bearSide(null), timing = 'turn' } = {}) {
 }
 
 /** @param {{ from?: 'prev'|'now', side?: 'left'|'right' }} o */
-function showTrivia(item, { from = 'prev', side = bearSide(null) } = {}) {
+function showTrivia(item, { from = 'prev', side = bearSide(null), timing = from === 'now' ? 'paced' : 'turn' } = {}) {
   shownTrivia.add(item.text);
-  noteStimulus('bear_trivia', 'trivia', from === 'now' ? 'paced' : 'turn');
+  noteStimulus('bear_trivia', 'trivia', timing);
   fxLog('うんちく', from);
   const caption = item.term ? `${from === 'now' ? 'いま読んだ' : 'さっきのページの'}「${item.term}」より` : '';
   stage.trivia(item, { intensity: theta / THETA_MAX, side, caption, onClose: () => prefetch('trivia') });
@@ -600,15 +602,17 @@ function lateItem(item) {
   const fate = () => {
     const now = Date.now();
     const free =
-      !paced && !stopped && !stage.modalOpen && !pageHidden && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
-    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free });
+      !paced && !stopped && !stage.modalOpen && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
+    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free, item, lastBearAt, leftAt });
   };
   if (fate() === 'carry') {
     carry = item;
     return;
   }
   setTimeout(() => {
-    if (fate() === 'show') showTrivia(item, { from: 'prev', side: bearSide(null) });
+    if (fate() !== 'show') return;
+    lastBearAt = Date.now(); // 次のくままでの間隔は、出した時から数える
+    showTrivia(item, { from: 'prev', side: bearSide(null), timing: 'late' });
   }, PAGE_EVENTS.delayMs);
 }
 
@@ -636,7 +640,7 @@ function newPageText(turn, waitMs = 4_000) {
  */
 function schedulePaced(talk, est) {
   cancelPaced();
-  const mine = { turn: pageTurns, timer: 0 };
+  const mine = { turn: pageTurns, timer: 0, bearAt: lastBearAt };
   paced = mine;
   const alive = () => paced === mine && !stopped && !stage.modalOpen;
   const at = (fireAt, fn) => {
@@ -658,7 +662,7 @@ function schedulePaced(talk, est) {
     try {
       const res = await ask({ type: Msg.TRIVIA_REQUEST, paragraph_text: text });
       if (res?.ok && res.trivia?.text && !shownTrivia.has(res.trivia.text)) {
-        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn };
+        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn, bearAt: mine.bearAt };
       }
     } catch {
       /* 作れなければ静かに諦める */
@@ -769,6 +773,7 @@ function pageGone() {
   page = null;
   earlyPage = null;
   pageHidden = true;
+  leftAt = Date.now();
   cancelPaced();
   stage.dismissCorner();
 }
@@ -799,7 +804,10 @@ globalThis.__overlay = (msg) => {
       pageGone();
       break;
     case 'rs_visible':
-      if (msg.on === false) pageHidden = true;
+      if (msg.on === false) {
+        pageHidden = true;
+        leftAt = Date.now();
+      }
       break;
     case 'rs_debug':
       // 開発版だけ: 作ってあるクイズ・うんちくを、抽選を待たずに出す(カードとクリックの確かめ)

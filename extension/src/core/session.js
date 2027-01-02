@@ -637,7 +637,7 @@ async function onReportImpl(event, payload, from, sessionId) {
       events.push(eventOf(session, EventType.HINT_SHOWN, {
         hint_id: payload.hint_id,
         kind: payload.kind ?? 'canned',
-        // くま・うんちくの出し方(v0.24): めくった直後(turn)か、読む速さに合わせて(paced)か
+        // くま・うんちくの出し方(v0.24): めくった直後(turn)か、読む速さに合わせて(paced)か、返事が遅れて届いてから(late)か
         ...(payload.timing ? { timing: payload.timing } : {}),
       }));
       break;
