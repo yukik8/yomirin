@@ -77,7 +77,7 @@ final class FlowRig {
     var n = 0
     switch at {
     case .frame: r.screen.duringShot = forever
-    case .page: r.screen.duringShot = { n += 1; if n == 3 { await forever() } }
+    case .page: r.screen.duringShot = { n += 1; if n == 2 { await forever() } }
     case .band: r.screen.duringRead = forever
     case .text: duringRead = forever
     }
@@ -784,17 +784,17 @@ struct PageFlowTests {
     #expect(try f.r.books() == [a: 0])
   }
 
-  @Test("めくりを見つけてから字を撮るまでに次へめくったら、次のページの字を前のページに付けない", arguments: 2...4)
+  @Test("めくりを見つけてから字を撮るまでに次へめくったら、次のページの字を前のページに付けない", arguments: 2...3)
   func turnedBeforeShot(_ at: Int) async throws {
     let f = try await FlowRig()
     try await f.start("作りものの本A")
     f.show("作りものの本A", page: 2)
     f.clock += 5
     await f.steps(1)
-    var n = 0 // 1: 見張りのコマ 2・4: 同じページかを見るコマ 3: 字を読む1枚
+    var n = 0 // 1: 見張りのコマ 2: 字を読む1枚 3: 同じページかを見るコマ
     f.r.screen.duringShot = { n += 1; if n == at { f.show("作りものの本A", page: 3) } }
     await f.steps(1)
-    #expect(n == (at == 2 ? 3 : 4)) // 撮る前に違うと分かれば、撮ったあとは見ない
+    #expect(n == 3)
     #expect(f.turns == 1 && f.texts == ["作りものの本A・1"])
     await f.steps(4)
     #expect(f.turns == 2 && f.texts == ["作りものの本A・1", "作りものの本A・3"])
@@ -813,7 +813,12 @@ struct PageFlowTests {
       peeks = 1
       f.show("作りものの本A", page: 3)
     }
-    f.r.screen.duringRead = { if peeks == 1 { peeks = 2; f.r.screen.scenes.append(two) } }
+    f.r.screen.duringRead = {
+      guard peeks == 1 else { return }
+      peeks = 2
+      try? await Task.sleep(for: .milliseconds(50)) // 文字認識のほうが、小さなコマを撮るより長い
+      f.r.screen.scenes.append(two)
+    }
     await f.steps(6)
     #expect(peeks == 2)
     #expect(!f.texts.contains("作りものの本A・3"))
@@ -829,7 +834,7 @@ struct PageFlowTests {
       { (g: GrayFrame) in
         var px = [UInt8](repeating: 250, count: g.width * g.height)
         for c in 0..<3 {
-          for y in 0..<10 { for x in 0..<10 where (x + y * 3 + (c == 1 ? kind * (x + 1) : c)) % 3 == 0 { px[(55 + c * 14 + y) * g.width + 100 + x] = 30 } }
+          for y in 0..<10 { for x in 0..<10 where (x + (c == 1 ? kind : c)) % 3 == 0 { px[(55 + c * 14 + y) * g.width + 100 + x] = 30 } }
         }
         return GrayFrame(width: g.width, height: g.height, pixels: px, scale: 0.5)
       }
@@ -857,7 +862,19 @@ struct PageFlowTests {
       door(1)(g)
     }
     #expect(f.turns == 2)
-    #expect(f.reads <= n + 2)
+    for (i, mark) in [(0, 120), (1, 30), (2, 30)] { // 近い番号に読み違えたまま、濃い色で選んだ・線を引いた・棒が出た
+      await go(7) { g in
+        let d = door(1)(g)
+        var px = d.pixels
+        let ys = i == 1 ? 94..<95 : 83..<93, xs = i == 2 ? 112..<113 : 100..<110
+        for y in ys { for x in xs where px[y * d.width + x] == 250 { px[y * d.width + x] = UInt8(mark) } }
+        return GrayFrame(width: d.width, height: d.height, pixels: px, scale: 0.5)
+      }
+      #expect(f.turns == 2, "\(i)")
+    }
+    await go(5, door(1))
+    #expect(f.turns == 2)
+    #expect(f.reads <= n + 8)
     await go(6, door(2))
     #expect(f.turns == 3)
   }
@@ -875,8 +892,16 @@ struct PageFlowTests {
     }
   }
 
-  @Test("最後のページで、明るい地の横書きの画面(一覧らしいが、ページの表示を読めない)を開いただけでは、読み終えたと伝えない")
-  func listAtEndUnread() async throws {
+  /// 読み終えた画面(本物の Kindle と同じ形): 本のページを半分の暗さで覆い、真ん中に大きな札と横書きの字。窓の左右の端は覆った地のまま
+  static func endSheet(_ page: GrayFrame, card: UInt8) -> GrayFrame {
+    var px = page.pixels.map { $0 / 2 }
+    for y in 20..<page.height { for x in 14..<(page.width - 14) { px[y * page.width + x] = card } }
+    for l in 0..<5 { for y in (50 + l * 14)..<(56 + l * 14) { for x in 30..<160 where (x + l) % 4 < 2 { px[y * page.width + x] = card > 128 ? 20 : 240 } } }
+    return GrayFrame(width: page.width, height: page.height, pixels: px, scale: 0.5)
+  }
+
+  @Test("最後のページで、一覧らしいがページの表示を読めない画面(地が明るい・暗い)を開いただけでは、読み終えたと伝えない。大きな札の重なる読み終えた画面なら伝える", arguments: [250, 20] as [UInt8], [245, 28] as [UInt8])
+  func listAtEndUnread(_ list: UInt8, _ card: UInt8) async throws {
     let f = try await FlowRig()
     try await f.start("作りものの本A")
     f.show("作りものの本A", page: 23)
@@ -884,6 +909,7 @@ struct PageFlowTests {
     await f.steps(3)
     let page = f.r.screen.scenes.last!
     f.show("作りものの本A", page: 23, across: true)
+    f.repaint { g in GrayFrame(width: g.width, height: g.height, pixels: list > 128 ? g.pixels : g.pixels.map { $0 == 250 ? 20 : 240 }, scale: 0.5) }
     f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom = []
     f.clock += 5
     await f.steps(4)
@@ -892,11 +918,31 @@ struct PageFlowTests {
     await f.r.poll()
     f.clock += 5
     await f.steps(3)
-    f.r.screen.showLibrary()
-    f.r.screen.scenes[f.r.screen.scenes.count - 1].frame = GrayFrame(width: 200, height: 150, pixels: page.frame!.pixels.map { $0 == 250 ? 110 : 20 }, scale: 0.5)
+    f.show("作りものの本A", page: 23)
+    f.repaint { _ in Self.endSheet(page.frame!, card: card) }
     f.clock += 5
     await f.steps(4)
     #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
+  }
+
+  @Test("離れて戻った直後(2 秒以内)に読み終えた画面へ進んでも・戻ったらもう読み終えた画面でも、読み終えたと伝える", arguments: [true, false])
+  func endRightAfterReturn(_ pageFirst: Bool) async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    let page = f.r.screen.scenes.last!
+    await f.r.go(.none)
+    await f.steps(1)
+    f.clock += 5
+    await f.r.go(Rig.kindle())
+    if pageFirst { await f.steps(2) }
+    f.show("作りものの本A", page: 23)
+    f.repaint { _ in Self.endSheet(page.frame!, card: 28) }
+    await f.steps(3)
+    #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
+    #expect(f.turns == 1)
   }
 
   @Test("字を撮る間だけ表示が動いて戻ったら、同じページを読み直す(めくりは増えない)")
@@ -908,8 +954,8 @@ struct PageFlowTests {
     await f.steps(1)
     let scene = f.r.screen.scenes.last!
     var n = 0
-    f.r.screen.duringShot = { n += 1; if n == 4 { f.show("作りものの本A", page: 2, columns: 2) } }
-    f.r.screen.afterShot = { if n == 4 { f.r.screen.scenes.append(scene) } }
+    f.r.screen.duringShot = { n += 1; if n == 3 { f.show("作りものの本A", page: 2, columns: 2) } }
+    f.r.screen.afterShot = { if n == 3 { f.r.screen.scenes.append(scene) } }
     await f.steps(1)
     #expect(f.turns == 1 && f.texts.count == 1)
     f.r.screen.afterShot = nil

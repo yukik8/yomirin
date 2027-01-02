@@ -327,7 +327,7 @@ struct SessionDriverTests {
     #expect(r.driver.isAside && !r.driver.hasLeft)
     #expect((try await r.current()?["read_ms"] as? NSNumber)?.intValue == 0)
     r.screen.showLibrary()
-    await r.poll()
+    await r.poll(2) // 1回読んだだけでは、画面が替わる途中と見分けない
     r.screen.showSearch()
     await r.poll(3)
     #expect(!r.driver.isAside && r.driver.hasLeft)
@@ -497,6 +497,32 @@ struct SessionDriverTests {
     #expect(await r.driver.read() == .started) // 失敗した分は、次に始めるときに続きから記録する
     #expect(try r.rows("sessions").count == 1)
     #expect(try notice().count == 1)
+  }
+
+  @Test("一覧から目次を閉じる途中の、何とも読めない1枚のあとに検索を開いても、本を離れたとみなさない。確かめが続けざまに走っても同じ")
+  func searchAfterGlitch() async throws {
+    let r = try await Rig()
+    r.screen.show("作りものの本A")
+    await r.go(Rig.kindle())
+    try #require(await r.driver.read() == .started)
+    r.screen.showOverview("作りものの本A")
+    await r.poll(2)
+    r.screen.showLibrary() // 閉じる途中の画面(本とも一覧とも読めない)
+    await r.driver.check()
+    r.time += 0.1
+    await r.driver.check() // めくりの確かめと見回りが続けて走る
+    r.screen.showSearch()
+    await r.poll(6)
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 0)
+    r.screen.show("作りものの本A")
+    await r.poll(2)
+    #expect(try await r.current()?["state"] as? String == "active")
+    // 本棚に戻ったら(そこで検索しても)、離れたとみなす
+    r.screen.showLibrary()
+    await r.poll(2)
+    r.screen.showSearch()
+    await r.poll(3)
+    #expect((try await r.current()?["escapes"] as? NSNumber)?.intValue == 1)
   }
 
   @Test("離脱・戻りの記録の書き込みが1回失敗しても、次の見回りで伝え直し、鼓動も続く", arguments: [1, 2], [true, false])

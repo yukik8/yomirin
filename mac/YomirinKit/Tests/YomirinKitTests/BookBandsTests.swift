@@ -4,6 +4,17 @@ import Foundation
 import Testing
 @testable import YomirinKit
 
+/// 2 秒おきに読んだものとして確かめる
+private struct Judge {
+  var identity: BookIdentity, at = Date(timeIntervalSince1970: 0)
+  init(title: String) { identity = BookIdentity(title: title) }
+  mutating func judge(_ info: BookBands.Info?) -> BookVerdict {
+    at += 2
+    return identity.judge(info, at: at)
+  }
+  mutating func takeDoubt() -> Bool { identity.takeDoubt() }
+}
+
 // 帯の行は、Kindle for Mac の本の窓(1111×875pt)で読めた位置と大きさを写したもの。文字は作りもの。
 @Suite("Kindle の窓の帯から、本の窓か・書名を見分ける")
 struct BookBandsTests {
@@ -235,7 +246,7 @@ struct BookBandsTests {
   @Test("一覧の書名は1字読み違えることがある。似ていれば待ち、似ていなければ離脱へ数える")
   func overviewIdentity() {
     let list = { (t: String?) in BookBands.Info(title: t, isOverview: true) }
-    var t = BookIdentity(title: "セロのひきかた入門")
+    var t = Judge(title: "セロのひきかた入門")
     #expect((0..<5).allSatisfy { _ in t.judge(list("セロのびきかた入門")) == .unsure })
     #expect([nil, "まったく別の話", nil].map { t.judge(list($0)) } == [.unsure, .unsure, .away])
   }
@@ -251,7 +262,7 @@ struct BookBandsTests {
 
   @Test("計測中の本を確かめる: 読み違いは同じ本、1回読めないだけなら待つ、3回続けて本でなければ離れた")
   func identity() {
-    var t = BookIdentity(title: "ローマの朝")
+    var t = Judge(title: "ローマの朝")
     let book = { (title: String?) in BookBands.Info(isBook: true, title: title) }
     #expect(t.judge(book("ローマの朝")) == .same)
     #expect(t.judge(book("ロ一マの朝")) == .same)
@@ -329,13 +340,13 @@ struct BookBandsTests {
   func lookalike() {
     // 空白が落ちるのは、窓の幅・字の大きさが替わると実際によく起きる(作りものの帯を Vision で読んで確かめた)
     for (a, b) in [("作りものの図書室 上", "作りものの図書室上"), ("作りものの手帖 2", "作りものの手帖2"), ("一二三番地の猫", "ー二三番地の猫")] {
-      var t = BookIdentity(title: a)
+      var t = Judge(title: a)
       #expect(t.judge(.init(isBook: true, title: b)) == .same, "\(a) と \(b)")
       let doubt = t.takeDoubt()
       #expect(!doubt)
     }
     for (a, b) in [("作りものの英文法 基礎編", "作りものの英文法 応用編"), ("The Synthetic Saga Volume One", "The Synthetic Saga Volume Two"), ("作りものの本A", "作りものの本B"), ("作りものの朝", "作りもの朝")] {
-      var t = BookIdentity(title: a)
+      var t = Judge(title: a)
       for _ in 0..<5 { #expect(t.judge(.init(isBook: true, title: b)) == .unsure, "\(a) と \(b)") }
       #expect(t.judge(.init(isBook: true, title: a)) == .same)
       let doubts = [t.takeDoubt(), t.takeDoubt()]

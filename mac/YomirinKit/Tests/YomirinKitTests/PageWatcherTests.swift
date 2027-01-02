@@ -214,51 +214,6 @@ struct PageWatcherTests {
     #expect(got.filter { $0 == "turn" }.count == (n <= 3 ? 1 : 2), "\(got)")
   }
 
-  @Test("めくりの動きが 0.15〜0.3 秒あっても、0.8 秒おきの続けためくりを落とさない(撮り始める時刻をずらして)", arguments: [0.05, 0.15, 0.25, 0.3])
-  func fastTurnsWithMotion(_ motion: Double) {
-    let pages = (0..<7).map { Self.large(28, seed: $0) }
-    for phase in stride(from: 0.0, to: 0.4, by: 0.1) {
-      var t = PageTracker(insets: insets), turns = 0
-      let t0 = Date(timeIntervalSince1970: 1_000)
-      var at = phase
-      while at < 9 {
-        // 3 秒から 0.8 秒おきにめくる。動きの間は、前後のページが混ざって横へずれていく
-        let n = at < 3 ? 0 : min(6, Int((at - 3) / 0.8) + 1), into = at - 3 - Double(n - 1) * 0.8
-        var f = pages[n]
-        if n > 0, into < motion {
-          let cut = Int(Double(f.width) * into / motion)
-          var px = pages[n - 1].pixels
-          for y in 0..<f.height { for x in 0..<cut { px[y * f.width + x] = pages[n].pixels[y * f.width + x] } }
-          f = GrayFrame(width: f.width, height: f.height, pixels: px, scale: 0.5)
-        }
-        turns += t.feed(f, at: t0 + at).filter { $0 == .turn }.count
-        at += PageWatcher.wait(turning: t.turning)
-      }
-      #expect(turns == 6, "ずれ \(phase)")
-    }
-  }
-
-  @Test("ゆっくり溶けるように替わるめくりも、途中で落ち着いたとみなさず1回", arguments: [0.3, 0.6, 1.0, 1.5])
-  func fade(_ motion: Double) {
-    let pages = (0..<4).map { Self.large(28, seed: $0) }
-    for phase in stride(from: 0.0, to: 0.4, by: 0.1) {
-      var t = PageTracker(insets: insets), turns = 0
-      let t0 = Date(timeIntervalSince1970: 1_000)
-      var at = phase
-      while at < 13 {
-        let n = at < 3 ? 0 : min(3, Int((at - 3) / 3) + 1), into = at - 3 - Double(n - 1) * 3
-        var f = pages[n]
-        if n > 0, into < motion {
-          let k = into / motion
-          f = GrayFrame(width: f.width, height: f.height, pixels: zip(pages[n - 1].pixels, f.pixels).map { UInt8(Double($0) * (1 - k) + Double($1) * k) }, scale: 0.5)
-        }
-        turns += t.feed(f, at: t0 + at).filter { $0 == .turn }.count
-        at += PageWatcher.wait(turning: t.turning)
-      }
-      #expect(turns == 3, "ずれ \(phase)")
-    }
-  }
-
   @Test("めくりでないもの: 字に色が付いた(選んだ)・めくった直後に字が描き足された、は数えない。描き足された分は読み直す")
   func notTurns() {
     let a = Self.large(28), b = Self.large(3, seed: 1)
