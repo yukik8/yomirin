@@ -62,11 +62,32 @@ export function sqlitePorts(sql) {
   // まとめて書いている間(BEGIN〜COMMIT)は、ほかの読み書きを待たせる。殻の SQL は1本の接続なので、間に来た書き込みは
   // 同じ transaction に入り、失敗したときに一緒に戻ってしまう
   let busy = Promise.resolve();
+  // まとめ書きが失敗し、戻すのにも失敗した(開いたままかもしれない)。次の読み書きの前に戻す。戻せない間は、読み書きを断る
+  // (開いたままの所へ書くと、書けたと返したものが、あとで一緒に戻る)
+  let stuck = false;
+  async function rollback() {
+    stuck = true;
+    try {
+      await sql('ROLLBACK', [], 'run');
+    } catch (err) {
+      // SQLite が自分で戻していれば、ROLLBACK は失敗する。BEGIN が通れば、もう開いていない
+      await sql('BEGIN', [], 'run').catch(() => {
+        throw err;
+      });
+      await sql('ROLLBACK', [], 'run');
+    }
+    stuck = false;
+  }
   const open = async (statement, params, mode) => {
     await init();
-    for (let seen = null; seen !== busy; ) {
+    for (let seen = null; seen !== busy || stuck; ) {
       seen = busy;
       await seen;
+      if (stuck && seen === busy) {
+        const mended = rollback();
+        busy = mended.catch(() => {});
+        await mended;
+      }
     }
     return sql(statement, params, mode);
   };
@@ -76,13 +97,14 @@ export function sqlitePorts(sql) {
     const result = (async () => {
       await init();
       await before;
+      if (stuck) await rollback();
       await sql('BEGIN', [], 'run');
       try {
         const out = await fn(sql);
         await sql('COMMIT', [], 'run');
         return out;
       } catch (err) {
-        await sql('ROLLBACK', [], 'run').catch(() => {});
+        await rollback().catch(() => {});
         throw err;
       }
     })();
