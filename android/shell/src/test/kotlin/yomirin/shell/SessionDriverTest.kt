@@ -393,4 +393,103 @@ class SessionDriverTest {
     page("wipe_all")
     assertNull(books.current(kindle))
   }
+
+  // MARK: めくり(#79。始めた本の画面かは確かめていない)
+
+  private fun Rig.turns() = rows("events").count { it.getString("type") == "page_turn" }
+
+  @Test fun `めくりがあってもなくても、時間・離脱・成否・S・速さ・補助の数・θ は同じ`() {
+    fun read(turning: Boolean, escapes: Int, minutes: Int): Pair<Map<String, Any?>, String> {
+      var out: Pair<Map<String, Any?>, String>? = null
+      rig {
+        ready()
+        driver.read()
+        val id = driver.session!!
+        repeat(minutes * 3) {
+          ticks(1)
+          if (turning) assertTrue(driver.turned(id))
+        }
+        repeat(escapes) {
+          front(OTHER, from = "test.kindle")
+          pass(5_000)
+          front("test.kindle", from = OTHER)
+          if (turning) assertTrue(driver.turned(id))
+        }
+        driver.end()
+        assertEquals(if (turning) minutes * 3 + escapes else 0, turns())
+        val row = rows("sessions").single()
+        // 番号と時刻は回ごとに違い、theta はくじ(±の揺らぎ)が入る
+        val keys = row.keySet() - setOf("session_id", "started_at", "theta", "away_total_ms", "stability")
+        val state = rows("state").single()
+        out = keys.associateWith { row.get(it).toString() } + ("S" to Math.round(row.getDouble("stability") * 100)) to
+          listOf("theta", "pace").joinToString { state.opt(it)?.toString() ?: "無し" }
+        assertEquals(0, row.getInt("pages_read"))
+        assertTrue("本文が無いのに速さがある", row.isNull("pace_wpm") && row.isNull("pace_cv"))
+        assertEquals("補助を出していないのに数えた", 0, row.getInt("hints_shown"))
+        assertEquals("本の位置が読めないのに、読んだ所を残した", emptyList<Any>(), rows("readings"))
+        assertTrue("絵にめくりを渡した", "rs_page_turn" !in toOverlay)
+      }
+      return out!!
+    }
+    for ((escapes, minutes) in listOf(0 to 10, 0 to 2, 4 to 6)) {
+      assertEquals("離脱 $escapes・$minutes 分", read(false, escapes, minutes), read(true, escapes, minutes))
+    }
+  }
+
+  @Test fun `しばらく触れていなければ、めくりを数えず、無操作の終わりを延ばさない`() = rig {
+    ready()
+    driver.read()
+    val id = driver.session!!
+    pass(90_000)
+    assertTrue("90 秒まではめくり", driver.turned(id))
+    pass(1)
+    assertEquals(false, driver.turned(id))
+    repeat(10) { // 勝手に動く画面
+      pass(20_000)
+      driver.turned(id)
+      core.invoke("onWatchdog")
+    }
+    assertNull("だれも触れていないのに、計測が続いた", current())
+    assertEquals("idle", rows("sessions").single().getString("reason"))
+    assertEquals(1, turns())
+  }
+
+  @Test fun `離れている間・前が分からない間・前の計測・計測の外のめくりは数えない`() = rig {
+    ready()
+    assertEquals(false, driver.turned("まだ無い"))
+    driver.read()
+    val first = driver.session!!
+    front(OTHER, from = "test.kindle")
+    assertEquals("離れている", false, driver.turned(first))
+    front("test.kindle", from = OTHER)
+    assertTrue(driver.turned(first))
+    readable = false
+    pass(1_000)
+    poll()
+    assertEquals("前が分からない", false, driver.turned(first))
+    readable = true
+    poll()
+    driver.end()
+    assertNull(driver.session)
+    assertEquals("終えたあと", false, driver.turned(first))
+    assertEquals(Start.STARTED, driver.read())
+    assertEquals("前の計測のめくり", false, driver.turned(first))
+    assertTrue(driver.turned(driver.session!!))
+    driver.end()
+    assertEquals(2, turns())
+  }
+
+  @Test fun `めくりを書けなくても、計測は続く`() = rig {
+    ready()
+    driver.read()
+    val id = driver.session!!
+    breakWrites("events")
+    assertTrue(runCatching { driver.turned(id) }.exceptionOrNull() is CoreHost.JsError)
+    mendWrites()
+    assertTrue(driver.turned(id))
+    ticks(1)
+    driver.end()
+    assertEquals(1, turns())
+    assertEquals(20_000, rows("sessions").single().getInt("read_ms"))
+  }
 }

@@ -142,6 +142,20 @@ class ShareTest {
     turn()
     assertEquals(0.0, paintChange(), 0.01)
     turn()
+    waitFor("めくりが記録に入る") { recorded() == 2 }
+    val s = session()!!
+    assertEquals("めくりで補助を数えた", 0, s.getInt("effects_shown") + s.getInt("hints_shown"))
+    runBlocking { shell.end() }
+    SystemClock.sleep(1_000)
+    assertEquals(2, recorded())
+  }
+
+  /** いまの(終えたなら、最後の)計測に残っためくり。 */
+  private fun recorded(): Int {
+    val rows = runBlocking { shell.pageAsks("sql", JSONArray().put("SELECT v FROM events ORDER BY k").put(JSONArray()).put("all")) } as JSONArray
+    val all = (0 until rows.length()).map { JSONObject(rows.getJSONObject(it).getString("v")) }
+    val last = all.last { it.getString("type") == "session_start" }.getString("session_id")
+    return all.count { it.getString("type") == "page_turn" && it.getString("session_id") == last }
   }
 
   /** 本人が、端末のクイック設定の「画面のキャスト」で共有を止める。 */

@@ -29,12 +29,12 @@ import yomirin.shell.PageWatcher
 import yomirin.shell.ShareProbe
 import yomirin.shell.Shrink
 
-/** どのスレッドから呼んでもよい。[onEvents] と [onSharing] は、撮るためのスレッドから呼ぶ。 */
+/** どのスレッドから呼んでもよい。[onEvents] と [onSharing] は、撮るためのスレッドから呼ぶ。[onEvents] には、撮った計測の番号を添える。 */
 class ScreenCapture(
   private val context: Context,
   /** 本文を探す範囲から外す上下の帯。読書アプリごとの値は、本物の画面を見てから決める(#79)。 */
   insets: BodyInsets = BodyInsets(0.0, 0.0),
-  private val onEvents: (List<PageTracker.Event>) -> Unit,
+  private val onEvents: (session: String, List<PageTracker.Event>) -> Unit,
   /** 共有を持っているかが替わった。 */
   private val onSharing: (Boolean) -> Unit,
   /** 共有のしかたを見分けるための印(触れたことを見る 1px の窓)。 */
@@ -49,7 +49,7 @@ class ScreenCapture(
 
   private val eyes = Handler(HandlerThread("yomirin-eyes").apply { start() }.looper)
   private val gate = CaptureGate(SystemClock::elapsedRealtime)
-  private val watcher = PageWatcher(gate, insets) { _, events -> onEvents(events) }
+  private val watcher = PageWatcher(gate, insets) { _, events -> share?.session?.let { onEvents(it, events) } }
   private var share: Share? = null
   private var ticking = false
 
@@ -62,6 +62,9 @@ class ScreenCapture(
     var fresh = false
     var frame: GrayFrame? = null
     val probe = ShareProbe()
+
+    /** この共有で撮っている計測(1つの共有は、1回の計測にだけ使う)。 */
+    var session: String? = null
     var painted: Int? = null
   }
 
@@ -105,11 +108,13 @@ class ScreenCapture(
     }
   }
 
-  /** 計測が始まった・終わった。 */
-  fun measuring(on: Boolean) {
+  /** 計測が始まった([session] はその番号)・終わった(null)。 */
+  fun measuring(session: String?) {
     eyes.post {
-      if (!on) return@post drop()
-      if (gate.started() != null) apply()
+      if (session == null) return@post drop()
+      if (gate.started() == null) return@post
+      share?.session = session
+      apply()
     }
   }
 
