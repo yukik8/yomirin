@@ -65,7 +65,9 @@ export function looksLikeSound(term) {
 export function acceptTrivia(out) {
   const text = typeof out?.text === 'string' ? out.text.trim() : '';
   const term = typeof out?.term === 'string' ? out.term.trim() : '';
-  if (!text || text.length > 90 || out?.sure !== true) return null;
+  if (!text || text.length > 90) return null;
+  // 言い切れるかはサーバが決め、印(sure)を外して返す(#106)。付いていて true でなければ捨てる
+  if (out.sure !== undefined && out.sure !== true) return null;
   if (looksLikeSound(term)) return null;
   return { text, term: term.slice(0, 20) };
 }
