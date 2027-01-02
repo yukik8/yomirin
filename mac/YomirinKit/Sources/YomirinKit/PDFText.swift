@@ -1,5 +1,6 @@
 // 本人が開いた PDF から、撮らずに字を取る(#75)。返す形は、撮って読んだページ(PageReader)と同じ ReadPage。
-// まだ画面にはつないでいない。自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// まだ計測にはつないでいない。自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// 字の多いページでは 0.5 秒ほどかかるので、画面の列の外(この actor の中)で動く。PDFDocument は外へ出さず、ほかと分け合わない。
 //
 // 横書きは PDFKit の行の順のまま。縦書きは、PDFKit が左の列から1字ずつ改行して返すので、字の枠の位置から並べ直す(PDFLayout)。
 // 字の入っていないページ(スキャン)は、ページを絵にして PageReader で読む。絵はメモリの中だけ。
@@ -8,8 +9,7 @@ import CoreGraphics
 import Foundation
 import PDFKit
 
-@MainActor
-public final class PDFText {
+public actor PDFText {
   public enum Refused: Error, Equatable {
     /// PDF として読めない
     case unreadable
@@ -35,23 +35,45 @@ public final class PDFText {
   /// 隣のページと柱を比べるための、上下の端の字
   private var edges: [Int: [PDFLayout.Edge]] = [:]
 
-  public convenience init(url: URL) throws {
-    guard let d = PDFDocument(url: url) else { throw Refused.unreadable }
-    try self.init(d)
+  public init(data: Data) throws {
+    document = try Self.open(data)
+    count = document.pageCount
   }
 
-  public convenience init(data: Data) throws {
+  /// 開く。合言葉の要るものと、写しを禁じたものは断る。
+  static func open(_ data: Data) throws -> PDFDocument {
     guard let d = PDFDocument(data: data) else { throw Refused.unreadable }
-    try self.init(d)
-  }
-
-  private init(_ d: PDFDocument) throws {
     if d.isLocked { throw Refused.locked }
     guard d.allowsCopying else { throw Refused.copyForbidden }
-    document = d
+    return d
   }
 
-  public var count: Int { document.pageCount }
+  public nonisolated let count: Int
+
+  /// 右へめくって戻る本(縦書き)か。右開きと書かれていればそれ、無ければ、はじめのほうで字の向きが分かるページから決める。
+  /// 分からなければ nil。文字認識はしない。
+  public func rightToLeft() -> Bool? {
+    if let c = document.documentRef?.catalog {
+      var v: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?
+      if CGPDFDictionaryGetDictionary(c, "ViewerPreferences", &v), let v, CGPDFDictionaryGetName(v, "Direction", &name), let name, String(cString: name) == "R2L" { return true }
+    }
+    for i in 0..<min(count, 20) {
+      guard !Task.isCancelled, let p = pdfPage(i) else { return nil }
+      let size = Self.size(p), body = PDFLayout.body(Self.glyphs(p), size: size, near: []).body
+      if PDFLayout.isReadable(body) {
+        if body.count >= 60 { return PDFLayout.page(body, rest: []).vertical } // 扉や題だけのページでは決めない
+      } else if Self.isSane(size), let f = Self.rough(p, size), let t = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)), t.sure {
+        return t.vertical
+      }
+    }
+    return nil
+  }
+
+  /// 字の向きを見るための、粗い絵
+  private static func rough(_ p: PDFPage, _ size: CGSize) -> GrayFrame? {
+    let scale = min(1, 600 / max(size.width, size.height))
+    return image(p, size, scale: scale).flatMap { PageFrames.gray($0, scale: scale) }
+  }
 
   /// i 枚目(0 から)を読む。範囲の外なら nil。
   public func page(_ i: Int) async throws -> Page? {
@@ -65,7 +87,7 @@ public final class PDFText {
       page.ms = Int(Date().timeIntervalSince(t0) * 1000)
       return Page(number: i + 1, total: count, printed: printed, source: .text, page: page)
     }
-    var read = try await Self.readImage(p)
+    var read = try await readImage(p)
     let seen = PDFLayout.dropNumbers(&read, size: size)
     return Page(number: i + 1, total: count, printed: printed ?? seen, source: .image, page: read)
   }
@@ -83,11 +105,16 @@ public final class PDFText {
   /// 切り抜きと回転を済ませた大きさ
   static func size(_ p: PDFPage) -> CGSize { p.bounds(for: .cropBox).applying(p.transform(for: .cropBox)).size }
 
+  /// 読む大きさか。壊れた・わざと作られた、途方もない大きさのページ(数の計算があふれる)は、空のページとする。
+  /// PDF のふつうの上限は 14,400pt。大きな図面は、それを超えることがある
+  static func isSane(_ s: CGSize) -> Bool { s.width >= 1 && s.height >= 1 && max(s.width, s.height) <= 1_000_000 }
+
   /// 字と、その枠。PDFKit が補った改行は、行の番号を進めるだけ。
   /// characterBounds(at:) は補った改行を数えず、番号が字とずれるので使わない。
   static func glyphs(_ p: PDFPage) -> [PDFLayout.Glyph] {
-    guard let s = p.string as NSString? else { return [] }
-    let t = p.transform(for: .cropBox), size = size(p), page = CGRect(origin: .zero, size: size)
+    let size = size(p)
+    guard isSane(size), let s = p.string as NSString? else { return [] }
+    let t = p.transform(for: .cropBox), page = CGRect(origin: .zero, size: size)
     var out: [PDFLayout.Glyph] = []
     var line = 0
     var i = 0
@@ -104,22 +131,43 @@ public final class PDFText {
         if page.contains(CGPoint(x: box.midX, y: box.midY)) { out.append(.init(text: c, box: box, line: line)) } // 切り抜きの外の字は見えていない
       }
     }
-    return out
+    return PDFLayout.dropDoubles(out)
+  }
+
+  /// ページの絵の、画素の数と長い辺の上限。1600 万画素で、絵1枚が 64MB
+  static let pixelLimit: CGFloat = 16_000_000
+  static let sideLimit: CGFloat = 16_000
+
+  /// ページを絵にするときの倍率(px/pt)。文字認識に要る細かさにし、大きいページは上限に収まるまで下げる。
+  static func imageScale(_ size: CGSize) -> CGFloat {
+    let long = max(size.width, size.height)
+    return min(4, max(Shot.readable, 2400 / long), sideLimit / long, (pixelLimit / (size.width * size.height)).squareRoot())
   }
 
   /// ページを絵にして、いまの読み取りで読む。
-  private static func readImage(_ p: PDFPage) async throws -> ReadPage {
-    let size = size(p), long = max(size.width, size.height)
-    guard long > 0, size.width >= 1, size.height >= 1 else { return ReadPage(vertical: false, lines: []) }
+  private func readImage(_ p: PDFPage) async throws -> ReadPage {
+    let size = Self.size(p), long = max(size.width, size.height)
+    guard Self.isSane(size) else { return ReadPage(vertical: false, lines: []) }
+    let scale = Self.imageScale(size)
+    // 上限で粗くなった絵を、そのまま渡すと読む前に広げ直される(Shot.enlarged)。k 倍に縮めた紙のページとして読み、箱だけを戻す
+    let k = min(1, scale / Shot.readable), paper = CGSize(width: size.width * k, height: size.height * k)
     // 本文の枠と書き方は、撮ったコマと同じくらいの粗さで見る(列の間の数え方がそれに合わせてある)
-    guard let small = image(p, size, scale: min(1, 600 / long)), let f = PageFrames.gray(small, scale: min(1, 600 / long)),
+    let rough = min(1, 600 / long)
+    guard let small = Self.image(p, size, scale: rough), let f = PageFrames.gray(small, scale: rough / k),
           let text = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)) else { return ReadPage(vertical: false, lines: []) }
-    let scale = min(4, max(1, 2400 / long))
-    guard let big = image(p, size, scale: scale) else { return ReadPage(vertical: text.vertical, lines: []) }
-    return try await PageReader.read(Shot(image: big, window: size, rect: CGRect(origin: .zero, size: size), scale: scale), text: text)
+    guard let big = Self.image(p, size, scale: scale) else { return ReadPage(vertical: text.vertical, lines: []) }
+    var page = try await PageReader.read(Shot(image: big, window: paper, rect: CGRect(origin: .zero, size: paper), scale: scale / k), text: text)
+    if k < 1 {
+      for i in page.lines.indices {
+        let b = page.lines[i].box
+        page.lines[i].box = CGRect(x: b.minX / k, y: b.minY / k, width: b.width / k, height: b.height / k)
+      }
+    }
+    return page
   }
 
-  private static func image(_ p: PDFPage, _ size: CGSize, scale: CGFloat) -> CGImage? {
+  /// notes: 注釈(線・書き込み)も描くか
+  static func image(_ p: PDFPage, _ size: CGSize, scale: CGFloat, notes: Bool = false) -> CGImage? {
     let w = max(1, Int(size.width * scale)), h = max(1, Int(size.height * scale))
     guard let c = CGContext(
       data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -129,6 +177,7 @@ public final class PDFText {
     c.fill(CGRect(x: 0, y: 0, width: w, height: h))
     c.interpolationQuality = .high
     c.scaleBy(x: scale, y: scale)
+    p.displaysAnnotations = notes // 字を読むときは、本人やほかの人が書き足した注釈の字を入れない
     p.draw(with: .cropBox, to: c)
     return c.makeImage()
   }
@@ -170,6 +219,43 @@ enum PDFLayout {
       g.text.unicodeScalars.contains { $0 == "\u{FFFD}" || [.privateUse, .control, .unassigned, .surrogate].contains($0.properties.generalCategory) }
     }
     return Double(broken) <= Double(gs.count) * brokenShare
+  }
+
+  /// 太字に見せるために、少しずらして重ねて描いた字を、1つにする。
+  /// PDFKit は、重ねた2回目の書き出しの字だけ、枠をおかしく返す(幅がほぼ 0・前の字から引き延ばした幅)。
+  /// そこで、枠の重なりで見つけた並びを、同じ間隔で字が同じところまで、頭へさかのぼる。
+  static func dropDoubles(_ gs: [Glyph]) -> [Glyph] {
+    struct Cell: Hashable { var text: String, x: Int, y: Int } // ページ全部と比べないよう、4pt のます目に分けて持つ
+    var cells: [Cell: [Int]] = [:]
+    var twin = [Int?](repeating: nil, count: gs.count)
+    for (n, g) in gs.enumerated() {
+      let b = g.box, x = Int(b.midX / 4), y = Int(b.midY / 4)
+      // 続けて並ぶ同じ字(「ああ」「ll」)は、ほぼ1字分離れている。縦書きで横に寝た英字は、細い字でも枠が全角の大きさで返るので、縦は狭く見る
+      let dx = min(4, b.width * 0.35), dy = min(4, b.height * 0.15)
+      find: for i in x - 1...x + 1 {
+        for j in y - 1...y + 1 {
+          twin[n] = cells[Cell(text: g.text, x: i, y: j)]?.first { abs(gs[$0].box.midX - b.midX) < dx && abs(gs[$0].box.midY - b.midY) < dy }
+          if twin[n] != nil { break find }
+        }
+      }
+      if twin[n] == nil { cells[Cell(text: g.text, x: x, y: y), default: []].append(n) }
+    }
+    var drop = Set<Int>()
+    var i = 0
+    while i < gs.count {
+      guard let t = twin[i] else {
+        i += 1
+        continue
+      }
+      let apart = i - t
+      var start = i, end = i + 1
+      while end < gs.count, twin[end] == end - apart { end += 1 }
+      // 1回目の並びより長くはさかのぼらない
+      while start > apart, end - start < apart, gs[start - 1].line == gs[i].line, gs[start - 1].text == gs[start - 1 - apart].text { start -= 1 }
+      drop.formUnion(start..<end)
+      i = end
+    }
+    return gs.indices.filter { !drop.contains($0) }.map { gs[$0] }
   }
 
   // MARK: 端の番号と柱
@@ -283,11 +369,12 @@ enum PDFLayout {
     return down > right
   }
 
-  /// ふりがなを外す: 本文の字よりはっきり小さく、本文の字のすぐ脇(縦書きは横・横書きは上下)にある字。
+  /// ふりがなを外す: 本文の字よりはっきり小さく、本文の字のすぐ脇(縦書きは右・横書きは上)にある字。
   /// 列の中に組まれた小さい数字(縦中横)や、離れて並ぶ注は外さない。
   static func dropRuby(_ gs: [Glyph], vertical: Bool) -> (body: [Glyph], ruby: Int) {
     let side = { (g: Glyph) in min(g.box.width, g.box.height) }
-    let em = median(gs.filter { isWide($0.text) }.map(side))
+    // 本文の字の大きさ。数ではなく、占める広さで決める(総ルビでは、ふりがなのほうが字の数が多い)
+    let em = byArea(gs.filter { isWide($0.text) }.map(side))
     guard em > 0 else { return (gs, 0) }
     let big = gs.filter { side($0) >= em * rubySize }.sorted { $0.box.minY < $1.box.minY }
     var body: [Glyph] = []
@@ -297,7 +384,7 @@ enum PDFLayout {
         continue
       }
       let beside = big.contains { b in
-        let d = vertical ? abs(g.box.midX - b.box.midX) : abs(g.box.midY - b.box.midY)
+        let d = vertical ? g.box.midX - b.box.midX : b.box.midY - g.box.midY // ふりがなは、縦書きでは右・横書きでは上
         // 長いふりがなは、親の字の前後に1字分までかかる
         let along = vertical ? g.box.midY > b.box.minY - em && g.box.midY < b.box.maxY + em : g.box.midX > b.box.minX - em && g.box.midX < b.box.maxX + em
         return along && d > em * 0.55 && d <= em * 0.95
@@ -305,6 +392,13 @@ enum PDFLayout {
       if !beside { body.append(g) }
     }
     return (body, gs.count - body.count)
+  }
+
+  /// 大きさの、広さで重みを付けた中央値
+  private static func byArea(_ sides: [CGFloat]) -> CGFloat {
+    let sorted = sides.sorted(), half = sorted.reduce(0) { $0 + $1 * $1 } / 2
+    var sum: CGFloat = 0
+    return sorted.first { sum += $0 * $0; return sum >= half } ?? 0
   }
 
   /// 仮名・漢字などの、幅の広い字か

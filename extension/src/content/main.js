@@ -37,7 +37,7 @@ const {
   TURN_FX_MODE_KEY,
 } = await mod('src/core/config.js');
 const { difficultyOf, weightedSample } = await mod('src/content/difficulty.js');
-const { quizOdds } = await mod('src/content/draw.js');
+const { lateTrivia, quizOdds } = await mod('src/content/draw.js');
 const { createPageSampler } = await mod('src/content/page-sample.js');
 const { createOverlay, setTextColumn, setDemoTheta, setDemoEnabled } =
   await mod('src/content/overlay.js');
@@ -1108,6 +1108,23 @@ function maybePageEvent() {
   }
 }
 
+/** 作っている間に予定が替わったうんちく。1回めくられただけなら「さっきのページの」として出す(#106)。 */
+function lateItem(item) {
+  const fate = () => {
+    const now = Date.now();
+    const free =
+      !paced && !stopped && !stage.modalOpen && !document.hidden && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
+    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free });
+  };
+  if (fate() === 'carry') {
+    carry = item;
+    return;
+  }
+  setTimeout(() => {
+    if (fate() === 'show') showTrivia(item, { from: 'prev', side: bearSide(null) });
+  }, PAGE_EVENTS.delayMs);
+}
+
 function cancelPaced() {
   if (paced?.timer) clearTimeout(paced.timer);
   paced = null;
@@ -1155,8 +1172,7 @@ function schedulePaced(talk, est) {
     }
     if (!item || stopped) return;
     if (paced !== mine) {
-      // 作っている間にめくられた。次のめくりで「さっきのページの」として出す
-      carry = item;
+      lateItem(item);
       return;
     }
     const { words } = wordsUntil(item.term);
@@ -1620,7 +1636,7 @@ function onMessage(msg) {
         console.warn(`[よみりん] ${pageTurns} 回めくったのに、読む速さの標本(page_read)を一つも送っていません(#65)`);
       }
     }
-    cancelPaced(); // 前のページの予定は捨てる(作りかけのうんちくは carry に回る)
+    cancelPaced(); // 前のページの予定は捨てる(作りかけのうんちくは lateItem が決める)
     stage.dismissCorner(); // さっきのページのうんちくは引っ込める
     maybePageShower();
     maybePageEvent();

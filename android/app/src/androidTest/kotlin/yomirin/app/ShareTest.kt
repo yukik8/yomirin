@@ -82,6 +82,7 @@ class ShareTest {
     page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
     runBlocking { shell.choose(pages, "めくりの試しの本") }
     shell.onFoundForTest = { found += it }
+    shell.capture.shareable = true // Android 14 でも、許しの画面から先を通す
     WatchService.set(app, true)
     openPages(hide = false)
     waitFor("読書アプリが前だと分かる") { shell.state.value.run { watching && front == pages.name } }
@@ -91,6 +92,7 @@ class ShareTest {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
     shell.capture.takesWholeForTest = false
+    shell.capture.shareable = Build.VERSION.SDK_INT >= 35
     sh("cmd statusbar collapse")
     shell.capture.onRowForTest = null
     ui.pressHome()
@@ -160,7 +162,7 @@ class ShareTest {
     main { shell.overlay.evaluate("document.documentElement.style.background = 'black'") }
     SystemClock.sleep(1_500)
     val shot = inst.uiAutomation.takeScreenshot()
-val real = shot.getPixel(shot.width / 4, shot.height * 9 / 10)
+    val real = shot.getPixel(shot.width / 4, shot.height * 9 / 10)
     assertTrue("本物の画面に、塗った絵が出ていない ${Integer.toHexString(real)}", android.graphics.Color.luminance(real) < 0.1)
     return PageFrames.change(before, shell.capture.seen!!, body).also { Log.i("FLOW", "塗って変わった割合 $it") }
   }
@@ -364,6 +366,34 @@ val real = shot.getPixel(shot.width / 4, shot.height * 9 / 10)
     SystemClock.sleep(2_000)
     assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
     assertEquals("active", session()!!.getString("state"))
+  }
+
+  @Test fun たずねない端末では_共有の画面を出さず_時間と離脱だけで計測する() {
+    shell.capture.shareable = false // Android 14 はこの形(ScreenCapture の初めの値)
+    app.startActivity(ShareActivity.intent(app))
+    assertNull("共有をたずねた", ui.wait(Until.findObject(By.text(Pattern.compile("A single app|Start now|Cancel"))), 4_000))
+    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    SystemClock.sleep(2_000)
+    assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
+    assertEquals("active", session()!!.getString("state"))
+    ui.pressHome()
+    waitFor("離れた") { session()!!.getString("state") == "escaped" }
+  }
+
+  @Test fun Android14では_はじめからたずねない() {
+    assertEquals(Build.VERSION.SDK_INT >= 35, ScreenCapture(app, onEvents = {}, onSharing = {}, onChecked = {}).shareable)
+  }
+
+  /** Android 14 は、写し始める瞬間に画面が消えていると、全体の共有でも「相手が見えない」と言ったままになる。 */
+  @Test fun 写し始めに画面が消えていても_Android14では撮らない() {
+    assumeTrue("Android 14 だけの道", Build.VERSION.SDK_INT < 35)
+    refused {
+      sh("input keyevent SLEEP")
+      SystemClock.sleep(1_500)
+      sh("input keyevent WAKEUP")
+      sh("wm dismiss-keyguard")
+    }
   }
 
   @Test fun 許しをもらっても計測を始めなければ_手放す() {

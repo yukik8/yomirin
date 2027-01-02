@@ -17,6 +17,14 @@ test('画面の絵を受け取るのは ScreenCapture.kt だけ。許しに触�
   assert.deepEqual(users(/MediaProjection/), ['ScreenCapture.kt', 'ShareActivity.kt', 'WatchService.kt']);
 });
 
+test('共有のしかたを見分けきれない Android 14 では、共有をたずねない', () => {
+  const of = (name) => kotlin.find(([f]) => f === name)[1];
+  assert.match(of('ScreenCapture.kt'), /var shareable = Build\.VERSION\.SDK_INT >= 35\n/);
+  assert.match(of('ShareActivity.kt'), /if \(!shell\.capture\.shareable\) return finish\(\)\s+if \(saved == null\) startActivityForResult/);
+  assert.deepEqual(users(/shareable\s*=/), ['ScreenCapture.kt']); // 替えるのはテストだけ
+  assert.deepEqual(users(/createScreenCaptureIntent/), ['ShareActivity.kt']);
+});
+
 test('絵をファイルにもログにも出す手段を持たない', () => {
   assert.deepEqual(users(/Bitmap|MediaCodec|MediaRecorder|MediaStore/), []);
   const s = kotlin.find(([f]) => f === 'ScreenCapture.kt')[1];

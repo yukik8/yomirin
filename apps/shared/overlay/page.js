@@ -4,6 +4,7 @@
 // 縦書き: 列の幅の中央値を1字の大きさとし、列の上の端が1字の 0.6 倍以上下がっていれば字下げ = 段落の始まり。
 //         前の列が下の端より 1.5 字以上手前で終わっていれば、次の列から新しい段落。
 //         ふつうより 1.3 倍以上太い列は見出しの字(段落を分ける)。
+//         段落の番号(p)が付いていれば(EPUB を字のまま取ったとき)、位置では分けずに、それを使う。
 // 横書き: 文書読み取りの段落(p)ごと。ふつうより 1.3 倍以上高い行は見出しの字。
 // 見出し: ページの最初の2段落のうち、大きい字の 30 字以内の段落(拡張の chapterHeading と同じ目安)。
 
@@ -41,6 +42,7 @@ export function parsePage(page) {
     let start;
     if (!cur) start = true;
     else if (big(l) !== big(prev)) start = true;
+    else if (Number.isFinite(l.p) && Number.isFinite(prev.p)) start = l.p !== prev.p;
     else if (vertical) start = l.top - head >= em * 0.6 || foot - prev.b >= em * 1.5;
     else start = l.p !== prev.p;
     if (start) {

@@ -11,6 +11,8 @@ import { SERVER } from '../../extension/src/core/config.js';
 import { acceptQuiz, acceptTrivia, looksLikeSound, pickTerms, sharesTermWith } from '../../extension/src/core/ai.js';
 
 const terms = JSON.parse(readFileSync(new URL('../fixtures/terms.json', import.meta.url), 'utf8'));
+// サーバの返事の見本。サーバのテスト(test_main.py)も、この形で返すことを確かめる
+const reply = JSON.parse(readFileSync(new URL('../fixtures/trivia-reply.json', import.meta.url), 'utf8'));
 
 describe('looksLikeSound(サーバの _looks_like_sound と同じ表で確かめる)', () => {
   for (const w of terms.sound) test(`「${w}」は擬音らしい`, () => assert.equal(looksLikeSound(w), true));
@@ -70,6 +72,10 @@ describe('acceptTrivia: うんちくの出力を検める', () => {
     assert.deepEqual(acceptTrivia(good), { text: good.text, term: good.term });
     assert.equal(acceptTrivia({ ...good, sure: false }), null);
     assert.equal(acceptTrivia({ ...good, sure: 'true' }), null);
+  });
+
+  test('サーバの返事の形(sure を外したもの)を通す', () => {
+    assert.deepEqual(acceptTrivia(reply.trivia), reply.trivia);
   });
 
   test('空・90字超・擬音らしい語は捨てる', () => {

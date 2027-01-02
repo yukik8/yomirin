@@ -27,6 +27,8 @@ public final class AppModel {
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
+  /// 開いている本の窓(ファイルの場所ごとに1つ)
+  private var books: [URL: BookWindowController] = [:]
   private var watchdogTimer: Timer?
   public var front: FrontState { driver.front }
   public var measuring: Bool { driver.measuring }
@@ -113,6 +115,7 @@ public final class AppModel {
   public func end() async { await driver.end() }
 
   private func started(_ r: SessionDriver.Start) -> String? {
+    if case .started = r {} else { Self.debug("始めなかった: \(r)") } // 試験の合図から始めると、下の一言は画面に出ない
     switch r {
     case .started, .busy: return nil
     case .needsOnboarding:
@@ -121,8 +124,7 @@ public final class AppModel {
     case .noBook: return "本を前に出してから「読む」を押してください"
     case .unreadable: return "本の書名を読めなかったので、始めませんでした。書名とページの表示が見えるページを開いてから、もう一度どうぞ"
     case .noPermission: return "画面収録の許可がないので、始められませんでした。メニューから許可してください"
-    case .failed(let e):
-      Self.debug("始められない: \(e)")
+    case .failed:
       return "始められませんでした"
     }
   }
@@ -140,6 +142,31 @@ public final class AppModel {
     w.onClose = { [weak self] in self?.pages[page] = nil }
     pages[page] = w
     w.show()
+  }
+
+  /// 本人が選んだ PDF を、よみりんの窓で開く(まだ計測はしない)。返すのは、開けなかったときに本人に見せる一言。
+  public func openBook(_ url: URL) async -> String? {
+    let key = url.resolvingSymlinksInPath()
+    if let w = books[key] {
+      w.open()
+      return nil
+    }
+    do {
+      let book = try await PDFBook.open(url)
+      if books[key] == nil { // 開いている間に、もう一度選んだ
+        let w = BookWindowController(book)
+        w.onClose = { [weak self] in self?.books[key] = nil }
+        books[key] = w
+      }
+      books[key]?.open()
+      return nil
+    } catch PDFText.Refused.locked {
+      return "合言葉のかかった PDF は開けません"
+    } catch PDFText.Refused.copyForbidden {
+      return "写しを禁じている PDF なので、開けません"
+    } catch {
+      return "読めないファイルでした"
+    }
   }
 
   /// 拡張の書き出し(JSON)を取り込む。本人が選んだファイルだけを読む(サンドボックスの user-selected)。

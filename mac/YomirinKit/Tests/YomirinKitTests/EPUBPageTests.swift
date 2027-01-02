@@ -202,6 +202,54 @@ struct EPUBPageTests {
     #expect(cut > 0)
   }
 
+  /// 絵を count 回、? だけ変えて頼む章。絵は広げるのに少しかかる 1MB
+  final class Heavy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0, onMain = false
+    let count: Int
+    init(_ n: Int) { count = n }
+    var state: (calls: Int, onMain: Bool) { lock.withLock { (calls, onMain) } }
+    func find(_ path: String) -> EPUBPage.Resource? {
+      if path == "b.png" {
+        lock.withLock { calls += 1; onMain = onMain || Thread.isMainThread }
+        Thread.sleep(forTimeInterval: 0.03)
+        return .init(data: Data(count: 1 << 20), mime: "image/png")
+      }
+      let imgs = path == "a.xhtml" ? (0..<count).map { "<img src=\"b.png?\($0)\" alt=\"\"/>" }.joined() : ""
+      return .init(data: Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p id=\"p\">\(path)</p>\(imgs)</body></html>".utf8), mime: "application/xhtml+xml")
+    }
+  }
+
+  @Test("同じ絵を何度も頼む章: 画面の列を止めず、返す量の上限で広げるのをやめる。次のページでは、また返す")
+  func heavy() async throws {
+    let h = Heavy(60), e = try await EPUBPage.open(h.find, limit: .seconds(300), size: 10 << 20)
+    try await e.show("a.xhtml")
+    #expect((5...11).contains(h.state.calls) && !h.state.onMain, "\(h.state)")
+    #expect(try await e.run("return document.getElementById('p').textContent") as? String == "a.xhtml")
+    let before = h.state.calls
+    try await e.show("a.xhtml")
+    #expect(h.state.calls > before)
+    #expect(EPUBPage.sizeLimit == 256 << 20)
+  }
+
+  @Test("時間切れのあと・次のページを頼んだあとは、前のページのものを広げない")
+  func heavyStops() async throws {
+    let h = Heavy(200), e = try await EPUBPage.open(h.find, limit: .milliseconds(600))
+    await #expect(throws: EPUBPage.Refused.tooLong) { try await e.show("a.xhtml") }
+    let cut = h.state.calls
+    try await Task.sleep(for: .seconds(1))
+    #expect(h.state.calls <= cut + 1 && cut < 200)
+    let h2 = Heavy(200), e2 = try await opened(h2.find)
+    let first = Task { try await e2.show("a.xhtml") }
+    for _ in 0..<1200 where h2.state.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    try await e2.show("b.xhtml")
+    await #expect(throws: CancellationError.self) { try await first.value }
+    let left = h2.state.calls
+    try await Task.sleep(for: .seconds(1))
+    #expect(h2.state.calls <= left + 1 && left < 200)
+    #expect(try await e2.run("return document.getElementById('p').textContent") as? String == "b.xhtml")
+  }
+
   @Test("止める決まりを組めなければ、開かない")
   func noRules() async {
     await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{", limit: .seconds(20)) }
@@ -264,13 +312,13 @@ struct EPUBPageTests {
   func missing() async throws {
     let e = try await opened { ["a.xhtml", "../a.xhtml", "b/../../a.xhtml"].contains($0) ? .init(data: Data("<html xmlns='http://www.w3.org/1999/xhtml'><body/></html>".utf8), mime: "application/xhtml+xml") : nil }
     try await e.show("a.xhtml")
-    for p in ["none.xhtml", "", "../a.xhtml", "b/../../a.xhtml"] {
+    for p in ["none.xhtml", "", "../a.xhtml", "b/../../a.xhtml", "b/../a.xhtml", "./a.xhtml", "a.xhtml?"] {
       await #expect(throws: EPUBPage.Refused.notShown) { try await e.show(p) }
     }
     let f = EPUBPage.Files(id: "one", source: { _ in .init(data: Data(), mime: "text/plain") }, headers: [:])
-    #expect(f.find(URL(string: "yomirin-epub://one/a")!) != nil)
-    #expect(f.find(URL(string: "yomirin-epub://two/a")!) == nil)
-    #expect(f.find(URL(string: "yomirin://one/a")!) == nil)
+    #expect(f.path(URL(string: "yomirin-epub://one/a")!) != nil)
+    #expect(f.path(URL(string: "yomirin-epub://two/a")!) == nil)
+    #expect(f.path(URL(string: "yomirin://one/a")!) == nil)
   }
 
   @Test("何も残さず、開くたびに別の id になる")
