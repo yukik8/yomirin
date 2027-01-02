@@ -25,8 +25,15 @@ final class LocalServer: Sendable {
   private let listener: NWListener
   private let heard = Mutex<[String]>([])
   var requests: [String] { heard.withLock { $0 } }
+  private let met = Mutex(0)
+  /// つながれた回数(何も頼まずにつなぐだけのものも数える)
+  var connections: Int { met.withLock { $0 } }
 
-  init() throws {
+  /// 道ごとに返す中身(無ければ空)
+  private let files: [String: String]
+
+  init(_ files: [String: String] = [:]) throws {
+    self.files = files
     let p = NWParameters.tcp
     p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     listener = try NWListener(using: p)
@@ -34,6 +41,7 @@ final class LocalServer: Sendable {
 
   func start() async throws -> UInt16 {
     listener.newConnectionHandler = { [weak self] c in
+      self?.met.withLock { $0 += 1 }
       c.start(queue: .global())
       self?.read(c, Data())
     }
@@ -71,7 +79,8 @@ final class LocalServer: Sendable {
       }
       self?.heard.withLock { $0.append(head) }
       let reply = head.hasPrefix("POST /from ") ? "307 Temporary Redirect\r\nLocation: /to" : "200 OK"
-      c.send(content: Data("HTTP/1.1 \(reply)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in c.cancel() })
+      let body = self?.files[head.split(separator: " ").dropFirst().first.map(String.init) ?? ""] ?? ""
+      c.send(content: Data("HTTP/1.1 \(reply)\r\nContent-Length: \(body.utf8.count)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n\(body)".utf8), completion: .contentProcessed { _ in c.cancel() })
     }
   }
 }
@@ -113,7 +122,7 @@ struct ServerFetchTests {
     defer { server.stop() }
     let r = try await ServerFetch.exchange(
       URL(string: "http://127.0.0.1:\(port)/from")!,
-      ["method": "POST", "headers": ["content-type": "application/json", "user-agent": "Mozilla/5.0"], "body": "{}"],
+      ["method": "POST", "headers": ["content-type": "application/json", "user-agent": "Mozilla/5.0", "accept-language": "de"], "body": "{}"],
       session: URLSession(configuration: .ephemeral), userAgent: "Yomirin/0.1.0"
     )
     #expect(r["status"] as? Int == 200)

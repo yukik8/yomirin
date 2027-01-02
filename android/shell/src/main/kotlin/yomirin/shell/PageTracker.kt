@@ -100,6 +100,9 @@ class PageTracker(private val insets: BodyInsets) {
   private var oddCount = 0
   private val detector = TurnDetector()
 
+  /** 下の帯のページの番号が、最後のページか(渡す側が入れる)。 */
+  var atEnd = false
+
   /** いまの本文の枠(まだ測っていなければ null)。 */
   var rect: TextRect? = null
     private set
@@ -138,7 +141,7 @@ class PageTracker(private val insets: BodyInsets) {
     get() {
       val p = prev ?: return null
       val bg = background?.takeIf { it >= 128 } ?: return null
-      return PageFrames.isDimmed(p, bg, insets)
+      return PageFrames.isDimmed(p, base, bg, insets, top = false)
     }
 
   /** 下の帯のページの表示が、最後に確かめたページから少し進んだ(戻った)。画面の字も替わっていれば、めくりとして出す。 */
@@ -171,6 +174,16 @@ class PageTracker(private val insets: BodyInsets) {
     val before = base
     base = frame
     return before == null || frame == null || isTurn(before, frame)
+  }
+
+  /**
+   * めくりと見つけたコマは一覧で、確かめる1枚を撮ったときにはもう閉じていたか: ページの番号が前のまま([samePlace])・コマの上の帯の
+   * 明るさが前に確かめたページと違う・撮った直後にはもうそのコマでない([still] でない)、の3つがそろったとき。
+   * そうなら forget し、次に落ち着いたコマを、前に確かめたページと比べて決める。
+   */
+  fun wasList(frame: GrayFrame?, samePlace: Boolean, still: Boolean): Boolean {
+    val before = base
+    return samePlace && !still && before != null && frame != null && PageFrames.topChanged(before, frame, insets)
   }
 
   /** 書き方を決め直す(違う向きの画面が、始めた本のページだと確かめられた)。次に落ち着いたコマで決め、ページとして出す。 */
@@ -289,7 +302,7 @@ class PageTracker(private val insets: BodyInsets) {
     if (!isPage(frame)) {
       // 読書アプリの一覧や読み終えた画面に替わった(そこから同じページに戻ったのは数えない)
       if (!changed || shows(frame)) return emptyList()
-      return listOf(Event.Other(sideways = PageFrames.isPage(frame, insets, vertical = null, background = background, last = pageFrame)))
+      return listOf(Event.Other(sideways = !isCovered(frame) && PageFrames.isPage(frame, insets, vertical = null, background = background, last = pageFrame)))
     }
     val out = ArrayList<Event>()
     PageFrames.textRect(frame, insets)?.let { seen ->
@@ -332,7 +345,14 @@ class PageTracker(private val insets: BodyInsets) {
     } else {
       oddCount = 0
     }
-    return PageFrames.isPage(frame, insets, vertical, background, last = pageFrame)
+    // 読み終えた画面に明るい札が大きく重なると、いちばん多い明るさは本と同じになる
+    return !isCovered(frame) && PageFrames.isPage(frame, insets, vertical, background, last = pageFrame)
+  }
+
+  /** 本のページを暗く覆った画面か。途中のページでは、上の帯まで暗いときだけ(両端が灰色のページを落とさない)。 */
+  private fun isCovered(frame: GrayFrame): Boolean {
+    val bg = background?.takeIf { it >= 128 } ?: return false
+    return PageFrames.isDimmed(frame, base, bg, insets, top = !atEnd) == true
   }
 
   companion object {

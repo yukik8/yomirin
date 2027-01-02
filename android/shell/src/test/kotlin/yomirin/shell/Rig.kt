@@ -16,7 +16,20 @@ class JdbcSql : Sql, Closeable {
   /** true を返した文は失敗させる(読むのを失敗させるとき。書くほうは SQL のトリガーでもできる)。 */
   var refuses: (statement: String, params: JSONArray) -> Boolean = { _, _ -> false }
 
-  override fun execute(statement: String, params: JSONArray, all: Boolean): Any = if (refuses(statement, params)) error("読めない") else db.prepareStatement(statement).use { st ->
+  override var inTransaction = false
+    private set
+
+  override fun execute(statement: String, params: JSONArray, all: Boolean): Any {
+    if (refuses(statement, params)) error("読めない")
+    return run(statement, params, all).also {
+      when (statement.trim().uppercase()) {
+        "BEGIN", "BEGIN IMMEDIATE" -> inTransaction = true
+        "COMMIT", "ROLLBACK" -> inTransaction = false
+      }
+    }
+  }
+
+  private fun run(statement: String, params: JSONArray, all: Boolean): Any = db.prepareStatement(statement).use { st ->
     for (i in 0 until params.length()) when (val v = SqlValue.of(params.get(i))) {
       SqlValue.Null -> st.setObject(i + 1, null)
       is SqlValue.Whole -> st.setLong(i + 1, v.value)
@@ -40,7 +53,8 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   val kindle = ReadingApp("kindle", setOf("test.kindle"))
   val play = ReadingApp("play_books", setOf("test.play"))
   val apps = ReadingApps(listOf(kindle, play))
-  val books = BookChoice(sql, apps)
+  val shared = SharedSql(sql)
+  val books = BookChoice(shared, apps)
   val asked = ArrayList<String>()
   val logs = ArrayList<String>()
   val prompts = ArrayList<Book?>()
@@ -62,7 +76,7 @@ class Rig(val sql: JdbcSql = JdbcSql()) : Closeable {
   val core: CoreHost = CoreHost(thread.asCoroutineDispatcher(), { logs += it }) { method, args ->
     asked += method
     when (method) {
-      "sql" -> sql.execute(args.getString(0), args.getJSONArray(1), args.getString(2) == "all")
+      "sql" -> shared.core(args.getString(0), args.getJSONArray(1), args.getString(2) == "all")
       "idleSeconds" -> clock.seconds()
       "windowAlive" -> true
       "overlay.attach" -> if (attachFails) error("重ねる窓を出せない") else driver.attach(args.getInt(0))
