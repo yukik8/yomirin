@@ -38,6 +38,9 @@ public enum ServerFetch {
     }
   }
 
+  /// サーバへ名乗る名前。付けないと、macOS が CFNetwork と Darwin の版(OS の版が分かる)を付けて送る
+  static let userAgent = "Yomirin/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")"
+
   /// { url, method, headers, body } → { status, headers, body }
   @MainActor
   public static func perform(_ req: [String: Any], session: URLSession = .shared) async throws -> [String: Any] {
@@ -51,9 +54,18 @@ public enum ServerFetch {
       url = c.url ?? url
     }
     #endif
+    return try await exchange(url, req, session: session, userAgent: userAgent)
+  }
+
+  /// 送って返事を受け取る。送り先は perform が確かめてある。
+  @MainActor
+  static func exchange(_ url: URL, _ req: [String: Any], session: URLSession, userAgent: String) async throws -> [String: Any] {
     var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
     r.httpMethod = (req["method"] as? String ?? "GET").uppercased()
     for (k, v) in req["headers"] as? [String: String] ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
+    // 何も決めないと付く、端末のこと(OS の版・本人が選んだ言語の一覧)を送らない
+    r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+    r.setValue("ja", forHTTPHeaderField: "Accept-Language")
     if let body = req["body"] as? String { r.httpBody = Data(body.utf8) }
     r.httpShouldHandleCookies = false
     let (data, response) = try await session.data(for: r, delegate: SameServer(url))
