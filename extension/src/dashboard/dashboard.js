@@ -24,6 +24,7 @@ import {
 } from '../core/config.js';
 import { bearImg, showBear } from '../content/bear.js';
 import { buildMirror } from '../core/mirror.js';
+import { wipeStatus } from './wipe-status.js';
 import { buildKpi } from '../core/kpi.js';
 import {
   buildBookshelf,
@@ -795,9 +796,13 @@ function drawStabilityReport(r) {
 $('wipe').addEventListener('click', async () => {
   if (!confirm('計測・読書メモリ・クイズ・θの状態をすべて消します。サーバに送った使われ方の要約も消します。元に戻せません。')) return;
   if (!confirm('本当に消しますか?(エクスポートしていない記録は失われます)')) return;
-  await send(Msg.WIPE_ALL);
-  await refreshTelemetryUI();
+  $('wipe').disabled = true;
   telemetryStatus('');
+  const res = await send(Msg.WIPE_ALL).catch(() => null);
+  $('wipe').disabled = false;
+  // 先に伝える。記録の置き場が壊れていると、下の描き直しも失敗しうる
+  telemetryStatus(wipeStatus(res));
+  await refreshTelemetryUI();
   await render();
 });
 
