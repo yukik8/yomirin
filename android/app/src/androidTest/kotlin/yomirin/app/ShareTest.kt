@@ -99,6 +99,7 @@ class ShareTest {
     shell.onFoundForTest = null
     shell.capture.takesWholeForTest = false
     shell.capture.holdForTest = false
+    shell.lateForTest = false
     shell.capture.shareable = Build.VERSION.SDK_INT >= 35
     sh("cmd statusbar collapse")
     shell.capture.onRowForTest = null
@@ -462,6 +463,30 @@ class ShareTest {
   }
 
   @Test fun 設定アプリが選ばれたら_手放して知らせ_計測は続く() = wrongApp(open = { sh("am start -a android.settings.SETTINGS") })
+
+  @Test fun 選んだ設定アプリへ移っても_その絵から見つけたことを渡さない() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    sh("am start -a android.settings.SETTINGS")
+    SystemClock.sleep(1_500)
+    ask()
+    waitFor("共有を持った") { shell.sharing.value }
+    shareScreenGone()
+    openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
+    start()
+    SystemClock.sleep(1_000)
+    shell.lateForTest = true // 離れたと分かるまでの1秒ほどを、のばす
+    val before = shell.capture.received
+    sh("am start -a android.settings.SETTINGS")
+    waitFor("設定アプリの絵が届く") { shell.capture.received > before }
+    SystemClock.sleep(3_000)
+    shell.lateForTest = false
+    waitFor("離れた") { session()!!.getString("state") == "escaped" }
+    SystemClock.sleep(1_000)
+    assertEquals("違うアプリの絵から見つけたことを渡した", emptyList<PageTracker.Event>(), synchronized(found) { found.toList() })
+    openPages()
+    waitFor("違うアプリだと気づいて手放す", 12_000) { !shell.sharing.value }
+  }
 
   @Test fun よみりん自身が選ばれたら_手放して知らせ_計測は続く() = wrongApp(pick = {
     // 直前に使ったアプリの所には並ばない。下の、全部のアプリの一覧にある

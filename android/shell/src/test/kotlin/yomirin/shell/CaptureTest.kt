@@ -91,7 +91,9 @@ class CaptureTest {
     open()
     assertFalse(gate.wrong(holding = true))
     up += CaptureGate.HELD_MS
+    gate.reading(true)
     assertFalse(gate.wrong(holding = true))
+    assertTrue(gate.right)
     gate.visible(false)
     up += 60_000
     assertFalse(gate.wrong(holding = false))
@@ -99,6 +101,37 @@ class CaptureTest {
     assertFalse(gate.wrong(holding = false))
     up += CaptureGate.WRONG_MS
     assertTrue("前の共有の絵を数えた", gate.wrong(holding = false))
+  }
+
+  @Test fun `前のアプリを読み直すまでは、絵を持ち続けても、始めた読書アプリの共有だと決めない`() {
+    open()
+    assertFalse(gate.wrong(holding = true))
+    up += CaptureGate.HELD_MS - 1
+    gate.reading(true)
+    up += 60_000
+    assertFalse(gate.wrong(holding = true))
+    assertFalse("絵を持った直後の答えで決めた", gate.right)
+    gate.reading(true)
+    gate.visible(false) // 見回りの間に、見えなくなってまた見えた
+    gate.visible(true)
+    assertFalse(gate.wrong(holding = true))
+    assertFalse("見えなくなる前から持っていたことにした", gate.right)
+    up += CaptureGate.HELD_MS
+    gate.reading(true)
+    gate.wrong(holding = true)
+    assertTrue(gate.right)
+  }
+
+  @Test fun `大きさが替わったら、初めの1枚から待ち直す`() {
+    open()
+    assertFalse(gate.wrong(holding = false))
+    up += CaptureGate.WRONG_MS - 400
+    assertFalse(gate.wrong(holding = true))
+    up += 400
+    gate.resized()
+    assertFalse("大きさが替わっただけで、正しいアプリを手放した", gate.wrong(holding = false))
+    up += CaptureGate.WRONG_MS
+    assertTrue(gate.wrong(holding = false))
   }
 
   @Test fun `「見えない」という知らせより先に1枚届いても、違うアプリだと気づく`() {
@@ -188,7 +221,10 @@ class CaptureTest {
     return GrayFrame(200, 160, px, 0.5)
   }
 
-  private fun show(p: CaptureGate.Pass, n: Int, times: Int = 2) = repeat(times) {
+  /** [read]: 見回りの間に、始めた読書アプリが前だと読み直しているか。 */
+  private fun show(p: CaptureGate.Pass, n: Int, times: Int = 2, read: Boolean = true) = repeat(times) {
+    if (read && gate.open) gate.reading(true)
+    gate.wrong(holding = gate.shooting)
     watcher.step(p, page(n), up)
     up += PageWatcher.INTERVAL_MS
   }
@@ -209,6 +245,27 @@ class CaptureTest {
     gate.reading(true)
     show(p, 4, 7)
     assertEquals(2 to 4, turns() to pages())
+  }
+
+  @Test fun `始めた読書アプリの共有だと決まるまで、見つけたことを渡さない`() {
+    val p = open()
+    show(p, 0, 7, read = false) // ほかのアプリへ移ったが、離れたとまだ分かっていない
+    assertEquals("決まる前に渡した", 0, seen.size)
+    gate.reading(false)
+    show(p, 0, 1)
+    gate.reading(true)
+    show(p, 1, 2)
+    assertEquals(0, seen.size)
+    show(p, 1, 5)
+    assertEquals("決まる前に見つけたものが混ざった", 0 to 1, turns() to pages())
+  }
+
+  @Test fun `決まる前に見つけたページは、決まったら渡す`() {
+    val p = open()
+    show(p, 0, 2)
+    assertEquals(0, seen.size)
+    show(p, 0, 5)
+    assertEquals(0 to 1, turns() to pages())
   }
 
   @Test fun `次の計測は、前の計測のページと比べない`() {
