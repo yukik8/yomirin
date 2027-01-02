@@ -497,15 +497,16 @@ struct EPUBPageTests {
       return ["169.254.\(n[0].0).\(n[0].1)", "\(0xa9fe_0000 + n[1].0 << 8 + n[1].1)", "0xa9fe\(hex[2])", "[::ffff:169.254.\(n[3].0).\(n[3].1)]", "[fe80::\(hex[4]):1]"]
     }
     let ports = Array(Set((0..<40).map { _ in Int.random(in: 20_000...60_000) }).prefix(11))
-    /// ports の口に跡が出るまで見る
-    func watch(_ ports: [Int], _ times: Int) async -> Set<Int> {
+    /// ports の口に跡が出るまで見る(times を決めなければ、取り消すまで)
+    func watch(_ ports: [Int], _ times: Int = .max) async -> Set<Int> {
       var seen: Set<Int> = []
-      for _ in 0..<times where seen.count < ports.count && !Task.isCancelled { seen.formUnion(reaching(ports)); try? await Task.sleep(for: .milliseconds(50)) }
+      var n = 0
+      while n < times, seen.count < ports.count, !Task.isCancelled { seen.formUnion(reaching(ports)); n += 1; try? await Task.sleep(for: .milliseconds(50)) }
       return seen
     }
     // 閉じた窓: 5つの番号を続けて開き、その間ずっと見張る
     let mine = Array(ports[0..<5]), e = try await opened(books(zip(hosts(), mine).map { "http://\($0):\($1)" })), w = framed(e.view)
-    let guardian = Task { await watch(mine + [0], 400) } // 0 は出ないので、終わりまで見続ける
+    let guardian = Task { await watch(mine + [0]) } // 0 は出ないので、取り消すまで見続ける
     for k in 0..<5 {
       for p in ["refresh", "media", "all"] {
         try await e.show("\(k)/text/\(p).xhtml")

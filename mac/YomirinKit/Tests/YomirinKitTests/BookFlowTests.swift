@@ -13,10 +13,15 @@ final class BookRig {
   var frames: [[String: Any]] = []
   private let t = BookWindowTests()
 
-  init(_ draw: [BookWindowTests.Draw]) async throws {
+  /// このページの絵は、nil にするまでできない
+  var held: Int?
+
+  init(_ draw: [BookWindowTests.Draw], held: Int? = nil) async throws {
     let r = try await Rig()
     self.r = r
-    w = BookWindowController(try await t.book(draw))
+    let book = try await t.book(draw)
+    w = BookWindowController(book)
+    self.held = held
     var me: BookRig?
     flow = BookFlow(driver: r.driver, core: { [weak r] fn, args in try await r?.core.invoke(fn, args) }, send: { _, msg in
       me?.r.sent.append(msg["type"] as! String)
@@ -24,6 +29,7 @@ final class BookRig {
       if let f = msg["rect"] as? [String: Any] { me?.frames.append(f) }
     })
     me = self
+    book.pictures.hold = { [weak self] i in while self?.held == i, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) } }
     r.driver.onStop = { [weak flow] in flow?.stop() }
     let w = w
     try await t.until { w.shown == 0 && w.book.key != nil && w.book.rightToLeft != nil }
@@ -43,6 +49,8 @@ final class BookRig {
     try await t.until { self.w.shown == self.w.book.index && self.flow.idle }
   }
 
+  /// 送った合図。機械が混むと、めくった先の絵が遅れて、白い紙にした合図(rs_visible)がはさまることがあるので、除いて見る
+  var sent: [String] { r.sent.filter { $0 != "rs_visible" } }
   func text(_ i: Int) -> String { ((pages[i]["lines"] as? [[String: Any]]) ?? []).compactMap { $0["t"] as? String }.joined() }
   func turns() throws -> Int { try r.rows("events").count { $0["type"] as? String == "page_turn" } }
 }
@@ -61,7 +69,7 @@ struct BookFlowTests {
     #expect(b.r.sent == ["rs_text", "rs_page"] && b.text(0).hasPrefix("一枚目"))
     b.w.turn(1)
     try await b.settle()
-    #expect(b.r.sent == ["rs_text", "rs_page", "rs_text", "rs_page_turn", "rs_page"] && b.text(1).hasPrefix("二枚目"))
+    #expect(b.sent == ["rs_text", "rs_page", "rs_text", "rs_page_turn", "rs_page"] && b.text(1).hasPrefix("二枚目"))
     b.w.turn(-1)
     try await b.settle()
     #expect(b.text(2).hasPrefix("一枚目") && b.r.sent.count { $0 == "rs_page_turn" } == 2)
@@ -83,21 +91,20 @@ struct BookFlowTests {
 
   @Test("めくりと字は、絵が出てから渡す。重いページを通り過ぎたら、そのページは数えない")
   func heavy() async throws {
-    let b = try await BookRig([Self.three[0], Self.three[1], BookWindowTests.heavy(300_000), Self.three[2]])
+    let b = try await BookRig([Self.three[0], Self.three[1], Self.three[1], Self.three[2]], held: 2)
     try await b.begin()
     b.w.turn(1)
     try await b.settle()
     b.r.sent = []
     b.w.turn(1)
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(b.w.shown == nil && b.r.sent.isEmpty)
+    #expect(b.w.shown == nil && b.w.view.image != nil && b.r.sent.isEmpty)
     // 白い紙にしたら、待つ時間を前のページの標本に入れないよう、絵に知らせる。めくりはまだ
     try await BookWindowTests().until { !b.r.sent.isEmpty || b.w.shown != nil }
     #expect(b.w.shown == nil && b.w.view.image == nil && b.r.sent == ["rs_visible"])
     b.r.sent = []
     b.w.turn(1)
     try await b.settle()
-    #expect(b.r.sent == ["rs_text", "rs_page_turn", "rs_book_end", "rs_page"] && b.text(2).hasPrefix("三枚目"))
+    #expect(b.sent == ["rs_text", "rs_page_turn", "rs_book_end", "rs_page"] && b.text(2).hasPrefix("三枚目"))
     b.w.window.close()
   }
 
@@ -166,7 +173,7 @@ struct BookFlowTests {
       b.flow.returned()
       b.w.onEvent?(.moved) // 窓の大きさの知らせが遅れて届いて、重なることがある
       try await b.settle()
-      #expect(b.r.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
+      #expect(b.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
     }
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
     b.w.window.close()
@@ -181,23 +188,25 @@ struct BookFlowTests {
     b.w.turn(1)
     b.w.turn(-1)
     try await BookWindowTests().until { !b.r.sent.isEmpty && b.w.shown == 0 && b.flow.idle }
-    #expect(b.r.sent == ["rs_text", "rs_page"] && b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
+    #expect(b.sent == ["rs_text", "rs_page"] && b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
     b.w.window.close()
   }
 
   @Test("絵を待つ間に始めたら、そのページは標本にしない(絵が動き始めたときも伝え直す)。次のページからは、する")
   func startWaiting() async throws {
-    let b = try await BookRig([Self.three[0], BookWindowTests.heavy(300_000), Self.three[1]])
+    let b = try await BookRig(Self.three, held: 1)
     b.w.turn(1)
-    try await BookWindowTests().until { b.w.view.image == nil || b.w.shown == 1 }
+    try await BookWindowTests().until { b.w.view.image == nil } // 白い紙になってから始める
     #expect(b.w.shown == nil)
     await b.r.go(b.w.front)
     guard case .book(let f) = b.w.front else { return #expect(Bool(false)) }
     #expect(await b.r.driver.answeredYes(f) == .started)
     b.r.sent = []
     b.flow.start(b.w)
-    try await BookWindowTests().until { b.w.shown == 1 && !b.r.sent.isEmpty }
-    #expect(b.r.sent == ["rs_text", "rs_visible"]) // 字はまだ(線だらけのページなので、読むのが遅い)
+    #expect(b.w.shown == nil && b.r.sent == [])
+    b.held = nil
+    try await b.settle()
+    #expect(b.r.sent == ["rs_text", "rs_visible", "rs_page"])
     b.r.sent = []
     b.flow.resend()
     #expect(b.r.sent.first == "rs_visible")
@@ -216,7 +225,7 @@ struct BookFlowTests {
     b.r.sent = []
     b.w.window.setContentSize(CGSize(width: 600, height: 700))
     try await BookWindowTests().until { b.r.sent.count >= 2 && b.flow.idle }
-    #expect(b.r.sent == ["rs_text", "rs_page"] && b.text(1) == b.text(0))
+    #expect(b.sent == ["rs_text", "rs_page"] && b.text(1) == b.text(0))
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX) && b.frames.last?["right"] as? Double != b.frames[0]["right"] as? Double)
     b.w.window.close()
   }
