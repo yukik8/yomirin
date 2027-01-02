@@ -5,7 +5,7 @@
 //   5. 移れるのは show で開いたページだけ   6. 保存場所は使い捨て
 //   7. 通信は全部、行き止まりの中継へ向ける。外へのリンクを押すと、移り先を断っても WebKit が先に接続だけ張る(2・3・5 では止まらない)
 //   8. 押しても、何も始めさせない(7 と同じ穴を、ページの側でもふさぐ。影の木の中のリンクは外から見分けられないので、相手によらない)
-// まだ画面にはつないでいない。アプリのほかの画面(yomirin://)とは、読み込み口も保存場所も分ける。
+// アプリのほかの画面(yomirin://)とは、読み込み口も保存場所も分ける。
 
 import Foundation
 import Network
@@ -33,10 +33,15 @@ public final class EPUBPage: NSObject {
     case tooLong
   }
 
+  /// WebKit の子のプロセスが落ちた(片付けられた)。中身のせいとは限らない
+  struct Gone: Error {}
+
   nonisolated static let scheme = "yomirin-epub"
 
   /// 部品の中だけで使う。外から触れると、上の守りを外せてしまう
   let view: WKWebView
+  /// 子のプロセスが落ちたら止まる。次に show したら(新しい子が始まる)戻る
+  let halt = Halt()
   private let id: String
   private let files: Files
   /// 自分のスクリプトだけが動く、ページから見えない世界
@@ -98,6 +103,7 @@ public final class EPUBPage: NSObject {
     // 「..」は WebKit が先に整えるので、頼んだ移り先と合わずに断られ、終わりの知らせも来ない。ここで断る
     guard let url = c.url, files.path(url) != nil, !path.split(separator: "/").contains(where: { [".", ".."].contains($0) }) else { throw Refused.notShown }
     finish(.failure(CancellationError()))
+    halt.reset()
     files.begin()
     shows += 1
     let number = shows
@@ -343,5 +349,8 @@ extension EPUBPage: WKNavigationDelegate, WKUIDelegate {
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(navigation, .success(())) }
   public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failure(Refused.notShown)) }
   public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failure(Refused.notShown)) }
-  public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(.failure(Refused.notShown)) }
+  public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    halt.stop(Gone()) // 落ちた子に頼んだスクリプトの答えは、来ない
+    finish(.failure(Gone()))
+  }
 }

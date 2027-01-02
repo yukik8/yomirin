@@ -124,18 +124,51 @@ public final class CaptureGate {
 struct TimedOut: Error {}
 
 /// 時間までに終わらなければ TimedOut を投げて先へ進む。撮影や文字認識の中で止まったものは取り消しても返らないことがあるので、
-/// 終わるのは待たない(遅れて届いた結果は捨てる)。
+/// 終わるのは待たない(遅れて届いた結果は捨てる)。cancelled: 呼んだ側が取り消されたら、これだけ待ってやめる(nil なら時間まで待つ)。
+/// halt: 止まったら、時間を待たずに、その理由を投げる。
 @MainActor
-func within<T: Sendable>(_ limit: Duration, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
-  let race = Race<T>()
-  return try await withCheckedThrowingContinuation { c in
-    race.waiting = c
-    race.work = Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } }
-    race.clock = Task {
-      guard (try? await Task.sleep(for: limit)) != nil else { return }
-      race.finish(.failure(TimedOut()))
+func within<T: Sendable>(_ limit: Duration, cancelled: Duration? = nil, halt: Halt? = nil, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+  if let why = halt?.why { throw why }
+  let race = Race<T>(), id = halt?.add { race.finish(.failure($0)) }
+  defer { if let id { halt?.remove(id) } }
+  return try await withTaskCancellationHandler {
+    try await withCheckedThrowingContinuation { c in
+      race.waiting = c
+      race.work = Task { do { race.finish(.success(try await work())) } catch { race.finish(.failure(error)) } }
+      race.clock = Task {
+        guard (try? await Task.sleep(for: limit)) != nil else { return }
+        race.finish(.failure(TimedOut()))
+      }
+    }
+  } onCancel: {
+    guard let cancelled else { return }
+    Task { @MainActor in
+      try? await Task.sleep(for: cancelled)
+      race.finish(.failure(CancellationError()))
     }
   }
+}
+
+/// もう答えが来ないと分かったとき、待っているものを全部やめさせる(相手のプロセスが落ちたとき)
+@MainActor
+final class Halt {
+  private(set) var why: (any Error)?
+  private var waiting: [Int: (any Error) -> Void] = [:]
+  private var next = 0
+
+  func add(_ stop: @escaping (any Error) -> Void) -> Int {
+    next += 1
+    waiting[next] = stop
+    return next
+  }
+  func remove(_ id: Int) { waiting[id] = nil }
+  func stop(_ error: any Error) {
+    why = error
+    let all = waiting.values
+    waiting = [:]
+    for f in all { f(error) }
+  }
+  func reset() { why = nil }
 }
 
 @MainActor

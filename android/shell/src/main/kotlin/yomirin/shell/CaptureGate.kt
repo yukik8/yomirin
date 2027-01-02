@@ -21,7 +21,13 @@ class CaptureGate(private val upMs: () -> Long) {
   private var reading = false
   private var visible = true
   private var confirmed = false
-  private var right = false
+
+  /** 共有されているのが、始めた読書アプリだと決まったか。決まるまで、絵から見つけたことは外へ渡さない(PageWatcher)。 */
+  var right = false
+    private set
+
+  /** 始めた読書アプリが前にあると、最後に確かめた時刻。 */
+  private var readAt = 0L
   private var waitingSince: Long? = null
   private var heldSince: Long? = null
 
@@ -61,9 +67,10 @@ class CaptureGate(private val upMs: () -> Long) {
     return Pass().also { pass = it }
   }
 
-  /** 始めた読書アプリが前にあると、いま分かっているか。 */
-  fun reading(on: Boolean) {
+  /** 始めた読書アプリが前にあると、いま分かっているか。[atMs] は、前のアプリを端末から読んだ時刻。 */
+  fun reading(on: Boolean, atMs: Long = upMs()) {
     reading = on
+    if (on) readAt = atMs else heldSince = null
   }
 
   /**
@@ -72,12 +79,21 @@ class CaptureGate(private val upMs: () -> Long) {
    */
   fun visible(on: Boolean) {
     visible = on
+    if (!on) heldSince = null
+  }
+
+  /** 写しているものの大きさが替わった。持っていた絵は捨てるので、初めの1枚から待ち直す。 */
+  fun resized() {
+    waitingSince = null
+    heldSince = null
   }
 
   /**
-   * ほかのアプリが選ばれていそうか。見回りのたびに、絵を持っているか([holding])を添えて聞く。HELD_MS 続けて持てたら、始めた
-   * 読書アプリの共有だと決め、そのあとは見えない間が続いても違うとは言わない。1枚届いただけでは決めない: 受け口を付けた直後は、
-   * 「見えない」という知らせより先に、選ばれたほかのアプリの絵が1枚届くことがある(知らせが来れば捨てる)。
+   * ほかのアプリが選ばれていそうか。見回りのたびに、絵を持っているか([holding])を添えて聞く。
+   * 絵を持ってから HELD_MS より後に読んでも、始めた読書アプリが前にあったら、その共有だと決める([right])。そのあとは、見えない間が
+   * 続いても違うとは言わない。1枚届いた・しばらく持てた、だけでは決めない:
+   *   - 受け口を付けた直後は、「見えない」という知らせより先に、選ばれたほかのアプリの絵が1枚届くことがある
+   *   - 選ばれたほかのアプリへ本人が移ると、離れたと分かるまでの1秒ほど、そのアプリの絵が続けて届く
    */
   fun wrong(holding: Boolean): Boolean {
     if (right || !open) {
@@ -88,7 +104,7 @@ class CaptureGate(private val upMs: () -> Long) {
     val now = upMs()
     val since = waitingSince ?: now.also { waitingSince = it }
     if (holding && visible) {
-      if (now - (heldSince ?: now.also { heldSince = it }) >= HELD_MS) right = true
+      if (readAt - (heldSince ?: now.also { heldSince = it }) >= HELD_MS) right = true
       return false
     }
     heldSince = null
@@ -100,6 +116,7 @@ class CaptureGate(private val upMs: () -> Long) {
     grantedAt = null
     pass = null
     confirmed = false
+    right = false
   }
 
   /** 許しをもらったまま、計測が始まらない。手放すべきなら真。 */
@@ -115,7 +132,7 @@ class CaptureGate(private val upMs: () -> Long) {
     /** 読書アプリが前に出てから、初めの1枚を待つ長さ。動かない画面でも、受け口を渡せば1枚は届く。 */
     const val WRONG_MS = 4_000L
 
-    /** 始めた読書アプリの共有だと決めるまでに、絵を持ち続ける長さ。 */
-    const val HELD_MS = 1_000L
+    /** 絵を持ってから、これより後に前のアプリを読んで、始めた読書アプリの共有だと決める。端末の「前のアプリ」が遅れて届く分より長く。 */
+    const val HELD_MS = 1_500L
   }
 }

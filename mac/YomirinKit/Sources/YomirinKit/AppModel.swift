@@ -224,7 +224,7 @@ public final class AppModel {
     }
   }
 
-  /// 本人が選んだ PDF を、よみりんの窓で開く。計測は、ほかの本と同じく、たずねてから始める。返すのは、開けなかったときに本人に見せる一言。
+  /// 本人が選んだ PDF か EPUB を、よみりんの窓で開く。計測は、ほかの本と同じく、たずねてから始める。返すのは、開けなかったときに本人に見せる一言。
   public func openBook(_ url: URL) async -> String? {
     let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
     let key = BookFile(url: url.resolvingSymlinksInPath(), size: v?.fileSize, date: v?.contentModificationDate)
@@ -233,7 +233,7 @@ public final class AppModel {
       return nil
     }
     do {
-      let book = try await PDFBook.open(url)
+      let book: any WindowBook = if url.pathExtension.lowercased() == "epub" { try await EPUBPager.open(url) } else { try await PDFBook.open(url) }
       if books[key] == nil { opened(BookWindowController(book), key) } // 開いている間に、もう一度選んだなら、先の窓
       books[key]?.open()
       return nil
@@ -241,6 +241,12 @@ public final class AppModel {
       return "合言葉のかかった PDF は開けません"
     } catch PDFText.Refused.copyForbidden {
       return "写しを禁じている PDF なので、開けません"
+    } catch EPUBFile.Refused.locked {
+      return "鍵のかかった EPUB は開けません"
+    } catch EPUBFile.Refused.tooLarge {
+      return "大きすぎて開けないファイルでした"
+    } catch EPUBPage.Refused.noRules {
+      return "外への通信を止める準備ができなかったので、開くのをやめました。もう一度ためしてください"
     } catch {
       return "読めないファイルでした"
     }

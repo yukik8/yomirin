@@ -88,7 +88,7 @@ struct BookWindowTests {
     w.turn(1)
     #expect(w.shown == nil && w.view.image != nil) // すぐには白くしない
     try await until { w.view.image == nil || w.shown == 2 }
-    #expect(w.shown == nil && w.view.place.page == 3)
+    #expect(w.shown == nil && w.view.position == .page(3, of: 5))
     w.turn(1)
     try await until { w.shown == 3 }
     w.window.close()
@@ -155,7 +155,7 @@ struct BookWindowTests {
     click(w, vertical ? 0.95 : 0.05)
     #expect(b.index == 1)
     for _ in 0..<9 { press(w, 0x20) }
-    #expect(b.index == 3 && w.view.place == (4, 4))
+    #expect(b.index == 3 && w.view.position == .page(4, of: 4))
     try await until { w.shown == 3 }
     w.window.close()
   }
