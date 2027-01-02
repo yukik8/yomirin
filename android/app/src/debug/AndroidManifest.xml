@@ -5,12 +5,14 @@
         <package android:name="com.android.chrome" />
     </queries>
     <application>
-        <!-- 読み取りを端末で測る画面。adb から始められるように開けてある(読むのは自作の文だけ) -->
+        <!-- 読み取りを端末で測る画面。adb から始められるように開けてある(読むのは自作の文だけ)。
+             DUMP は adb の shell は持ち、ふつうのアプリは持てない許可。端末のほかのアプリからは始められない -->
         <activity
             android:name=".OcrBenchActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:label="読み取りの試し"
-            android:launchMode="singleTask" />
+            android:launchMode="singleTask"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>
