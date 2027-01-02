@@ -25,6 +25,9 @@ final class LocalServer: Sendable {
   private let listener: NWListener
   private let heard = Mutex<[String]>([])
   var requests: [String] { heard.withLock { $0 } }
+  private let met = Mutex(0)
+  /// つながれた回数(何も頼まずにつなぐだけのものも数える)
+  var connections: Int { met.withLock { $0 } }
 
   init() throws {
     let p = NWParameters.tcp
@@ -34,6 +37,7 @@ final class LocalServer: Sendable {
 
   func start() async throws -> UInt16 {
     listener.newConnectionHandler = { [weak self] c in
+      self?.met.withLock { $0 += 1 }
       c.start(queue: .global())
       self?.read(c, Data())
     }
