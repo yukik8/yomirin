@@ -68,7 +68,7 @@ struct Hostile {
   init(_ h: Hostile, headers: [String: String] = [:], rules: WKContentRuleList? = nil, store: WKWebsiteDataStore = .nonPersistent()) {
     let c = WKWebViewConfiguration()
     c.websiteDataStore = store
-    c.setURLSchemeHandler(EPUBPage.Files(id: "x", source: h.find, headers: headers), forURLScheme: EPUBPage.scheme)
+    c.setURLSchemeHandler(EPUBPage.Files(id: "x", book: .init(source: h.find, sizes: { _ in nil }), headers: headers), forURLScheme: EPUBPage.scheme)
     if let rules { c.userContentController.add(rules) }
     view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: c)
   }
@@ -250,6 +250,86 @@ struct EPUBPageTests {
     #expect(try await e2.run("return document.getElementById('p').textContent") as? String == "b.xhtml")
   }
 
+  @Test("大きさが分かっていれば、上限を超えるものは広げずに断る")
+  func sized() async throws {
+    let h = Heavy(30), e = try await EPUBPage.open(h.find, sizes: { $0 == "b.png" ? 1 << 20 : 100 }, limit: .seconds(300), size: 5 << 20)
+    try await e.show("a.xhtml")
+    #expect(h.state.calls == 4) // 章の分(16KB と数える)を引いた残りに、1MB が4つ
+  }
+
+  @Test("待つのを取り消すか、窓を捨てたら、残りを広げない", arguments: [true, false])
+  func dropped(_ cancel: Bool) async throws {
+    let h = Heavy(200)
+    var e: EPUBPage? = try await opened(h.find)
+    weak let gone = e
+    if cancel {
+      let first = Task { [weak e] in try await e?.show("a.xhtml") }
+      for _ in 0..<1200 where h.state.calls < 2 { try await Task.sleep(for: .milliseconds(10)) }
+      first.cancel()
+      await #expect(throws: CancellationError.self) { try await first.value }
+    } else {
+      try await e?.show("b.xhtml")
+      _ = try await e?.run("for (let i = 0; i < 200; i += 1) { const m = new Image(); m.src = 'b.png?' + i; document.body.append(m) }")
+      for _ in 0..<1200 where h.state.calls < 2 { try await Task.sleep(for: .milliseconds(10)) }
+      e = nil
+      for _ in 0..<1200 where gone != nil { try await Task.sleep(for: .milliseconds(10)) }
+      #expect(gone == nil)
+    }
+    let left = h.state.calls
+    try await Task.sleep(for: .seconds(1))
+    #expect(h.state.calls <= left + 1 && left < 200, "\(left) → \(h.state.calls)")
+  }
+
+  /// 無音の wav(1秒 88,200 バイト)
+  static func silence(_ bytes: Int) -> Data {
+    var d = Data("RIFF".utf8)
+    d += MadeZip.le(36 + bytes, 4)
+    d += Data("WAVEfmt ".utf8)
+    for (v, n) in [(16, 4), (1, 2), (1, 2), (44_100, 4), (88_200, 4), (2, 2), (16, 2)] { d += MadeZip.le(v, n) }
+    d += Data("data".utf8)
+    d += MadeZip.le(bytes, 4)
+    return d + Data(count: bytes)
+  }
+
+  final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.withLock { n += 1 } }
+    var value: Int { lock.withLock { n } }
+  }
+
+  @Test("音は、範囲を分けて何度も頼まれても開ける。広げるのは1回だけ")
+  func ranges() async throws {
+    let sound = Self.silence(2 << 20), c = Count()
+    let e = try await EPUBPage.open({ path in
+      if path == "a.wav" {
+        c.add()
+        return .init(data: sound, mime: "audio/wav")
+      }
+      return .init(data: Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><audio id=\"a\" src=\"a.wav\" preload=\"auto\"></audio></body></html>".utf8), mime: "application/xhtml+xml")
+    }, limit: .seconds(300), size: 8 << 20)
+    let w = framed(e.view)
+    try await e.show("a.xhtml")
+    var r: [Double] = []
+    for _ in 0..<600 {
+      r = try #require(try await e.run("const a = document.getElementById('a'); return [a.readyState, a.error ? a.error.code : 0, a.duration || 0]") as? [Double])
+      if r[0] >= 1 || r[1] > 0 { break }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(r[0] >= 1 && r[1] == 0 && Int(r[2]) == (2 << 20) / 88_200, "\(r)")
+    #expect(c.value == 1)
+    withExtendedLifetime(w) {}
+  }
+
+  @Test("範囲の読み方")
+  func part() {
+    for (range, want) in [("bytes=0-7", 0..<8), ("bytes=90-", 90..<100), ("bytes=90-999", 90..<100), ("bytes=-5", 95..<100), ("bytes=-500", 0..<100), ("bytes=99-99", 99..<100),
+                          ("bytes=100-", nil), ("bytes=7-3", nil), ("bytes=-0", nil), ("bytes=-", nil), ("bytes=0-1,5-6", nil), ("items=0-7", nil), ("bytes=99999999999999999999-", nil)] as [(String, Range<Int>?)] {
+      #expect(EPUBPage.Files.part(range, of: 100) == want, "\(range)")
+    }
+    #expect(EPUBPage.Files.part("bytes=-5", of: 0) == nil)
+  }
+
   @Test("止める決まりを組めなければ、開かない")
   func noRules() async {
     await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{", limit: .seconds(20)) }
@@ -315,7 +395,7 @@ struct EPUBPageTests {
     for p in ["none.xhtml", "", "../a.xhtml", "b/../../a.xhtml", "b/../a.xhtml", "./a.xhtml", "a.xhtml?"] {
       await #expect(throws: EPUBPage.Refused.notShown) { try await e.show(p) }
     }
-    let f = EPUBPage.Files(id: "one", source: { _ in .init(data: Data(), mime: "text/plain") }, headers: [:])
+    let f = EPUBPage.Files(id: "one", book: .init(source: { _ in .init(data: Data(), mime: "text/plain") }, sizes: { _ in nil }), headers: [:])
     #expect(f.path(URL(string: "yomirin-epub://one/a")!) != nil)
     #expect(f.path(URL(string: "yomirin-epub://two/a")!) == nil)
     #expect(f.path(URL(string: "yomirin://one/a")!) == nil)

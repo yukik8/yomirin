@@ -44,25 +44,30 @@ public final class EPUBPage: NSObject {
   /// show が頼んだ、まだ開き終えていない移り先
   private var asked: URL?
   let limit: Duration
+  /// show を呼んだ回数
+  private var shows = 0
   private var waiting: (navigation: WKNavigation?, done: CheckedContinuation<Void, any Error>)?
 
-  public static func open(_ source: @escaping Source) async throws -> EPUBPage {
-    try await open(source, rules: rules, limit: .seconds(20))
+  /// sizes: 広げる前に分かる、中身の大きさ(分からなければ nil)。上限を超えるものを、広げずに断るため
+  public static func open(_ source: @escaping Source, sizes: @escaping Sizes = { _ in nil }) async throws -> EPUBPage {
+    try await open(source, sizes: sizes, rules: rules, limit: .seconds(20))
   }
+
+  public typealias Sizes = @Sendable (String) -> Int?
 
   /// 1回の show で返す量の上限。大きい絵を何度も頼む章で、固まったりメモリを使い切ったりしないように
   nonisolated static let sizeLimit = 256 << 20
 
   /// limit: 開き終えるのを待つ上限、size: 1回の show で返す量の上限(変えるのはテストだけ)
-  static func open(_ source: @escaping Source, rules: String = EPUBPage.rules, limit: Duration, size: Int = sizeLimit) async throws -> EPUBPage {
+  static func open(_ source: @escaping Source, sizes: @escaping Sizes = { _ in nil }, rules: String = EPUBPage.rules, limit: Duration, size: Int = sizeLimit) async throws -> EPUBPage {
     guard let list = try? await WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "yomirin-epub-1", encodedContentRuleList: rules) else { throw Refused.noRules }
-    return EPUBPage(source, list, limit, size)
+    return EPUBPage(Files.Book(source: source, sizes: sizes), list, limit, size)
   }
 
-  private init(_ source: @escaping Source, _ rules: WKContentRuleList, _ limit: Duration, _ size: Int) {
+  private init(_ book: Files.Book, _ rules: WKContentRuleList, _ limit: Duration, _ size: Int) {
     self.limit = limit
     id = UUID().uuidString.lowercased()
-    files = Files(id: id, source: source, headers: Self.headers(id), limit: size)
+    files = Files(id: id, book: book, headers: Self.headers(id), limit: size)
     let c = WKWebViewConfiguration()
     c.setURLSchemeHandler(files, forURLScheme: Self.scheme)
     c.websiteDataStore = Self.sealed()
@@ -81,7 +86,10 @@ public final class EPUBPage: NSObject {
     view.allowsBackForwardNavigationGestures = false
   }
 
-  /// 束の中のページを開き、読み込み終わるまで待つ。前に頼んだページがまだなら、そちらは CancellationError で終わる。
+  /// 窓を捨てたら、頼まれて待っているものを、もう広げない
+  isolated deinit { files.end() }
+
+  /// 束の中のページを開き、読み込み終わるまで待つ(待つのを取り消せば、読み込みもやめる)。前に頼んだページがまだなら、そちらは CancellationError で終わる。
   public func show(_ path: String) async throws {
     var c = URLComponents()
     c.scheme = Self.scheme
@@ -91,18 +99,28 @@ public final class EPUBPage: NSObject {
     guard let url = c.url, files.path(url) != nil, !path.split(separator: "/").contains(where: { [".", ".."].contains($0) }) else { throw Refused.notShown }
     finish(.failure(CancellationError()))
     files.begin()
-    try await withCheckedThrowingContinuation { k in
-      asked = url
-      let n = view.load(URLRequest(url: url))
-      waiting = (n, k)
-      Task { [weak self, limit] in
-        try? await Task.sleep(for: limit)
-        guard let self, let w = waiting, w.navigation === n else { return }
-        finish(.failure(Refused.tooLong))
-        files.end()
-        view.stopLoading() // 止めないと、断ったページがあとから出る
+    shows += 1
+    let number = shows
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { k in
+        asked = url
+        waiting = (view.load(URLRequest(url: url)), k)
+        Task { [weak self, limit] in
+          try? await Task.sleep(for: limit)
+          self?.giveUp(number, Refused.tooLong)
+        }
       }
+    } onCancel: {
+      Task { @MainActor [weak self] in self?.giveUp(number, CancellationError()) }
     }
+  }
+
+  /// number 回目の show がまだなら、やめる。
+  private func giveUp(_ number: Int, _ why: any Error) {
+    guard number == shows, waiting != nil else { return }
+    finish(.failure(why))
+    files.end()
+    view.stopLoading() // 止めないと、断ったページがあとから出る
   }
 
   /// 自分のスクリプトを、ページから見えない世界で動かす。
@@ -157,19 +175,23 @@ public final class EPUBPage: NSObject {
      {"trigger": {"url-filter": "^about:"}, "action": {"type": "ignore-previous-rules"}}]
     """
 
-  /// 1回の show で返せる量の残り。小さいものも 16KB と数え、頼む回数も抑える。
+  /// 1回の show で返せる量と、広げられる量の残り。小さいものも 16KB と数え、頼む回数も抑える。
   final class Quota: @unchecked Sendable {
     private let lock = NSLock()
     private var left: Int
-    init(_ n: Int) { left = n }
-    var isEmpty: Bool { lock.withLock { left <= 0 } }
-    func take(_ n: Int) -> Bool {
-      lock.withLock {
-        left -= max(n, 16 << 10)
-        return left >= 0
-      }
+    private var work: Int
+    /// 広げる量は、返す量の 4 倍まで(範囲を分けて頼まれる音と動画は、返す量より多く広げることがある)
+    init(_ n: Int) { (left, work) = (n, n * 4) }
+    var isEmpty: Bool { lock.withLock { left <= 0 || work <= 0 } }
+    /// 返す
+    func take(_ n: Int) -> Bool { lock.withLock { Self.take(&left, n) } }
+    /// 広げる
+    func open(_ n: Int) -> Bool { lock.withLock { Self.take(&work, n) } }
+    func close() { lock.withLock { (left, work) = (0, 0) } }
+    private static func take(_ left: inout Int, _ n: Int) -> Bool {
+      left -= max(n, 16 << 10)
+      return left >= 0
     }
-    func close() { lock.withLock { left = 0 } }
   }
 
   /// 読み込み口。束の中のものだけを返す。広げるのは画面の列の外で、1つずつ。
@@ -183,17 +205,48 @@ public final class EPUBPage: NSObject {
       func stop() { lock.withLock { stopped = true } }
     }
 
+    /// 束から広げる所。queue の中だけで使う
+    final class Book: @unchecked Sendable {
+      private let source: Source
+      let sizes: Sizes
+      /// 範囲を分けて頼まれるもの(音・動画)を、頼まれるたびに広げ直さないよう持っておく。使った順で、合わせて keep まで
+      private var kept: [(path: String, resource: Resource)] = []
+      private static let keep = 128 << 20
+      init(source: @escaping Source, sizes: @escaping Sizes) {
+        self.source = source
+        self.sizes = sizes
+      }
+
+      func find(_ path: String, keep: Bool, _ quota: Quota) -> Resource? {
+        if let i = kept.firstIndex(where: { $0.path == path }) {
+          kept.append(kept.remove(at: i))
+          return kept[kept.count - 1].resource
+        }
+        let size = sizes(path)
+        if let size, !quota.open(size) { return nil }
+        guard let r = source(path) else { return nil }
+        if size == nil, !quota.open(r.data.count) { return nil }
+        if keep, r.data.count <= Self.keep {
+          kept.append((path, r))
+          while kept.reduce(0, { $0 + $1.resource.data.count }) > Self.keep { kept.removeFirst() }
+        }
+        return r
+      }
+
+      func forget() { kept = [] }
+    }
+
     private let id: String
-    private let source: Source
+    private let book: Book
     private let headers: [String: String]
     private let limit: Int
     private let queue = DispatchQueue(label: "yomirin.epub", qos: .userInitiated)
     private var running: [ObjectIdentifier: Work] = [:]
     private var quota: Quota
 
-    init(id: String, source: @escaping Source, headers: [String: String], limit: Int = EPUBPage.sizeLimit) {
+    init(id: String, book: Book, headers: [String: String], limit: Int = EPUBPage.sizeLimit) {
       self.id = id
-      self.source = source
+      self.book = book
       self.headers = headers
       self.limit = limit
       quota = Quota(limit)
@@ -201,11 +254,14 @@ public final class EPUBPage: NSObject {
 
     /// 次のページのぶんを数え始める。前のページが頼んでいたものは、もう広げない。
     func begin() {
-      quota.close()
+      end()
       quota = Quota(limit)
     }
     /// いまのページには、もう何も返さない。
-    func end() { quota.close() }
+    func end() {
+      quota.close()
+      queue.async { [book] in book.forget() }
+    }
 
     /// 頼みの行き先が束の中なら、その道
     func path(_ url: URL) -> String? {
@@ -216,23 +272,51 @@ public final class EPUBPage: NSObject {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
       guard let url = task.request.url, let path = path(url) else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
-      let work = Work(task)
+      let work = Work(task), range = task.request.value(forHTTPHeaderField: "Range")
       running[ObjectIdentifier(task)] = work
-      queue.async { [source, quota] in
-        var r = work.isStopped || quota.isEmpty ? nil : source(path)
-        if let n = r?.data.count, !quota.take(n) { r = nil }
-        DispatchQueue.main.async { [r] in self.answer(work, url, r) }
+      queue.async { [book, quota] in
+        let r = work.isStopped || quota.isEmpty ? nil : Self.reply(book, path, range, quota)
+        DispatchQueue.main.async { self.answer(work, url, r) }
       }
     }
 
-    private func answer(_ work: Work, _ url: URL, _ r: Resource?) {
+    struct Reply: Sendable {
+      var resource: Resource
+      /// 一部だけを返すときの Content-Range
+      var part: String?
+    }
+
+    /// 返すもの。上限を超えるなら nil(大きさが分かっていれば、広げずに断る)
+    private nonisolated static func reply(_ book: Book, _ path: String, _ range: String?, _ quota: Quota) -> Reply? {
+      if range == nil, let n = book.sizes(path) {
+        guard quota.take(n), let r = book.find(path, keep: false, quota) else { return nil }
+        return Reply(resource: r)
+      }
+      guard var r = book.find(path, keep: range != nil, quota) else { return nil }
+      let all = r.data.count, want = range.flatMap { Self.part($0, of: all) }
+      if let want { r.data = r.data.subdata(in: want) }
+      return quota.take(r.data.count) ? Reply(resource: r, part: want.map { "bytes \($0.lowerBound)-\($0.upperBound - 1)/\(all)" }) : nil
+    }
+
+    /// 「bytes=0-7」「bytes=100-」「bytes=-500」の範囲。読めないもの・中身の外を指すものは nil(全部を返す)。
+    nonisolated static func part(_ range: String, of size: Int) -> Range<Int>? {
+      guard let m = range.wholeMatch(of: /bytes=(\d{0,15})-(\d{0,15})/) else { return nil }
+      switch (Int(m.1), Int(m.2)) {
+      case (let from?, let to): return from < size && to ?? from >= from ? from..<min(size, (to ?? size) + 1) : nil
+      case (nil, let last?): return last > 0 && size > 0 ? max(0, size - last)..<size : nil
+      default: return nil
+      }
+    }
+
+    private func answer(_ work: Work, _ url: URL, _ r: Reply?) {
       guard !work.isStopped else { return } // 止められた頼みに返すと、WebKit が落とす
-      running[ObjectIdentifier(work.task)] = nil
+      defer { running[ObjectIdentifier(work.task)] = nil } // 返している間に止められたことも分かるよう、最後に外す
       guard let r else { return work.task.didFailWithError(URLError(.fileDoesNotExist)) }
-      let h = headers.merging(["Content-Type": r.mime, "Content-Length": String(r.data.count)]) { $1 }
-      guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: h) else { return work.task.didFailWithError(URLError(.badServerResponse)) }
+      var h = headers.merging(["Content-Type": r.resource.mime, "Content-Length": String(r.resource.data.count), "Accept-Ranges": "bytes"]) { $1 }
+      h["Content-Range"] = r.part
+      guard let response = HTTPURLResponse(url: url, statusCode: r.part == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: h) else { return work.task.didFailWithError(URLError(.badServerResponse)) }
       work.task.didReceive(response)
-      if !work.isStopped { work.task.didReceive(r.data) }
+      if !work.isStopped { work.task.didReceive(r.resource.data) }
       if !work.isStopped { work.task.didFinish() }
     }
 

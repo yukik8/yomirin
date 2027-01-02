@@ -111,6 +111,20 @@ struct EPUBTextTests {
     }
   }
 
+  @Test("画面に出ていない短い字(代わりの字・欄の中の字・閉じた答え)を、段落の頭の字とみない", arguments: ["", "p::first-letter, details::first-letter { font-size: 2em }"])
+  func unseen(_ css: String) async throws {
+    for hidden in ["<audio>音声</audio>", "<video>動画</video>", "<canvas>図</canvas>", "<progress>進み</progress>", "<meter>量</meter>", "<textarea>欄</textarea>"] {
+      let p = try await page("<p>\(hidden)本文。</p><p>\(hidden)</p><p>次。</p>", css).read()
+      #expect(paragraphs(p) == ["本文。", "次。"], "\(hidden)")
+    }
+    #expect(try await page("<p>問い。</p><details><summary>見る。</summary>答え</details><p>次。</p>", css).read().lines.map(\.text) == ["問い。", "見る。", "次。"])
+  }
+
+  @Test("頭の字の飾りは、字の大きさのほかの見た目でも、外側のブロックのものでも見分ける", arguments: ["p::first-letter { color: red }", "p::first-letter { margin-right: 2px }", "p::first-letter { background: red }", "div::first-letter { font-weight: bold }"])
+  func firstLetterKinds(_ css: String) async throws {
+    #expect(paragraphs(try await page("<div><p><b>雨</b>が降る。</p></div><p>次。</p>", css).read()) == ["雨が降る。", "次。"])
+  }
+
   @Test("頭の飾りの字は、段落の頭が見えている範囲の外なら、途中の行に付けない")
   func firstLetterAbove() async throws {
     let e = try await page("<p><b>雨</b>\(Self.story[0])\(Self.story[0])</p>", "p::first-letter { float: left; font-size: 3em }")
