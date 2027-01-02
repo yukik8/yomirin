@@ -1,13 +1,19 @@
 package yomirin.app
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
@@ -92,6 +98,7 @@ class ShareTest {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
     shell.capture.takesWholeForTest = false
+    shell.capture.holdForTest = false
     shell.capture.shareable = Build.VERSION.SDK_INT >= 35
     sh("cmd statusbar collapse")
     shell.capture.onRowForTest = null
@@ -134,11 +141,21 @@ class ShareTest {
       assertTrue(shell.sharing.value)
       assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
     }
-    if (whole) openPages()
-    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    shareScreenGone()
+    // もう前にあるなら開かない。開き直すと、画面がいったん止まってから戻り、その間の「始める」は断られる
+    if (whole && front() != pages.name) openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
     assertEquals("計測の前に撮った", before to 0, shell.capture.received to pages())
     return answers[0]
   }
+
+  /** 共有の画面が閉じきるまで待つ。閉じる途中で読書アプリを前に出すと、共有の画面がもう1度前に出て、「前にある」と「ない」が行き来する。 */
+  private fun shareScreenGone() = waitFor("共有の画面が閉じる") {
+    main { Stage.entries.filter { it != Stage.DESTROYED }.none { s -> ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(s).any { it is ShareActivity } } }
+  }
+
+  /** 前のアプリを、いま端末に聞き直した答え。見張りの 1 秒ごとの答えは、共有の画面が出る前のものかもしれない。 */
+  private fun front(): String? = runBlocking { shell.poll(); shell.state.value.front }
 
   /** 「読む」と同じ順: 前のアプリを読み直してから始める(飛ばすと、始める前の知らせが遅れて届き、離脱に数える)。 */
   private fun start() = runBlocking {
@@ -258,7 +275,7 @@ class ShareTest {
   private fun serviceTypes(): Int = Regex("foregroundId=\\d+ types=0x([0-9a-fA-F]+)|types=([0-9a-fA-F]{8})").find(sh("dumpsys activity services ${app.packageName}"))
     ?.let { (it.groupValues[1] + it.groupValues[2]).toInt(16) } ?: error("前面サービスが無い")
 
-  @Test fun 離れている間と_画面が消えている間は撮らず_戻っても同じページは数えない() {
+  @Test fun 離れている間は撮らず_戻っても同じページは数えない() {
     shell.capture.takesWholeForTest = true // 本当は全体の共有では撮らない。離れた先の画面も撮れる形で、撮らないことを確かめる
     share(whole = true)
     read()
@@ -277,6 +294,15 @@ class ShareTest {
     waitFor("また撮る") { shell.capture.seen != null }
     SystemClock.sleep(3_000)
     assertEquals(seen, pages())
+  }
+
+  /** 1つのアプリの共有で見る。全体の共有(本当は撮らない)では、点ききる前に「見えない」と知らせたまま、直さない端末がある(API 35)。 */
+  @Test fun 画面が消えている間は撮らず_点けても同じページは数えない() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    share(whole = false)
+    read()
+    turn()
+    val seen = pages()
     Log.i("FLOW", "鍵の画面を使わない設定: ${sh("locksettings get-disabled").trim()}")
     sh("input keyevent SLEEP")
     waitFor("画面が消えて分からなくなる") { shell.state.value.front == null }
@@ -287,7 +313,7 @@ class ShareTest {
     waitFor("また前だと分かる") { shell.state.value.front == pages.name }
     SystemClock.sleep(1_500)
     Log.i("FLOW", "画面を消して点けたあとの共有: ${shell.sharing.value}")
-    assertEquals(1, escapes())
+    assertEquals(0, escapes())
     if (shell.sharing.value) { // Android 15 QPR1 からは、ロックで切れる
       // 重いと、点けてから最初の絵が来るまで何秒もかかる。そこから 2 秒は、大きな変化を描き直しとみなして数えない(PageTracker)
       waitFor("点けたあとも撮る", 15_000) { shell.capture.seen != null }
@@ -402,10 +428,117 @@ class ShareTest {
     }
   }
 
+  /** 共有の画面を開いて、「1つのアプリ」で選ぶ([pick] が無ければ、直前に使っていたアプリ)。 */
+  private fun ask(pick: () -> Unit = { ui.findObject(By.res("com.android.systemui:id/task_thumbnail")).click() }) {
+    app.startActivity(ShareActivity.intent(app))
+    assertNotNull("共有の画面が出ない", ui.wait(Until.findObject(By.text("A single app")), 12_000))
+    ui.wait(Until.findObject(By.text("Start")), 3_000).click()
+    assertNotNull(ui.wait(Until.findObject(By.res("com.android.systemui:id/task_thumbnail")), 5_000))
+    pick()
+  }
+
+  /** 読書アプリでないアプリを、共有に選ぶ。 */
+  private fun wrongApp(open: () -> Unit = {}, pick: (() -> Unit)? = null) {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    open()
+    SystemClock.sleep(1_500)
+    val told = java.util.Collections.synchronizedList(ArrayList<ShareProbe.Kind>())
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { shell.checked.collect { told += it } }
+    if (pick == null) ask() else ask(pick)
+    waitFor("共有のしかたが分かる") { told.isNotEmpty() }
+    shareScreenGone()
+    openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
+    start()
+    waitFor("違うアプリだと気づいて手放す", 10_000) { !shell.sharing.value }
+    SystemClock.sleep(300)
+    listening.cancel()
+    Log.i("FLOW", "知らせ $told")
+    assertEquals(ShareProbe.Kind.OTHER, told.last())
+    assertEquals("読書アプリでない画面を撮った", 0, pages())
+    assertEquals("active", session()!!.getString("state"))
+    assertEquals(0, escapes())
+    notSharingType()
+  }
+
+  @Test fun 設定アプリが選ばれたら_手放して知らせ_計測は続く() = wrongApp(open = { sh("am start -a android.settings.SETTINGS") })
+
+  @Test fun よみりん自身が選ばれたら_手放して知らせ_計測は続く() = wrongApp(pick = {
+    // 直前に使ったアプリの所には並ばない。下の、全部のアプリの一覧にある
+    val name = app.packageManager.getApplicationLabel(app.applicationInfo).toString()
+    var icon = ui.findObject(By.pkg("com.android.systemui").text(name))
+    repeat(12) {
+      if (icon != null) return@repeat
+      ui.swipe(ui.displayWidth / 2, ui.displayHeight * 9 / 10, ui.displayWidth / 2, ui.displayHeight * 6 / 10, 20)
+      SystemClock.sleep(700)
+      icon = ui.findObject(By.pkg("com.android.systemui").text(name))
+    }
+    assertNotNull("一覧に「$name」が無い", icon)
+    icon.click()
+  })
+
+  @Test fun 確かめている間にホームへ行ったら_引き戻さず_共有も手放す() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+    val came = java.util.concurrent.atomic.AtomicInteger()
+    val watch = ActivityLifecycleCallback { a, stage ->
+      // 1回目はたずねる前、2回目は許したすぐあと(選んだアプリに、すぐ隠される)、3回目が出し直したとき
+      if (a is ShareActivity && stage == Stage.RESUMED && came.incrementAndGet() == 3) {
+        Thread { inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }.start()
+      }
+    }
+    main { monitor.addLifecycleCallback(watch) }
+    shell.capture.holdForTest = true
+    try {
+      ask()
+      waitFor("ホームを押した") { came.get() >= 3 }
+      waitFor("共有を手放す", 3_000) { !shell.sharing.value }
+      val left = came.get() // ホームが効く前の出し直しで、もう1度数えることがある
+      SystemClock.sleep(3_000)
+      assertEquals("ホームから引き戻した", left, came.get())
+      assertNull("ホームにいない", shell.state.value.front)
+    } finally {
+      main { monitor.removeLifecycleCallback(watch) }
+    }
+  }
+
+  @Test fun たずねている間は_下の本を隠さない() {
+    // 上のほうの縦の線で、明るさの変わる点の割合(19 本のいちばん多いもの)。本の字が見えていれば 0 より大きく、1色の画面なら 0(たずねている間は端末が暗くするので、下がる)
+    fun busy(): Double {
+      val shot = inst.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+      return (1..19).maxOf { k ->
+        val line = (shot.height / 10 until shot.height / 4).map { y -> Color.luminance(shot.getPixel(shot.width * k / 20, y)) }
+        line.zipWithNext().count { (a, b) -> kotlin.math.abs(a - b) > 0.02 } / line.size.toDouble()
+      }
+    }
+    var book = 0.0
+    waitFor("本の画面に字が出る") { busy().also { book = it } > 0.01 }
+    SystemClock.sleep(500)
+    app.startActivity(ShareActivity.intent(app))
+    assertNotNull(ui.wait(Until.findObject(By.text("Cancel")), 12_000))
+    SystemClock.sleep(1_000)
+    val asking = busy()
+    Log.i("FLOW", "明るさの変わる点の割合: 本 $book、たずねている間 $asking")
+    ui.findObject(By.text("Cancel")).click()
+    assertTrue("本が隠れた $asking", asking > 0.01)
+  }
+
   @Test fun 許しをもらっても計測を始めなければ_手放す() {
     share(whole = false)
     waitFor("手放した", 20_000) { !shell.sharing.value }
     notSharingType()
+  }
+
+  @Test fun 共有を持ったまま_もう1度許しても_新しい共有で撮れる() {
+    share(whole = false)
+    // 「終わった」と知らせると、前面サービスから、新しい共有のための種類まで外れる。外れるかは間合いしだいなので、知らせそのものを見る
+    val told = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { shell.sharing.collect { told += it } }
+    share(whole = false)
+    listening.cancel()
+    assertEquals("替えただけなのに、共有が終わったと知らせた", listOf(true), told.toList())
+    assertEquals(0x20, serviceTypes() and 0x20)
+    read()
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {

@@ -42,7 +42,13 @@ class WatchService : Service() {
     ui.launch { shell.sharing.collect { if (!it) foreground(sharing = false) } }
     ui.launch {
       shell.checked.filter { it != ShareProbe.Kind.APP }.collect {
-        say(if (it == ShareProbe.Kind.WHOLE) "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください" else "共有のしかたが分からないので、撮りません\n計測は続きます")
+        say(
+          when (it) {
+            ShareProbe.Kind.WHOLE -> "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください"
+            ShareProbe.Kind.OTHER -> "共有したのが、読んでいる本のアプリではないので、撮りません\n計測は続きます。次は、本のアプリを選んでください"
+            else -> "共有のしかたが分からないので、撮りません\n計測は続きます"
+          },
+        )
       }
     }
     ui.launch {
@@ -71,12 +77,14 @@ class WatchService : Service() {
 
   /** 本人が画面の共有を許した。始められなければ、共有なしのまま(計測はできる)。 */
   private fun shared(data: Intent) {
+    shell.capture.replacing()
     try {
       foreground(sharing = true)
       getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)!!.let(shell.capture::granted)
     } catch (e: RuntimeException) { // 許しを使い終えている・もう切れている
       Log.w("yomirin", "共有を始められない: ${e.javaClass.simpleName}")
       foreground(sharing = false)
+      shell.capture.notReplaced()
       shell.checked.tryEmit(ShareProbe.Kind.UNKNOWN)
     }
   }

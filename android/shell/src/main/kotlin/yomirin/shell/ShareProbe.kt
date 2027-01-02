@@ -15,7 +15,8 @@ package yomirin.shell
 
 /** 1回の共有に1つ。1本の列から呼ぶ。 */
 class ShareProbe(private val startMs: Long) {
-  enum class Kind { APP, WHOLE, UNKNOWN }
+  /** OTHER は、1つのアプリの共有でも、選ばれたのが始めた読書アプリではなさそうなとき(CaptureGate の wrong。ここでは答えない)。 */
+  enum class Kind { APP, WHOLE, UNKNOWN, OTHER }
 
   /** 答え。決まるまで null。全体だと分かったら、あとからでも WHOLE に替わる。 */
   var answer: Kind? = null
