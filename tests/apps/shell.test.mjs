@@ -51,16 +51,24 @@ test('案内の言葉は、自分の端末の版だけを見せる', async () =>
     showForApp({ querySelectorAll: () => els });
     assert.deepEqual(els.filter((e) => !e.hidden).map((e) => e.dataset.app), [app]);
   }
+  const both = [{ dataset: { app: 'extension mac' }, hidden: true }];
+  for (const app of ['extension', 'mac', 'android']) {
+    ports.env = { ...was, app: () => app };
+    showForApp({ querySelectorAll: () => both });
+    assert.equal(both[0].hidden, app === 'android', '並べて書いた版');
+  }
   ports.env = was;
 });
 
-test('アプリの画面に、拡張の案内(拡張・ツールバー・画面の右下)を出さない', () => {
+test('アプリの画面に、拡張の案内(拡張・ツールバー・画面の右下・ブラウザ)を出さない', () => {
   for (const name of ['onboarding', 'dashboard']) {
     const html = page(name).replace(/<!--[\s\S]*?-->/g, '');
     for (const tag of html.match(/<[^>]*data-app=[^>]*>/g)) assert.match(tag, / hidden>/, `分かるまで見せない: ${tag}`);
     const rest = html.replace(/<(span|p)[^>]*data-app="extension"[^>]*>[\s\S]*?<\/\1>/g, '');
-    assert.doesNotMatch(rest, /拡張|ツールバー|画面の右下/, name);
+    assert.doesNotMatch(rest, /拡張|ツールバー|画面の右下|ブラウザ/, name);
   }
-  const done = page('onboarding').match(/<p[^>]*data-app="android"[^>]*>([\s\S]*?)<\/p>/)[1];
+  const intro = page('onboarding').match(/<p[^>]*data-app="android"[^>]*>([\s\S]*?)<\/p>/)[1];
+  assert.match(intro, /補助は、まだありません/, 'Android は、まだ補助を出さない(出せるようになったら戻す・#78)');
+  const done = [...page('onboarding').matchAll(/<p[^>]*data-app="android"[^>]*>([\s\S]*?)<\/p>/g)].at(-1)[1];
   for (const word of ['Kindle', 'Google Play ブックス', '許可', 'いま読む本', '見張り']) assert.ok(done.includes(word), word);
 });

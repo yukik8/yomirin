@@ -134,8 +134,8 @@
           <input id="start-prompt" type="checkbox" />
           <span>本を開いたら「計測しますか?」とたずねる</span>
         </label>
-        <p class="note"><span data-app="extension" hidden>Play ブックスで本を開いたとき、計測していなければ、画面の右下でたずねます。</span><span data-app="mac" hidden>本の窓を前に出したとき、計測していなければ、窓の右上でたずねます(Kindle は書名が分からないので、メニューバーの「読む」から)。</span><span data-app="android" hidden>「見張り」を入れている間、読書アプリを開いたとき、計測していなければ、通知でたずねます。</span>
-          「はい」を押すまで何も測りません。「読む」を押して始めることもできます。</p>
+        <p class="note"><span data-app="extension" hidden>Play ブックスで本を開いたとき、計測していなければ、画面の右下でたずねます。</span><span data-app="mac" hidden>本の窓を前に出したとき、計測していなければ、窓の右上でたずねます(Kindle は書名が分からないので、メニューバーの「Kindle の本を読む」から)。</span><span data-app="android" hidden>「見張り」を入れている間、読書アプリを開いたとき、計測していなければ、通知でたずねます。</span>
+          「はい」を押すまで何も測りません。<span data-app="extension" hidden>「読む」を押して始めることもできます。</span><span data-app="mac" hidden>メニューバーの「…を読む」から始めることもできます。</span><span data-app="android" hidden>通知の「読む」から始めることもできます。</span></p>
       </section>
 
       <!-- めくりの演出の置き場所(#42)。静の画面なので、動く見本は置かず、静止した図だけ -->
@@ -171,7 +171,7 @@
       <section aria-label="データ">
         <span class="eyebrow">データ</span>
         <p class="note">
-          本・問い・クイズなどの記録は、この端末のブラウザ内だけに保存されています。
+          本・問い・クイズなどの記録は、この端末の<span data-app="extension" hidden>ブラウザ内</span><span data-app="mac android" hidden>中</span>だけに保存されています。
         </p>
         <label class="consent-toggle">
           <input id="text-server" type="checkbox" />
