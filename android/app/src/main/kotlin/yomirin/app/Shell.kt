@@ -119,11 +119,12 @@ class Shell(private val context: Context) {
   private suspend fun boot() {
     broken = false
     var opened: SqliteDb? = null
+    var shared: SharedSql? = null
     var host: CoreHost? = null
     try {
       val t = SystemClock.elapsedRealtime()
       db = SqliteDb(file, ::foundBroken).also { opened = it }
-      sql = SharedSql(db)
+      sql = SharedSql(db).also { shared = it }
       books = BookChoice(sql, apps)
       core = CoreHost(dispatcher, { Log.w(TAG, it) }, ::coreAsks).also { host = it }
       driver = SessionDriver(apps, books, clock, { feed.front }, device::canOverlay) { fn, args -> core.invoke(fn, *args) }
@@ -146,6 +147,7 @@ class Shell(private val context: Context) {
     } catch (e: Exception) {
       Log.e(TAG, "起動できない", e)
       runCatching { host?.close() }
+      runCatching { shared?.close() } // 待っていた画面には失敗を返す
       runCatching { opened?.close() }
       _state.value = State(failed = if (broken) Failure.BROKEN else Failure.OTHER)
       ready.completeExceptionally(e)
@@ -373,7 +375,13 @@ class Shell(private val context: Context) {
   suspend fun pageAsks(method: String, args: JSONArray): Any? = run {
     when (method) {
       "sql" -> sql.page(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
-      "ui.send" -> core.invoke("fromPage", args.opt(0)).also { publish() }
+      "ui.send" -> {
+        val reply = core.invoke("fromPage", args.opt(0))
+        // 「データを全部消す」は、壊れて別の名前で残した記録も消す。核が消し終えてから(失敗したら、どちらも残っている)
+        if (args.optJSONObject(0)?.optString("type") == "wipe_all" && (reply as? JSONObject)?.optBoolean("ok") == true) SqliteDb.dropAside(file)
+        publish()
+        reply
+      }
       else -> throw IllegalArgumentException("その頼みは受けない: $method")
     }
   }

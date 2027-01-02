@@ -338,6 +338,20 @@ class FlowTest {
     }
   }
 
+  @Test fun データを全部消すと_壊れて残した記録も消え_続けて使える() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    val kept = app.getDatabasePath("yomirin-broken-1.sqlite")
+    val wal = app.getDatabasePath("yomirin-broken-1.sqlite-wal")
+    for (f in listOf(kept, wal)) f.writeText("壊れた記録")
+    page("get_status")
+    assertTrue("消す前に消えた", kept.exists() && wal.exists())
+    assertTrue(page("wipe_all").getBoolean("ok"))
+    assertTrue("残した記録が消えていない", !kept.exists() && !wal.exists())
+    assertTrue("いまの記録のファイルまで消した", app.getDatabasePath("yomirin.sqlite").exists())
+    assertTrue("記録が残っている", page("get_status").getJSONObject("state").isNull("onboarded_at"))
+    assertTrue(page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false).getBoolean("ok"))
+  }
+
   @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
     val page = inst.startActivitySync(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PageActivity
     assertNotNull(ui.wait(Until.findObject(By.clazz("android.webkit.WebView").pkg(app.packageName)), 15_000))

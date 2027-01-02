@@ -121,5 +121,11 @@ class SqliteDb(private val file: File?, private val onBroken: () -> Unit = {}) :
       }
       return to
     }
+
+    /** setAside で残したものを、書き込みの控えごと全部消す。いまの記録には触らない。消せないものがあれば投げる。 */
+    fun dropAside(file: File) {
+      val name = Regex("${Regex.escape(file.nameWithoutExtension)}-broken-[^.]*\\.${Regex.escape(file.extension)}(-wal|-shm|-journal)?")
+      file.absoluteFile.parentFile?.listFiles { f -> name.matches(f.name) }?.forEach { Files.deleteIfExists(it.toPath()) }
+    }
   }
 }
