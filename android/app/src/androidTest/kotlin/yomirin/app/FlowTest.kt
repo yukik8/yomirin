@@ -1,6 +1,7 @@
 package yomirin.app
 
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -162,7 +163,10 @@ class FlowTest {
     assertNotNull("本棚に無い", ui.wait(Until.findObject(By.textContains(title)), 15_000))
   }
 
-  private fun sql(s: String) = runBlocking { app.shell.pageAsks("sql", JSONArray().put(s).put(JSONArray()).put("run")) }
+  /** 書けなくする仕掛けを入れる・外す。画面の口からは消す SQL を流せないので、別の接続から。 */
+  private fun sql(s: String) = SQLiteDatabase.openDatabase(
+    app.getDatabasePath("yomirin.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING,
+  ).use { it.execSQL(s) }
 
   @Test fun 記録に書けなくても見張りは止まらず_書けるようになったら渡し直す() {
     page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
