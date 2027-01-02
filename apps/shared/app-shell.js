@@ -79,7 +79,9 @@ export function createAppShell(native) {
    */
   const closeLeftover = async () => {
     const s = await core.inner.getCurrent();
-    if (!s || s.state === SessionState.ENDED || s.session_id === mine) return;
+    // 終える途中で止まったもの(記録できなかった)は、いつのものでも続きを済ませる。まだ書けなければ、次の機会に残す
+    if (s?.state === SessionState.ENDED) return void (await core.inner.endSession(EndReason.CLOSE).catch(() => {}));
+    if (!s || s.session_id === mine) return;
     await core.inner.endSession(EndReason.CLOSE, { at: s.last_event_at, notify: false });
   };
 

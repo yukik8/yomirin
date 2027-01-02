@@ -17,6 +17,9 @@ out=app/build/outputs/apk
 "$adb" -s "$serial" shell appops set "$id" GET_USAGE_STATS allow
 "$adb" -s "$serial" shell appops set "$id" SYSTEM_ALERT_WINDOW allow
 "$adb" -s "$serial" shell pm grant "$id" android.permission.POST_NOTIFICATIONS
+# 前の回が画面を消したまま終わっていると、どの画面も前に出ない
+"$adb" -s "$serial" shell input keyevent WAKEUP
+"$adb" -s "$serial" shell wm dismiss-keyguard
 "$adb" -s "$serial" logcat -c
 "$adb" -s "$serial" shell am instrument -w ${class:+-e class "$class"} "$id.test/androidx.test.runner.AndroidJUnitRunner" | tee /tmp/yomirin-android-test.$$
 "$adb" -s "$serial" logcat -d -s FLOW:I yomirin:I | sed 's/^[0-9-]* //' | grep -v beginning || true

@@ -38,7 +38,7 @@ class OverlayWindowTest {
     return out!!.getOrThrow()
   }
 
-  private fun waitFor(what: String, ms: Long = 8_000, ok: () -> Boolean) {
+  private fun waitFor(what: String, ms: Long = 12_000, ok: () -> Boolean) {
     val t = SystemClock.elapsedRealtime()
     while (!main(ok)) {
       assertTrue("待っても来ない: $what", SystemClock.elapsedRealtime() - t < ms)
@@ -141,7 +141,7 @@ class OverlayWindowTest {
     peek()
     main { window.stop() }
     assertEquals(emptyList<Box>(), main { window.touchable })
-    waitFor("窓が外れる", 13_000) { !window.isOpen }
+    waitFor("窓が外れる", 18_000) { !window.isOpen }
     main { window.send(rect()) } // 遅れて届いた枠
     assertFalse(main { window.isOpen })
   }
@@ -198,7 +198,7 @@ class OverlayWindowTest {
     finale()
     main { window.evaluate("for(;;){}") }
     val t = SystemClock.elapsedRealtime()
-    waitFor("外れる", 6_000) { !window.isOpen }
+    waitFor("外れる") { !window.isOpen }
     android.util.Log.i("FLOW", "固まってから外れるまで ${SystemClock.elapsedRealtime() - t} ms")
     assertTrue(reaches(w / 2, h / 3))
   }

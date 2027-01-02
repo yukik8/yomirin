@@ -86,6 +86,7 @@ class ShareTest {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
     shell.capture.probesForTest = true
+    shell.capture.onRowForTest = null
     ui.pressHome()
   }
 
@@ -245,6 +246,30 @@ class ShareTest {
     ui.click(ui.displayWidth / 2, ui.displayHeight / 2) // 触れたことは、そのあとも分かる
     SystemClock.sleep(600)
     assertTrue(runBlocking { shell.secondsSinceTouch() }!! < 2)
+  }
+
+  @Test fun 絵を縮めるのが遅くても_離れたと分かったあとの絵は受け取らない() {
+    shell.capture.probesForTest = false // ほかのアプリの画面が届く形で確かめる
+    share(whole = true)
+    read()
+    val rows = java.util.concurrent.atomic.AtomicInteger()
+    shell.capture.onRowForTest = {
+      rows.incrementAndGet()
+      SystemClock.sleep(10) // 1枚に 4 秒あまり
+    }
+    ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
+    waitFor("縮めている途中") { rows.get() > 20 }
+    val before = synchronized(found) { found.size }
+    sh("am start -a android.settings.SETTINGS")
+    waitFor("離れた") { session()!!.getString("state") == "escaped" }
+    val (received, row) = shell.capture.received to rows.get()
+    assertTrue("離れたと分かる前に縮め終わった(この場合を試せていない)", row < 450)
+    assertNull("離れたのに絵を持っている", shell.capture.seen)
+    SystemClock.sleep(5_000)
+    assertEquals("離れたあとの絵を受け取った", received, shell.capture.received)
+    assertTrue("離れたあとも縮め続けた", rows.get() <= row + 1)
+    assertNull(shell.capture.seen)
+    assertEquals("ほかのアプリの画面から、めくりやページを見つけた", before, synchronized(found) { found.size })
   }
 
   @Test fun 共有を断っても_計測は始められ_何も撮らない() {

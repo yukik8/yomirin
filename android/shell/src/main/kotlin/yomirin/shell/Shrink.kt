@@ -12,9 +12,9 @@ object Shrink {
 
   /**
    * [rgba] は、1画素が [pixelStride] バイト(初めの3つが赤・緑・青)、1行が [rowStride] バイトの絵。[density] は 1dp あたりの px。
-   * 読む位置は動かさない。
+   * 読む位置は動かさない。[go] が偽になったら、途中でやめて null を返す。
    */
-  fun gray(rgba: ByteBuffer, width: Int, height: Int, pixelStride: Int, rowStride: Int, density: Double): GrayFrame {
+  fun gray(rgba: ByteBuffer, width: Int, height: Int, pixelStride: Int, rowStride: Int, density: Double, go: () -> Boolean = { true }): GrayFrame? {
     require(width > 0 && height > 0 && pixelStride >= 3 && rowStride >= width * pixelStride && density >= PX_PER_DP) { "大きさが合わない" }
     val step = density / PX_PER_DP
     val w = maxOf(1, (width / step).toInt())
@@ -27,15 +27,22 @@ object Shrink {
       val from = (y * step).toInt()
       val to = minOf(height, ((y + 1) * step).toInt())
       sums.fill(0)
+      if (!go()) return null
       for (yy in from until to) {
         rgba.get(yy * rowStride, row)
         for (x in 0 until w) {
-          var s = 0
-          for (xx in xs[x] until xs[x + 1]) {
-            val i = xx * pixelStride
-            s += 299 * (row[i].toInt() and 0xff) + 587 * (row[i + 1].toInt() and 0xff) + 114 * (row[i + 2].toInt() and 0xff)
+          var r = 0
+          var g = 0
+          var b = 0
+          var i = xs[x] * pixelStride
+          val end = xs[x + 1] * pixelStride
+          while (i < end) {
+            r += row[i].toInt() and 0xff
+            g += row[i + 1].toInt() and 0xff
+            b += row[i + 2].toInt() and 0xff
+            i += pixelStride
           }
-          sums[x] += s.toLong()
+          sums[x] += (299 * r + 587 * g + 114 * b).toLong()
         }
       }
       for (x in 0 until w) {

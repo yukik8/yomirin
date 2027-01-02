@@ -91,17 +91,23 @@ class CaptureTest {
 
   @Test fun `縮める- 1px に入る画素を平均し、行の余りは読まない`() {
     val b = picture(8, 4, pad = 12) { x, _ -> gray(if (x < 4) (if (x % 2 == 0) 0 else 200) else 250) }
-    val f = Shrink.gray(b, 8, 4, 4, 44, density = 2.0)
+    val f = Shrink.gray(b, 8, 4, 4, 44, density = 2.0)!!
     assertEquals(2 to 1, f.width to f.height)
     assertEquals(listOf(100, 250), listOf(f.at(0, 0), f.at(1, 0)))
     assertEquals(0.5, f.scale, 0.0)
     assertEquals("読む位置を動かした", 0, b.position())
   }
 
+  @Test fun `縮める- 途中で離れたら、残りは見ずにやめる`() {
+    var rows = 0
+    assertNull(Shrink.gray(picture(8, 400) { _, _ -> gray(9) }, 8, 400, 4, 32, 2.0) { ++rows < 3 })
+    assertEquals(3, rows)
+  }
+
   @Test fun `縮める- 色は明るさに直す。半端な倍率でも、大きさは切り捨て、全部の画素を1回ずつ使う`() {
-    val red = Shrink.gray(picture(4, 4) { _, _ -> Triple(255, 0, 0) }, 4, 4, 4, 16, 2.0)
+    val red = Shrink.gray(picture(4, 4) { _, _ -> Triple(255, 0, 0) }, 4, 4, 4, 16, 2.0)!!
     assertEquals(76, red.at(0, 0))
-    val phone = Shrink.gray(picture(1080, 24) { _, _ -> gray(77) }, 1080, 24, 4, 4320, 2.625)
+    val phone = Shrink.gray(picture(1080, 24) { _, _ -> gray(77) }, 1080, 24, 4, 4320, 2.625)!!
     assertEquals(205 to 4, phone.width to phone.height)
     assertTrue(phone.pixels.all { it.toInt() == 77 })
   }
@@ -115,7 +121,7 @@ class CaptureTest {
       val dx = x / k - 60
       gray(if (y / k in 100.0..700.0 && dx in 0.0..268.0 && dx % 28 < 16 && (y / k).toInt() % 18 < 15) 40 else 250)
     }
-    val r = PageFrames.textRect(Shrink.gray(b, w, h, 4, w * 4, k), BodyInsets(60.0, 40.0))!!
+    val r = PageFrames.textRect(Shrink.gray(b, w, h, 4, w * 4, k)!!, BodyInsets(60.0, 40.0))!!
     assertTrue("$r", r.vertical && r.sure)
     for ((want, got) in listOf(60.0 to r.left, 100.0 to r.top, 328.0 to r.right, 699.0 to r.bottom)) assertEquals(want, got, 2.0)
   }

@@ -66,6 +66,8 @@ class ScreenCapture(
   }
 
   /** 共有のしかたを見分けるか・いちばん新しい答え(テスト用)。 */
+  /** 縮める1行ごとに呼ぶ(テスト用。遅い端末の代わりに待たせる)。 */
+  @Volatile internal var onRowForTest: (() -> Unit)? = null
   @Volatile internal var probesForTest = true
   @Volatile internal var probed: ShareProbe? = null
     private set
@@ -111,8 +113,13 @@ class ScreenCapture(
     }
   }
 
+  /** 離れた印。撮るスレッドが手いっぱいでも(縮めている途中など)、頼みの順番を待たずに効かせる。 */
+  @Volatile private var here = false
+
   /** 始めた読書アプリが前にあると、いま分かっているか。 */
   fun reading(on: Boolean) {
+    here = on
+    if (!on) seen = null
     eyes.post {
       gate.reading(on)
       apply()
@@ -153,7 +160,7 @@ class ScreenCapture(
   private fun reader(s: Share, w: Int, h: Int) = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
     setOnImageAvailableListener({ r ->
       val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-      if (share !== s || s.reader !== r || !gate.shooting) return@setOnImageAvailableListener image.close()
+      if (share !== s || s.reader !== r || !gate.shooting || !here) return@setOnImageAvailableListener image.close()
       s.last?.close()
       s.last = image
       s.fresh = true
@@ -177,11 +184,11 @@ class ScreenCapture(
     ticking = s != null && pass != null
     if (s == null || pass == null) return
     if (probesForTest && s.probe.answer != ShareProbe.Kind.APP) return probe(s)
-    if (s.receiving) {
+    if (s.receiving && here) {
       if (s.fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false
-      seen = s.frame
-      watcher.step(pass, s.frame, SystemClock.elapsedRealtime())
+      seen = s.frame.takeIf { here }
+      watcher.step(pass, s.frame.takeIf { here }, SystemClock.elapsedRealtime())
     } else {
       watcher.step(pass, null, SystemClock.elapsedRealtime())
     }
@@ -191,7 +198,7 @@ class ScreenCapture(
   /** 1つのアプリの共有だと分かるまでは、印の画素だけを見る。言えなければ共有を手放す。 */
   private fun probe(s: Share) {
     val p = s.probe
-    if (s.receiving) {
+    if (s.receiving && here) {
       val at = mark.shown?.takeIf { it.color == p.paint }
       p.step(at?.let { s.last?.let { i -> pixel(i, it.x, it.y) } }, at != null, SystemClock.elapsedRealtime())
     } else {
@@ -223,9 +230,13 @@ class ScreenCapture(
     return (0..2).fold(0) { a, c -> a shl 8 or (p.buffer.get(at + c).toInt() and 0xff) }
   }
 
-  private fun shrink(image: Image): GrayFrame {
+  /** 途中で離れたら、やめて null。 */
+  private fun shrink(image: Image): GrayFrame? {
     val p = image.planes[0]
-    return Shrink.gray(p.buffer, image.width, image.height, p.pixelStride, p.rowStride, dpi() / 160.0)
+    return Shrink.gray(p.buffer, image.width, image.height, p.pixelStride, p.rowStride, dpi() / 160.0) {
+      onRowForTest?.invoke()
+      here
+    }
   }
 
   /** 持っている絵を捨てる。 */
