@@ -37,7 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       ServerFetch.localOnly = test
       #endif
       let m = try AppModel(webRoot: web, database: support.appending(path: "Yomirin/\(file)"), env: env)
-      m.onInDock = { on in NSApp.setActivationPolicy(on ? .regular : .accessory) }
+      m.onInDock = { on in
+        NSApp.setActivationPolicy(on ? .regular : .accessory)
+        guard on else { return }
+        // これだけでは、上のメニューが前のアプリのまま残る。自分のメニューを1度引っ込めて出すと替わる(よみりんの分だけで、ほかのアプリには効かない)
+        NSMenu.setMenuBarVisible(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { NSMenu.setMenuBarVisible(true) }
+      }
       m.onIndicator = { [weak self] on in self?.setIcon(measuring: on) }
       #if DEBUG
       m.testProfile = test

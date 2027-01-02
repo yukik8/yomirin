@@ -109,4 +109,21 @@ struct ReadingAppsTests {
     w.poll()
     #expect(w.recent == book)
   }
+
+  @Test("上のメニューの「読む」: 待っている間に目当ての本が前に来たら始める。来なければ、ほかの本が前でも始めない")
+  @MainActor
+  func askedOnly() async throws {
+    let book = { (t: String, id: Int) in FrontState.book(BookWindow(site: "play_books", title: t, windowID: id, bounds: r)) }, asked = book("作りものの本A", 1)
+    let kindle = { (id: Int) in FrontState.unnamed(UnnamedWindow(site: "kindle", windowID: id, bounds: r)) }
+    let rig = try await Rig()
+    // 別の窓・同じ窓で替わった本・前に本が無い・書名の分からない別の窓
+    for (want, now) in [(asked, book("作りものの本B", 2)), (asked, book("作りものの本B", 1)), (asked, .none), (asked, kindle(1)), (kindle(3), kindle(4))] {
+      await rig.go(now)
+      #expect(await rig.driver.readWhenFront(want, tries: 2) == .noBook && !rig.driver.measuring && rig.driver.live == nil)
+    }
+    #expect(rig.screen.shots.isEmpty)
+    let late = Task { try? await Task.sleep(for: .milliseconds(120)); rig.front = asked }
+    #expect(await rig.driver.readWhenFront(asked) == .started && rig.driver.live?.book.title == "作りものの本A")
+    await late.value
+  }
 }

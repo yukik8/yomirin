@@ -156,16 +156,16 @@ public final class AppModel {
 
   /// 上のメニューの「読む」。本の窓を前へ戻してから始める。
   public func readNext() async -> String? {
-    if let id = nextBook.windowID, liveFront().windowID != id {
+    let asked = nextBook
+    if let id = asked.windowID, liveFront().windowID != id {
       if let own = books.values.first(where: { $0.window.windowNumber == id }) {
         own.open()
       } else if let app = FrontWindowWatcher.owner(ofWindow: id) {
         NSApp.yieldActivation(to: app)
         app.activate(from: .current)
       }
-      for _ in 0..<60 where liveFront().windowID != id { try? await Task.sleep(for: .milliseconds(50)) } // 全画面の本へは、画面が移るのに 1 秒ほどかかる
     }
-    return await read()
+    return started(await driver.readWhenFront(asked)) // 全画面の本へは、画面が移るのに 1 秒ほどかかる
   }
 
   public func open(_ page: PageWindow.Page) {

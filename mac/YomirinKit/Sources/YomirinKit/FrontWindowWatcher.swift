@@ -153,6 +153,15 @@ public enum FrontState: Sendable, Equatable {
     }
   }
 
+  /// 同じ窓の同じ本か。書名の分からない窓は、窓だけで見る。
+  func isSameBook(_ o: FrontState) -> Bool {
+    switch (self, o) {
+    case (.book(let a), .book(let b)): a.windowID == b.windowID && a.key == b.key
+    case (.unnamed(let a), .unnamed(let b)): a.windowID == b.windowID
+    default: false
+    }
+  }
+
   /// 同じ窓・同じ書名か(位置は見ない)。
   func same(as o: FrontState) -> Bool {
     switch (self, o) {
