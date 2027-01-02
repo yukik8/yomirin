@@ -16,13 +16,18 @@
       <!-- 導入 -->
       <section id="step-intro" class="step card rise">
         <span class="eyebrow">はじめに</span>
-        <p class="lead">
-          Google Play ブックスで読んでいる間、小さな補助が出ます。<br />
+        <p class="lead" data-app="extension mac" hidden>
+          <span data-app="extension" hidden>Google Play ブックス</span><span data-app="mac" hidden>Kindle・ブックス・Google Play ブックス・PDF・EPUB</span>で読んでいる間、小さな補助が出ます。<br />
           読めるようになるにつれ、補助は<span class="hl">自動で減っていきます</span>。
+        </p>
+        <!-- 本の上に補助を出せるようになったら、上と同じ言葉に戻す(#78) -->
+        <p class="lead" data-app="android" hidden>
+          Kindle や Google Play ブックスで読んだ時間と、アプリを離れたことを記録します。<br />
+          本の上に出る補助は、まだありません。
         </p>
         <p class="note">
           はじめに、いまの読書の様子を4つだけ聞かせてください。
-          答えに合わせて最初の補助の量を決めます。
+          <span data-app="extension mac" hidden>答えに合わせて最初の補助の量を決めます。</span><span data-app="android" hidden>答えは、補助ができたときの最初の量を決めるのに使います。</span>
         </p>
         <div class="actions">
           <button id="begin" type="button">はじめる</button>
@@ -76,7 +81,18 @@
       <!-- 完了。スコアもθも言い渡さない -->
       <section id="step-done" class="step card" hidden>
         <span class="eyebrow">準備ができました</span>
-        <p class="lead">Play ブックスで本を開いて、ツールバーの拡張アイコンから「読む」を押すと始まります。</p>
+        <p class="lead" data-app="extension" hidden>Play ブックスで本を開いて、ツールバーの拡張アイコンから「読む」を押すと始まります。</p>
+        <p class="lead" data-app="mac" hidden>
+          本を前に出して、メニューバーのよみりんから、その本の「…を読む」(Kindle なら「Kindle の本を読む」)を押すと始まります。
+          PDF と EPUB は、同じメニューの「PDF・EPUB を開く…」で開きます。
+        </p>
+        <p class="note" data-app="mac" hidden>
+          はじめに、同じメニューの「画面収録の許可…」で許可してください。本の題と、計測中の本のページを読むのに使います。
+        </p>
+        <p class="lead" data-app="android" hidden>
+          よみりんの画面で、許可を出し、いま読む本を選び、「見張り」を入れます。
+          そのあと Kindle か Google Play ブックスを開くと、「計測しますか?」と通知でたずねます。「はい」を押すと始まります。
+        </p>
         <p class="note">
           本・問い・クイズなどの記録は、この端末の中だけに残ります。
         </p>
