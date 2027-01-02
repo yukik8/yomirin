@@ -214,7 +214,7 @@ struct Zip: Sendable {
 }
 
 /// 小さな XML の木(container.xml・OPF・encryption.xml)。名前は接頭辞を外したもの。
-/// 中で決めた実体があるもの(ふくらむ束)は断る。外を指す実体は読みに行かず、無いものとする。
+/// 中で決めた実体や、属性の既定値があるもの(ふくらむ束)は断る。外を指す実体は読みに行かず、無いものとする。
 final class XMLTree: NSObject, XMLParserDelegate {
   final class Node {
     let name: String
@@ -260,5 +260,6 @@ final class XMLTree: NSObject, XMLParserDelegate {
   func parser(_ p: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) { if open.count > 1 { open.removeLast() } }
   func parser(_ p: XMLParser, foundCharacters s: String) { open.last?.text += s }
   func parser(_ p: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) { p.abortParsing() }
+  func parser(_ p: XMLParser, foundAttributeDeclarationWithName name: String, forElement: String, type: String?, defaultValue: String?) { p.abortParsing() }
   func parser(_ p: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) { p.abortParsing() }
 }

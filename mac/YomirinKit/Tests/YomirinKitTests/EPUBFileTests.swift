@@ -136,6 +136,15 @@ struct EPUBFileTests {
     #expect(throws: EPUBFile.Refused.unreadable) { try MadeEPUB.file(declaring(decl)) }
   }
 
+  @Test("XML の属性の既定値: 要素ごとにふくらむので断る。ふつうの DOCTYPE は読む")
+  func defaults() throws {
+    let decl = "[<!ATTLIST x y CDATA \"\(String(repeating: "a", count: 100_000))\">]"
+    let parts = MadeEPUB.parts(opf: MadeEPUB.opf.replacing("<package xmlns", with: "<!DOCTYPE package \(decl)><package xmlns").replacing("</package>", with: String(repeating: "<x/>", count: 20_000) + "</package>"))
+    #expect(throws: EPUBFile.Refused.unreadable) { try MadeEPUB.file(parts) }
+    let plain = MadeEPUB.opf.replacing("<package xmlns", with: "<!DOCTYPE package PUBLIC \"+//ISBN 0-9673008-1-9//DTD OEB 1.2 Package//EN\" \"http://openebook.org/dtds/oeb-1.2/oebpkg12.dtd\"><package xmlns")
+    #expect(try MadeEPUB.file(MadeEPUB.parts(opf: plain)).chapters.count == 2)
+  }
+
   @Test("XML の実体: 手元のファイルも外のサーバも読みに行かない")
   func outside() async throws {
     let secret = FileManager.default.temporaryDirectory.appending(path: "yomirin-\(UUID().uuidString)")

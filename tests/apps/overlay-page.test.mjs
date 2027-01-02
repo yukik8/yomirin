@@ -24,6 +24,19 @@ test('縦書き: 字下げで段落を分け、短く終わった列の次から
   assert.deepEqual(p.paragraphs[1].rect, { left: 810, top: 100, right: 860, bottom: 700 });
 });
 
+test('縦書き: 段落の番号が付いていれば、字下げが無くても・字下げがあっても、番号で分ける', () => {
+  const p = parsePage({
+    vertical: true,
+    lines: [
+      { ...col(400, '朝の駅で古い傘をひろった'), p: 0 },
+      { ...col(370, '鈴がついていた'), p: 0 },
+      { ...col(340, '雨が降りはじめた'), p: 1 }, // 前の列が下まで届いていて、字下げも無い
+      { ...col(310, '「では、借ります」', { top: 140 }), p: 1 }, // 引用で下げた行
+    ],
+  });
+  assert.deepEqual(p.paragraphs.map((x) => x.text), ['朝の駅で古い傘をひろった鈴がついていた', '雨が降りはじめた「では、借ります」']);
+});
+
 test('縦書き: 太い列(大きい字)はページの初めなら見出し', () => {
   const p = parsePage({
     vertical: true,
