@@ -111,10 +111,10 @@ def test_CORSは拡張のオリジンにだけ返す(client):
 # ---- 出口: 返すもの -----------------------------------------------------------
 
 
-def test_言い切れるうんちくを返す_同じ候補には覚えた答えを返す(client, fake):
+def test_言い切れるうんちくを返す_同じ候補には覚えた答えを返す(client, fake, trivia_reply):
     fake.reply = {"text": SAID, "term": "活動写真館", "kind": "word", "sure": True}
     r = post(client, {"terms": TERMS})
-    assert r.json() == {"ok": True, "trivia": {"text": SAID, "term": "活動写真館"}}
+    assert r.json() == trivia_reply
     assert post(client, {"terms": list(reversed(TERMS))}).json() == r.json()
     assert len(fake.calls) == 1
 
