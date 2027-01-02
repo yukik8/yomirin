@@ -32,6 +32,10 @@ class SessionDriver(
   /** 始めているセッションを、核が作り終えて、絵をつなげと言ってきたか。 */
   private var attached = false
 
+  /** 計測中のセッションの番号(核が作る)。 */
+  var session: String? = null
+    private set
+
   /** 前のアプリの知らせが来るたびに増やす(待っている間に替わった結果を捨てる)。 */
   private var number = 0
 
@@ -117,8 +121,9 @@ class SessionDriver(
   }
 
   /** 核が、本の上の絵をつなげと言ってきた(セッションを作ったところ)。本人が始めた本でなければ断る。 */
-  fun attach(windowId: Int) {
+  fun attach(windowId: Int, session: String) {
     check(live?.windowId == windowId) { "始めていない本" }
+    this.session = session
     attached = true
   }
 
@@ -141,6 +146,7 @@ class SessionDriver(
 
   private fun finish() {
     live = null
+    session = null
     clock.forget()
     if (started) {
       started = false
@@ -165,10 +171,35 @@ class SessionDriver(
   suspend fun tick(): Boolean = reading && core("tick", emptyArray()) == true
 
   /**
+   * 撮った画面でめくりを見つけた([session] は、撮ったときの計測)。始めた本の画面かは、まだ確かめていない(#79)。
+   *
+   * 直近に画面に触れていなければ渡さない。めくりは無操作 3 分の時計を戻すので、勝手に動く画面(動画など)をめくりと見ると、だれも
+   * 読んでいない計測が終わらなくなる。長さは、読んだ時間に数える条件と同じ。
+   */
+  suspend fun turned(session: String): Boolean {
+    val windowId = live?.windowId
+    if (!reading || windowId == null || session != this.session) return false
+    val idle = clock.seconds() ?: return false
+    if (idle > TURN_TOUCH_S) return false
+    return core("onTurn", arrayOf(windowId, session)) == true
+  }
+
+  /**
+   * 核から本の上の絵への合図を、渡してよいか。めくりは渡さない: 絵は、本文が無くても、めくりだけでくまや章の区切りの演出を出し、補助に数える
+   * (いまは本文の枠を渡していないので窓も無いが、枠だけが先に届いても出ないように)。始めた本の画面だと確かめられるようになったら、本文の枠と一緒に渡す(#79)。
+   */
+  fun forOverlay(msg: JSONObject): Boolean = msg.optString("type") != "rs_page_turn"
+
+  /**
    * 見回りが止まっていた(端末が眠っていた)あと、前のアプリの知らせより先に呼ぶ。無操作 3 分を過ぎていれば、ここで終わる
    * (先に知らせを渡すと、眠る前のセッションの続きになる)。
    */
   suspend fun woke() {
     if (live != null) core("onWatchdog", emptyArray())
+  }
+
+  companion object {
+    /** 読んだ時間に数える条件(config.js の SESSION.pagedActivityWindowMs)と同じ。 */
+    const val TURN_TOUCH_S = 90.0
   }
 }

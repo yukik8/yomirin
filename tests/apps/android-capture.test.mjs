@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { SESSION } from '../../extension/src/core/config.js';
 
 const root = new URL('../../android/', import.meta.url);
 const kotlin = ['app/src/main/kotlin/yomirin/app/', 'shell/src/main/kotlin/yomirin/shell/'].flatMap((d) =>
@@ -30,7 +31,17 @@ test('絵をファイルにもログにも出す手段を持たない', () => {
   assert.doesNotMatch(s, /\bFile\b|OutputStream|HttpURLConnection|ServerFetch|SqliteDb/);
 });
 
-test('撮った画面から見つけたことは、始めた本かを確かめられるまで、核にも本の上の絵にも渡さない', () => {
-  const found = /private fun found\([\s\S]*?\n  \}/.exec(kotlin.find(([f]) => f === 'Shell.kt')[1])[0];
-  assert.doesNotMatch(found, /core|overlay|driver/);
+test('撮った画面から見つけたことのうち、核に渡すのはめくりだけ。本の上の絵には、めくりも渡さない(始めた本かを確かめられるまで)', () => {
+  const source = Object.fromEntries(kotlin);
+  const body = (name) => new RegExp(`fun ${name}\\([\\s\\S]*?\\n  \\}`).exec(source['Shell.kt'])[0];
+  assert.doesNotMatch(body('found'), /core|overlay|driver/);
+  assert.match(body('found'), /if \(PageTracker\.Event\.Turn in events\) scope\.launch \{ turned\(session\) \}/);
+  assert.doesNotMatch(body('turned'), /core\.|overlay/);
+  assert.match(source['Shell.kt'], /args\.optJSONObject\(1\)\?\.takeIf\(driver::forOverlay\)/);
+  assert.doesNotMatch(source['Shell.kt'] + source['ScreenCapture.kt'] + source['SessionDriver.kt'], /"rs_page"|"rs_text"/, '本文と枠は、まだ渡さない');
+});
+
+test('めくりを数えてよい長さ(触れてから)は、読んだ時間に数える条件と同じ', () => {
+  const s = Number(/TURN_TOUCH_S = ([\d.]+)/.exec(Object.fromEntries(kotlin)['SessionDriver.kt'])[1]);
+  assert.equal(s * 1000, SESSION.pagedActivityWindowMs);
 });

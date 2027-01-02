@@ -93,6 +93,20 @@ class SqliteDbTest {
       SqliteDb(file).use { assertEquals(0, it.rows("SELECT name FROM sqlite_master WHERE name != 'android_metadata'").length()) }
       assertThrows(Exception::class.java) { SqliteDb.setAside(file, "1") } // 前に残したものを上書きしない
       assertTrue(kept.readBytes().contentEquals(bytes))
+      // 全部消すとき: 残したもの(控えも)だけを消し、いまの記録と、ほかの名前のファイルには触らない
+      for (n in listOf("y-broken-1.sqlite-wal", "y-broken-2.sqlite", "y-broken-2.sqlite-shm", "yy-broken-1.sqlite", "y-broken-1.txt")) dir.resolve(n).writeText("x")
+      SqliteDb(file).use { it.execute("CREATE TABLE mine (k TEXT)", all = false) }
+      SqliteDb.dropAside(file)
+      SqliteDb.dropAside(file) // 何も無くても失敗しない
+      // 1つ消せなくても(中身のあるフォルダ)、残りは消してから知らせる。置き場所を読めないのも失敗
+      val stuck = dir.resolve("y-broken-3.sqlite").apply { mkdir(); resolve("in").writeText("x") }
+      for (n in listOf("y-broken-2.sqlite", "y-broken-4.sqlite")) dir.resolve(n).writeText("x")
+      assertThrows(java.io.IOException::class.java) { SqliteDb.dropAside(file) }
+      assertTrue(stuck.exists() && !dir.resolve("y-broken-2.sqlite").exists() && !dir.resolve("y-broken-4.sqlite").exists())
+      stuck.deleteRecursively()
+      assertThrows(java.io.IOException::class.java) { SqliteDb.dropAside(dir.resolve("none/y.sqlite")) }
+      assertEquals(listOf("y-broken-1.txt", "yy-broken-1.sqlite"), dir.list()!!.filter { "broken" in it }.sorted())
+      SqliteDb(file).use { assertEquals(1, it.rows("SELECT name FROM sqlite_master WHERE name = 'mine'").length()) }
     } finally {
       dir.deleteRecursively()
     }
