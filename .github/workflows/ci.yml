@@ -122,5 +122,6 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" < /dev/null' # shell を組む相手(minSdk)
       - run: ./gradlew --max-workers=2 :shell:test :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug
         working-directory: android

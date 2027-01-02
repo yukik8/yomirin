@@ -115,13 +115,6 @@ class Shell(private val context: Context) {
   /** 本の上の絵(メインスレッドから使う)。 */
   internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
-  internal val mark = object : ScreenCapture.Mark {
-    override fun paint(color: Int?) {
-      main.post { touch.paint(color) }
-    }
-    override val shown get() = touch.shown
-  }
-
   private val _sharing = MutableStateFlow(false)
   val sharing: StateFlow<Boolean> = _sharing
 
@@ -131,12 +124,11 @@ class Shell(private val context: Context) {
    */
   internal val capture = ScreenCapture(
     context, onEvents = { found(it) }, onSharing = { _sharing.value = it },
-    mark = mark,
-    onRefused = { refused.tryEmit(it) },
+    onChecked = { checked.tryEmit(it) },
   )
 
-  /** 共有を断った(1つのアプリの共有だと言えない)。WatchService が本人に知らせる。 */
-  val refused = MutableSharedFlow<ShareProbe.Kind>(extraBufferCapacity = 1)
+  /** 共有のしかたが分かった。APP でなければ撮らない(WatchService が本人に知らせる)。 */
+  val checked = MutableSharedFlow<ShareProbe.Kind>(extraBufferCapacity = 1)
 
   /** 撮った画面から見つけたこと(テスト用)。 */
   @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null

@@ -2,89 +2,68 @@ package yomirin.shell
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import yomirin.shell.ShareProbe.Kind
 
-/** 1px の印が撮った絵に出るかで、共有のしかたを見分ける。 */
+/** よみりんの画面で覆っている間に端末が言うことから、共有のしかたを見分ける。 */
 class ShareProbeTest {
-  private val p = ShareProbe()
-  private var now = 0L
-  private val painted = ArrayList<Int>()
+  private var now = 1_000L
 
-  /** [whole]: 印が写るか。[late]: 写るまでの遅れ。[base]: その時刻の地の色。[shown]: 窓が出ているか。 */
-  private fun run(whole: Boolean, late: Long = 60, maxMs: Long = 20_000, shown: (Long) -> Boolean = { true }, base: (Long) -> Int = { PAPER }): Kind? {
-    val log = ArrayList<Pair<Long, Int?>>()
-    val end = now + maxMs
-    while (p.answer == null && now < end) {
-      log += now to p.paint
-      p.paint?.let { if (painted.lastOrNull() != it) painted += it }
-      val seen = log.lastOrNull { it.first <= now - late }?.second
-      val b = base(now)
-      p.step(if (whole && seen != null) mix(b, seen) else b, shown(now), now)
-      now += 50
+  /** [says]: 経った時間ごとに、端末が知らせること。20 秒まで見る。 */
+  private fun run(asks: Boolean = true, vararg says: Pair<Int, ShareProbe.() -> Unit>): Pair<Kind?, Int> {
+    val p = ShareProbe(asks, now)
+    for (t in 0..20_000 step 50) {
+      says.filter { it.first == t }.forEach { it.second(p) }
+      p.step(now + t)
+      if (p.answer != null) return p.answer to t
     }
-    return p.answer
+    return null to 20_000
   }
 
-  /** 端末は、窓を 8 割の濃さで重ねる。 */
-  private fun mix(b: Int, c: Int) = intArrayOf(16, 8, 0).fold(0) { a, s -> a or (((b shr s and 0xff) * 2 + (c shr s and 0xff) * 8 + 5) / 10 shl s) }
+  private val cover: ShareProbe.() -> Unit = { covered(true) }
+  private val uncover: ShareProbe.() -> Unit = { covered(false) }
+  private val hidden: ShareProbe.() -> Unit = { visible(false) }
+  private val seen: ShareProbe.() -> Unit = { visible(true) }
+  private val ours: ShareProbe.() -> Unit = { recorded(true) }
+  private val notOurs: ShareProbe.() -> Unit = { recorded(false) }
 
-  @Test fun `印が写らなければ1つのアプリ。写れば全体。1枚では決めない`() {
-    assertEquals(Kind.APP, run(whole = false))
-    assertEquals(ShareProbe.SAME_ROUNDS, p.same)
-    assertTrue("${p.spentMs} ms", p.spentMs in 1_500..4_000)
-    assertNull("塗ったまま", p.paint)
+  @Test fun `覆ったら相手が見えなくなり、よみりんは録られていなければ、1つのアプリ`() {
+    assertEquals(Kind.APP to 500 + ShareProbe.HOLD_MS.toInt(), run(true, 0 to seen, 450 to cover, 500 to hidden, 500 to notOurs))
   }
 
-  @Test fun `印が写れば全体`() {
-    assertEquals(Kind.WHOLE, run(whole = true))
-    assertEquals(ShareProbe.SAW_ROUNDS, p.saw)
-    assertNull("塗ったまま", p.paint)
+  @Test fun `よみりんの画面が録られていれば全体。相手が見えないという知らせが来ていても`() {
+    assertEquals(Kind.WHOLE to 100, run(true, 0 to cover, 0 to seen, 100 to ours))
+    assertEquals(Kind.WHOLE to 200, run(true, 0 to cover, 0 to hidden, 0 to notOurs, 200 to ours))
   }
 
-  @Test fun `暗い地でも明るい地でも、地の色のすぐ近くを塗る`() {
-    for (c in listOf(0x000000, 0xffffff, 0x7f8081)) {
-      val q = ShareProbeTest()
-      assertEquals(Kind.WHOLE, q.run(whole = true) { c })
-      for (x in q.painted) for (s in listOf(16, 8, 0)) assertEquals(8, kotlin.math.abs((x shr s and 0xff) - (c shr s and 0xff)))
-    }
+  @Test fun `1つのアプリと決めたあとでも、よみりんが録られていると分かれば全体`() {
+    val p = ShareProbe(true, 0)
+    p.covered(true); p.visible(false); p.recorded(false)
+    for (t in 0L..500L step 50) p.step(t)
+    assertEquals(Kind.APP, p.answer)
+    p.recorded(true)
+    assertEquals(Kind.WHOLE, p.answer)
   }
 
-  @Test fun `写るのが遅くても、全体を1つのアプリとは言わない`() {
-    for (late in 0L..1_500L step 50) {
-      val got = ShareProbeTest().run(whole = true, late = late)
-      assertTrue("遅れ $late ms で $got", got != Kind.APP)
-    }
+  @Test fun `手がかりが1つでも欠けたら、1つのアプリとは言わず、時間が来たら分からないとする`() {
+    val late = ShareProbe.LIMIT_MS.toInt() + 50
+    assertEquals("何も来ない", Kind.UNKNOWN to late, run(true))
+    assertEquals("覆えていない", Kind.UNKNOWN to late, run(true, 0 to hidden, 0 to notOurs))
+    assertEquals("相手が見えたまま", Kind.UNKNOWN to late, run(true, 0 to cover, 0 to seen, 0 to notOurs))
+    assertEquals("見えるかの知らせが無い", Kind.UNKNOWN to late, run(true, 0 to cover, 0 to notOurs))
+    assertEquals("録られているかの答えが無い", Kind.UNKNOWN to late, run(true, 0 to cover, 0 to hidden))
+    assertEquals("覆う前の答えしか無い", Kind.UNKNOWN to late, run(true, 0 to notOurs, 50 to cover, 50 to hidden))
   }
 
-  @Test fun `途中でページが替わった回は数えず、落ち着いてから決める`() {
-    assertEquals(Kind.APP, run(whole = false) { t -> if (t in 400..900) 0x202020 + (t / 50).toInt() else PAPER })
-    assertTrue(p.unclear > 0)
-    assertEquals(0, p.saw)
+  @Test fun `覆うのをやめた・相手がまた見えたなら、初めから数え直す`() {
+    assertEquals(Kind.UNKNOWN, run(true, 0 to cover, 0 to hidden, 0 to notOurs, 300 to uncover).first)
+    assertEquals(Kind.UNKNOWN, run(true, 0 to cover, 0 to hidden, 0 to notOurs, 300 to seen).first)
+    assertEquals(Kind.APP to 1_400, run(true, 0 to cover, 0 to hidden, 0 to notOurs, 300 to seen, 1_000 to hidden))
   }
 
-  @Test fun `地の色が動き続ける・窓が出ない・撮れないなら、分からないとする`() {
-    assertEquals(Kind.UNKNOWN, run(whole = false) { t -> PAPER - (t / 50 % 40).toInt() })
-    assertEquals(Kind.UNKNOWN, ShareProbeTest().run(whole = false, shown = { false }))
-    val q = ShareProbe()
-    for (t in 0L..13_000L step 50) q.step(null, true, t)
-    assertEquals(Kind.UNKNOWN, q.answer)
-    assertNull(q.paint)
-  }
-
-  @Test fun `離れている間の時間は数えず、塗ったままにしない。戻ったら続ける`() {
-    run(whole = false, maxMs = 400)
-    assertTrue("塗っている途中でない", p.paint != null)
-    repeat(3) {
-      p.pause()
-      assertNull(p.paint)
-      now += 20_000
-    }
-    assertEquals(Kind.APP, run(whole = false))
-  }
-
-  private companion object {
-    const val PAPER = 0xfdfaf3
+  @Test fun `録られているかを聞けない端末では、相手が見えなくなったことだけで決める`() {
+    assertEquals(Kind.APP to 400, run(false, 0 to cover, 0 to hidden))
+    assertEquals(Kind.UNKNOWN, run(false, 0 to cover, 0 to seen).first)
+    assertNull(ShareProbe(false, 0).answer)
   }
 }

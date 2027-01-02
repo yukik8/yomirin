@@ -4,6 +4,7 @@
 // 絵はメモリの中の最後の1枚だけで、次の1枚が来たら捨てる。ファイルにもサーバにも出さない(約束 11)。
 //
 // 撮るのは「1つのアプリ」の共有だけ。画面全体の共有だと分かったとき・どちらか分からないときは、共有を手放す(ShareProbe)。
+// 見分けるには、端末に写し始めてもらう必要がある。その間の受け口は 1×1 画素で、届いた絵は一度も取り出さずに捨てる。
 //
 // 絵は画面が変わったときにだけ届く。届いたらすぐ受け取り、いちばん新しい1枚を持っておく(受け取らずにためると、ためる場所が
 // いっぱいになったあとの変化を落とし、めくりの途中の絵のまま止まる)。見るのは 0.4 秒ごとで、変わっていなければ前のコマを使う。
@@ -16,11 +17,13 @@ import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import java.util.function.Consumer
 import yomirin.shell.BodyInsets
 import yomirin.shell.CaptureGate
 import yomirin.shell.GrayFrame
@@ -37,16 +40,9 @@ class ScreenCapture(
   private val onEvents: (List<PageTracker.Event>) -> Unit,
   /** 共有を持っているかが替わった。 */
   private val onSharing: (Boolean) -> Unit,
-  /** 共有のしかたを見分けるための印(触れたことを見る 1px の窓)。 */
-  private val mark: Mark,
-  /** 1つのアプリの共有だと言えないので、撮るのをやめた。計測は続く。 */
-  private val onRefused: (ShareProbe.Kind) -> Unit,
+  /** 共有のしかたが分かった。APP でなければ、もう手放してある(計測は始められるし、続く)。 */
+  private val onChecked: (ShareProbe.Kind) -> Unit,
 ) {
-  interface Mark {
-    fun paint(color: Int?)
-    val shown: TouchWatch.Shown?
-  }
-
   private val eyes = Handler(HandlerThread("yomirin-eyes").apply { start() }.looper)
   private val gate = CaptureGate(SystemClock::elapsedRealtime)
   private val watcher = PageWatcher(gate, insets) { _, events -> onEvents(events) }
@@ -54,23 +50,25 @@ class ScreenCapture(
   private var ticking = false
 
   /** いまの共有と、絵の受け口。 */
-  private class Share(val projection: MediaProjection) {
+  private class Share(val projection: MediaProjection, val probe: ShareProbe) {
     var display: VirtualDisplay? = null
     var reader: ImageReader? = null
     var receiving = false
     var last: Image? = null
     var fresh = false
     var frame: GrayFrame? = null
-    val probe = ShareProbe()
-    var painted: Int? = null
+    var width = 0
+    var height = 0
   }
 
-  /** 共有のしかたを見分けるか・いちばん新しい答え(テスト用)。 */
+  private val windows = context.getSystemService(WindowManager::class.java)
+  private val recorded = Consumer<Int> { told(it) }
+
+  /** 全体の共有でも撮るか(テスト用。離れた先の画面が届く形で、撮らないことを確かめる)。 */
+  @Volatile internal var takesWholeForTest = false
+
   /** 縮める1行ごとに呼ぶ(テスト用。遅い端末の代わりに待たせる)。 */
   @Volatile internal var onRowForTest: (() -> Unit)? = null
-  @Volatile internal var probesForTest = true
-  @Volatile internal var probed: ShareProbe? = null
-    private set
 
   /** 何枚受け取ったか・いまのコマ(テスト用)。 */
   @Volatile internal var received = 0
@@ -82,7 +80,7 @@ class ScreenCapture(
   fun granted(projection: MediaProjection) {
     eyes.post {
       drop()
-      val s = Share(projection)
+      val s = Share(projection, ShareProbe(asksRecorded = Build.VERSION.SDK_INT >= 35, SystemClock.elapsedRealtime()))
       share = s
       projection.registerCallback(object : MediaProjection.Callback() {
         override fun onStop() { // 本人が止めた・画面のロック・ほかの共有
@@ -90,20 +88,35 @@ class ScreenCapture(
         }
 
         override fun onCapturedContentResize(width: Int, height: Int) {
-          if (share === s) resized(s, width, height)
+          if (share === s && width > 0 && height > 0) resized(s, width, height)
         }
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
           if (share !== s) return
           gate.visible(isVisible)
+          if (!isVisible) forget(s)
+          s.probe.visible(isVisible)
           apply()
         }
       }, eyes)
       gate.granted()
       onSharing(true)
+      if (!open(s)) {
+        drop()
+        return@post onChecked(ShareProbe.Kind.UNKNOWN)
+      }
+      check(s)
       eyes.postDelayed({ if (share === s && gate.overdue()) drop() }, CaptureGate.START_MS + 1_000)
     }
   }
+
+  /** よみりんの不透明な画面が、いちばん前に出た・引いた(ShareActivity)。 */
+  fun covered(on: Boolean) {
+    covered = on
+    eyes.post { share?.probe?.covered(on) }
+  }
+
+  @Volatile private var covered = false
 
   /** 計測が始まった・終わった。 */
   fun measuring(on: Boolean) {
@@ -131,10 +144,11 @@ class ScreenCapture(
   /** gate の決めたとおりに、受け口を付け外しする。 */
   private fun apply() {
     val s = share ?: return
-    if (gate.shooting == s.receiving) return
-    if (gate.shooting) {
-      if (s.display == null && !open(s)) return drop()
+    if (gate.open == s.receiving) return
+    if (gate.open) {
       s.receiving = true
+      gate.visible(true)
+      if (s.reader?.let { it.width == s.width && it.height == s.height } != true) fit(s)
       s.display?.surface = s.reader?.surface
     } else {
       s.receiving = false
@@ -144,11 +158,14 @@ class ScreenCapture(
     if (!ticking) tick()
   }
 
-  /** 撮り始める。1回の許しで作れるのは1つだけなので、計測の間は作り直さない(大きさは resized で替える)。 */
+  /**
+   * 写し始めてもらう。1回の許しで作れるのは1つだけなので、共有の間は作り直さない(大きさは fit で替える)。受け口が無いと端末は
+   * 「相手が見えるか」を知らせないので、見分けるまでは 1×1 画素の、だれも取り出さない受け口を付けておく。
+   */
   private fun open(s: Share): Boolean = try {
-    val m = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-    s.reader = reader(s, m.width(), m.height())
-    s.display = s.projection.createVirtualDisplay("yomirin", m.width(), m.height(), dpi(), 0, null, null, null)
+    windows.maximumWindowMetrics.bounds.let { s.width = it.width(); s.height = it.height() }
+    s.reader = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 2)
+    s.display = s.projection.createVirtualDisplay("yomirin", 1, 1, dpi(), 0, s.reader?.surface, null, null)
     s.display != null
   } catch (e: RuntimeException) { // 許しを使い終えている・もう止まっている
     Log.w(TAG, "撮れない: ${e.javaClass.simpleName}")
@@ -168,14 +185,68 @@ class ScreenCapture(
     }, eyes)
   }
 
+  /**
+   * 共有のしかたが決まるまで、端末に聞く。「録られているか」は、知らせを待たずにその場で聞き直す(登録したときに返る答えが、
+   * いまの答え。知らせが遅れても間違えない)。
+   */
+  private fun check(s: Share) {
+    if (share !== s) return
+    s.probe.covered(covered)
+    if (covered) ask(s)
+    s.probe.step(SystemClock.elapsedRealtime())
+    when (val kind = s.probe.answer) {
+      null -> eyes.postDelayed({ check(s) }, CHECK_MS)
+      else -> answered(s, kind)
+    }
+  }
+
+  private fun ask(s: Share) {
+    if (Build.VERSION.SDK_INT < 35) return
+    unlisten()
+    runCatching { windows.addScreenRecordingCallback(eyes::post, recorded) }
+      .onSuccess { s.probe.recorded(it == WindowManager.SCREEN_RECORDING_STATE_VISIBLE) }
+  }
+
+  private fun unlisten() {
+    if (Build.VERSION.SDK_INT >= 35) runCatching { windows.removeScreenRecordingCallback(recorded) }
+  }
+
+  /** よみりんの画面が録られているかが替わった。決めたあとも、共有の間は聞き続ける。 */
+  private fun told(state: Int) {
+    val s = share ?: return
+    if (Build.VERSION.SDK_INT < 35 || state != WindowManager.SCREEN_RECORDING_STATE_VISIBLE) return
+    val before = s.probe.answer
+    s.probe.recorded(true)
+    if (before == ShareProbe.Kind.APP) answered(s, ShareProbe.Kind.WHOLE) // まだ決まっていなければ、次の check が答える
+  }
+
+  private fun answered(s: Share, kind: ShareProbe.Kind) {
+    Log.i(TAG, "共有: $kind")
+    s.display?.surface = null // 1×1 の受け口を外す
+    if (kind == ShareProbe.Kind.APP || takesWholeForTest) {
+      gate.confirmed()
+      apply()
+    } else {
+      drop()
+    }
+    onChecked(kind)
+  }
+
   private fun resized(s: Share, w: Int, h: Int) {
-    val old = s.reader ?: return // まだ撮り始めていない
-    if (w <= 0 || h <= 0 || (old.width == w && old.height == h)) return
+    s.width = w
+    s.height = h
+    if (s.receiving) fit(s) // 見分けている間・受け取っていない間は、次に受け取るときに合わせる
+  }
+
+  /** 受け口を、いま写しているものの大きさに作り直して付ける。 */
+  private fun fit(s: Share) {
+    val old = s.reader
+    if (old != null && old.width == s.width && old.height == s.height) return
     forget(s)
-    s.reader = reader(s, w, h)
-    s.display?.resize(w, h, dpi())
-    s.display?.surface = if (s.receiving) s.reader?.surface else null
-    old.close()
+    s.reader = reader(s, s.width, s.height)
+    s.display?.resize(s.width, s.height, dpi())
+    s.display?.surface = s.reader?.surface
+    old?.close()
   }
 
   private fun tick() {
@@ -183,8 +254,7 @@ class ScreenCapture(
     val pass = gate.pass
     ticking = s != null && pass != null
     if (s == null || pass == null) return
-    if (probesForTest && s.probe.answer != ShareProbe.Kind.APP) return probe(s)
-    if (s.receiving && here) {
+    if (gate.shooting && here) {
       if (s.fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false
       seen = s.frame.takeIf { here }
@@ -193,41 +263,6 @@ class ScreenCapture(
       watcher.step(pass, null, SystemClock.elapsedRealtime())
     }
     eyes.postDelayed(::tick, PageWatcher.INTERVAL_MS)
-  }
-
-  /** 1つのアプリの共有だと分かるまでは、印の画素だけを見る。言えなければ共有を手放す。 */
-  private fun probe(s: Share) {
-    val p = s.probe
-    if (s.receiving && here) {
-      val at = mark.shown?.takeIf { it.color == p.paint }
-      p.step(at?.let { s.last?.let { i -> pixel(i, it.x, it.y) } }, at != null, SystemClock.elapsedRealtime())
-    } else {
-      p.pause()
-    }
-    paint(s, p.paint)
-    p.answer?.let {
-      probed = p
-      Log.i(TAG, "共有: $it(同 ${p.same}・替 ${p.saw}・不明 ${p.unclear}、${p.spentMs} ms)")
-      if (it != ShareProbe.Kind.APP) {
-        drop()
-        onRefused(it)
-      }
-    }
-    ticking = share === s
-    if (ticking) eyes.postDelayed(::tick, PROBE_MS)
-  }
-
-  private fun paint(s: Share, color: Int?) {
-    if (s.painted == color) return
-    s.painted = color
-    mark.paint(color)
-  }
-
-  private fun pixel(image: Image, x: Int, y: Int): Int? {
-    if (x !in 0 until image.width || y !in 0 until image.height) return null
-    val p = image.planes[0]
-    val at = y * p.rowStride + x * p.pixelStride
-    return (0..2).fold(0) { a, c -> a shl 8 or (p.buffer.get(at + c).toInt() and 0xff) }
   }
 
   /** 途中で離れたら、やめて null。 */
@@ -252,7 +287,7 @@ class ScreenCapture(
   private fun drop() {
     val s = share ?: return
     share = null
-    paint(s, null)
+    unlisten()
     gate.close()
     watcher.stop()
     forget(s)
@@ -264,6 +299,6 @@ class ScreenCapture(
 
   private companion object {
     const val TAG = "yomirin"
-    const val PROBE_MS = 50L
+    const val CHECK_MS = 50L
   }
 }

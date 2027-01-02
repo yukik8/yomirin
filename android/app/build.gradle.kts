@@ -11,7 +11,7 @@ android {
   defaultConfig {
     applicationId = "io.github.yukik8.yomirin"
     // 端末の SQLite で RETURNING(3.35 から)を使う(apps/shared/sqlite-ports.js)。Android 14 の SQLite は 3.39、13 は 3.32
-    minSdk = 34
+    minSdk = providers.gradleProperty("yomirin.minSdk").get().toInt()
     targetSdk = 36
     versionCode = 1
     versionName = "0.1.0"

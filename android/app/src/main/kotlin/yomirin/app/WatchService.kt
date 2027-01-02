@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import yomirin.shell.SessionDriver.Start
 import yomirin.shell.ShareProbe
@@ -40,7 +41,7 @@ class WatchService : Service() {
     registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) })
     ui.launch { shell.sharing.collect { if (!it) foreground(sharing = false) } }
     ui.launch {
-      shell.refused.collect {
+      shell.checked.filter { it != ShareProbe.Kind.APP }.collect {
         say(if (it == ShareProbe.Kind.WHOLE) "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください" else "共有のしかたが分からないので、撮りません\n計測は続きます")
       }
     }
@@ -72,10 +73,11 @@ class WatchService : Service() {
   private fun shared(data: Intent) {
     try {
       foreground(sharing = true)
-      getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)?.let(shell.capture::granted)
+      getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)!!.let(shell.capture::granted)
     } catch (e: RuntimeException) { // 許しを使い終えている・もう切れている
       Log.w("yomirin", "共有を始められない: ${e.javaClass.simpleName}")
       foreground(sharing = false)
+      shell.checked.tryEmit(ShareProbe.Kind.UNKNOWN)
     }
   }
 
