@@ -24,6 +24,8 @@ tasks.test {
   dependsOn(":copyWeb")
   inputs.dir(rootProject.layout.buildDirectory.dir("web-assets"))
   systemProperty("yomirin.web", rootProject.layout.buildDirectory.dir("web-assets/web").get().asFile.path)
+  // Mac と同じ答えかを照らす表(Mac のテストも読む)
+  rootProject.file("../tests/fixtures").let { inputs.dir(it); systemProperty("yomirin.fixtures", it.path) }
   maxHeapSize = "512m"
   testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

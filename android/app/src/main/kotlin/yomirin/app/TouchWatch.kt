@@ -16,6 +16,7 @@ import android.view.WindowManager
 class TouchWatch(private val context: Context, private val onTouch: () -> Unit) {
   private val windows = context.getSystemService(WindowManager::class.java)
   private var view: View? = null
+  internal val isOn: Boolean get() = view != null
 
   fun show(on: Boolean) {
     if (on == (view != null)) return

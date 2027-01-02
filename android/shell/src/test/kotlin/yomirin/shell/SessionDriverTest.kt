@@ -284,6 +284,28 @@ class SessionDriverTest {
     }
   }
 
+  @Test fun `起動のときも前のアプリの知らせのときも残りを読めず、残ったまま「読む」を押しても、1回目で始まる`() = rig {
+    ready()
+    driver.read()
+    ticks(1)
+    sql.refuses = { s, p -> s.startsWith("SELECT") && "currentSession" in p.toString() }
+    Rig(sql).use { next ->
+      next.books.choose(next.kindle, "羅生門")
+      next.event(RawEvent.Kind.RESUMED, "test.kindle")
+      fails { next.poll() }
+      sql.refuses = { _, _ -> false }
+      assertEquals("残りが無い(この場合を試せていない)", "active", next.current()!!.getString("state"))
+      assertEquals(Start.STARTED, next.driver.read())
+      assertTrue(next.driver.measuring)
+      assertEquals(listOf(true), next.marks)
+      assertEquals(listOf(20_000), next.rows("sessions").map { it.getInt("read_ms") })
+      next.driver.end()
+      assertTrue(!next.driver.measuring)
+      assertEquals(listOf(true, false), next.marks)
+      assertEquals(2, next.rows("sessions").size)
+    }
+  }
+
   @Test fun `終えるときに書けなくても計測は終わり、あとの見張りで1回だけ記録に残る。その間の離脱は付かない`() = rig {
     ready()
     driver.read()
