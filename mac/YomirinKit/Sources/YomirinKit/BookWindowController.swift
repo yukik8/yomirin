@@ -6,7 +6,7 @@ import AppKit
 
 @MainActor
 public final class BookWindowController: NSObject, NSWindowDelegate {
-  public let book: PDFBook
+  let book: any WindowBook
   public var onClose: (() -> Void)?
   /// 窓が前に来た・外れた、本の鍵ができた
   public var onFront: (() -> Void)?
@@ -19,17 +19,18 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
   private var showing: Task<Void, Never>?
   private var blanking: Task<Void, Never>?
   private var finding: Task<Void, Never>?
-  /// 作った絵(いまのページと、その前後)
-  private var made: [Int: PDFPictures.Picture] = [:]
-  private var madeFor = CGSize.zero
-  /// いまのページの絵が出ていれば、その番号(0 から)。めくって絵を待つ間は nil
-  private(set) var shown: Int?
+  private var speaking: Task<Void, Never>?
+  /// 読み上げを使っているか(テストで替える)
+  var speaks = { NSWorkspace.shared.isVoiceOverEnabled }
+  /// いま絵が出ている1枚。めくって絵を待つ間は nil
+  private(set) var leaf: Leaf?
+  var shown: Int? { leaf?.id }
   /// その絵を出したときの紙の場所
   private var placed: CGRect?
   /// 絵が来るまで、前のページを残しておく長さ。過ぎたら白い紙にする(番号と違うページを見せ続けない)
   static let patience: Duration = .milliseconds(300)
 
-  public init(_ book: PDFBook) {
+  init(_ book: any WindowBook) {
     self.book = book
     let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
     let size = CGSize(width: min(1000, screen.width * 0.9), height: min(1000, screen.height * 0.9))
@@ -80,7 +81,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
   func turn(_ step: Int) {
     if book.turn(step) {
       show()
-    } else if step > 0, shown == book.count - 1 {
+    } else if step > 0, leaf?.isLast == true {
       onEvent?(.past)
     }
   }
@@ -108,47 +109,56 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
 
   @objc private func flipFromMenu() { flip() }
 
-  /// いまのページを描く。続けてめくったら、途中のページの絵は待たない。
+  /// いまの1枚を描く。続けてめくったら、途中の絵は待たない。
   private func show() {
-    let box = BookPageView.room(in: view.bounds.size), scale = window.backingScaleFactor
-    let want = CGSize(width: box.width * scale, height: box.height * scale)
-    if want != madeFor { (made, madeFor) = ([:], want) }
-    let i = book.index
-    view.place = (i + 1, book.count)
-    made = made.filter { abs($0.key - i) <= 1 }
+    let fit = Fit(box: BookPageView.room(in: view.bounds.size).size, scale: window.backingScaleFactor)
     showing?.cancel()
     blanking?.cancel()
-    if let p = made[i] {
-      put(i, p)
-    } else if shown != i {
-      shown = nil
+    if let l = book.ready(fit) {
+      put(l)
+    } else if shown == nil || shown != book.here {
+      leaf = nil
       blanking = Task { [weak self] in
         try? await Task.sleep(for: Self.patience)
         guard !Task.isCancelled else { return }
         self?.view.image = nil
+        self?.view.note = nil
+        self?.view.spoken = nil
         self?.onEvent?(.blank)
       }
     }
-    showing = Task { [weak self, pictures = book.pictures, count = book.count] in
-      // 先に、いまのページ。次に、次のページと前のページを作っておく
-      for k in [i, i + 1, i - 1] where (0..<count).contains(k) {
-        if self?.made[k] != nil { continue }
-        let p = await pictures.picture(k, in: box.size, scale: scale)
-        guard !Task.isCancelled, let self else { return }
-        made[k] = p
-        if k == i { put(i, p) }
-      }
+    view.position = book.position ?? view.position
+    showing = Task { [weak self, book] in
+      guard let l = await book.make(fit), !Task.isCancelled else { return }
+      self?.put(l)
+      await book.prepare(fit)
     }
   }
 
   /// 絵が出た(絵にできないページは、白い紙が出た)。
-  private func put(_ i: Int, _ p: PDFPictures.Picture?) {
+  private func put(_ l: Leaf) {
     blanking?.cancel()
-    if let p { view.page = p.page }
-    view.image = p?.image
-    let same = shown == i, moved = placed != sheet
-    (shown, placed) = (i, sheet)
-    if !same { onEvent?(.shown(i)) } else if moved { onEvent?(.moved) }
+    if let size = l.size { view.page = size }
+    view.image = l.image
+    view.note = l.note
+    view.position = book.position ?? view.position
+    let same = shown == l.id, again = same && leaf?.form == l.form, moved = placed != sheet
+    (leaf, placed) = (l, sheet)
+    if !again { speak(l) }
+    if !same { onEvent?(.shown(l.id)) } else if moved || !again { onEvent?(.moved) }
+  }
+
+  /// 絵だけの窓なので、読み上げ(VoiceOver)には、いまの1枚の字を渡す。字を取るのに時間のかかる本もあるので、使っているときだけ。
+  private func speak(_ l: Leaf) {
+    speaking?.cancel()
+    view.spoken = l.note
+    guard l.note == nil, speaks() else { return }
+    speaking = Task { [weak self, book] in
+      let p = try? await book.read(l)
+      guard !Task.isCancelled, let p else { return }
+      // 行の変わり目は、英字が続くときだけ空ける
+      self?.view.spoken = p.lines.reduce("") { $0 + ($0.last?.isASCII == true && $1.text.first?.isASCII == true ? " " : "") + $1.text }
+    }
   }
 
   public func windowDidChangeBackingProperties(_ notification: Notification) { show() }
@@ -159,7 +169,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     showing?.cancel()
     blanking?.cancel()
     finding?.cancel()
-    made = [:]
+    speaking?.cancel()
     onClose?()
   }
 }
@@ -175,10 +185,21 @@ final class BookPageView: NSView {
   /// いまのページの絵。nil なら白い紙
   var image: CGImage? { didSet { needsDisplay = true } }
   /// 紙の形(絵が出たページの大きさ・pt)
-  var page: CGSize? { didSet { needsDisplay = true } }
+  var page: CGSize? { didSet { needsDisplay = true; needsLayout = true } }
   /// いまの紙の場所(pt・左上が原点)
   var paper: CGRect { page.map { Self.sheet($0, in: bounds.size) } ?? Self.room(in: bounds.size) }
-  var place = (page: 1, total: 1) { didSet { updateLabel() } }
+  /// 白い紙の真ん中に出す一言(本の字ではない。計測にも入れない)
+  var note: String? { didSet { if note != oldValue { noteLabel.stringValue = note ?? ""; needsLayout = true } } }
+  var position: BookPosition? { didSet { if position != oldValue { updateLabel() } } }
+  /// 読み上げ(VoiceOver)に渡す、いまの1枚の字
+  var spoken: String? {
+    didSet {
+      guard spoken != oldValue else { return }
+      setAccessibilityRole(spoken == nil ? .image : .staticText)
+      setAccessibilityValue(spoken)
+      NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+  }
   var onTurn: ((Int) -> Void)?
   /// 左(true)・右のとき、進むか戻るか
   var step: ((Bool) -> Int)?
@@ -186,6 +207,7 @@ final class BookPageView: NSView {
   var onMenu: (() -> NSMenu?)?
   private var pressed: CGPoint?
   private let label = NSTextField(labelWithString: "")
+  private let noteLabel = NSTextField(labelWithString: "")
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -196,6 +218,10 @@ final class BookPageView: NSView {
     label.textColor = Self.ink.withAlphaComponent(0.68)
     label.alignment = .center
     addSubview(label)
+    noteLabel.font = NSFont(name: "HiraMaruProN-W4", size: 15) ?? .systemFont(ofSize: 15)
+    noteLabel.textColor = Self.ink.withAlphaComponent(0.68)
+    noteLabel.alignment = .center
+    addSubview(noteLabel)
     setAccessibilityElement(true)
     setAccessibilityRole(.image)
     updateLabel()
@@ -220,8 +246,8 @@ final class BookPageView: NSView {
   }
 
   func updateLabel() {
-    label.stringValue = "\(place.page) / \(place.total)"
-    setAccessibilityLabel("\(place.total) ページ中の \(place.page) ページ目")
+    label.stringValue = position?.shown ?? ""
+    setAccessibilityLabel(position?.spoken ?? "")
     needsLayout = true
   }
 
@@ -229,6 +255,8 @@ final class BookPageView: NSView {
     super.layout()
     let h = label.intrinsicContentSize.height
     label.frame = CGRect(x: 0, y: bounds.height - 22 - h / 2, width: bounds.width, height: h)
+    let n = noteLabel.intrinsicContentSize.height
+    noteLabel.frame = CGRect(x: 0, y: paper.midY - n / 2, width: bounds.width, height: n)
   }
 
   override func setFrameSize(_ newSize: NSSize) {

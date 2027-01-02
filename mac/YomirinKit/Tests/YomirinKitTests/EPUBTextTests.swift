@@ -19,7 +19,7 @@ struct EPUBTextTests {
     return out.map(\.1)
   }
 
-  static let down = "html { writing-mode: vertical-rl }"
+  nonisolated static let down = "html { writing-mode: vertical-rl }"
   static let story = ["朝の駅で、古い傘を一本ひろった。柄のところに小さな鈴がついていて、歩くたびに鳴る。駅員さんに届けると、持ち主はもう三年も来ていないという。", "「では、雨の日だけ借ります」とわたしは言った。"]
   static let body = "<h2>雨の駅</h2><p>\(story[0].replacing("古い傘", with: "古い<ruby>傘<rp>(</rp><rt>かさ</rt><rp>)</rp></ruby>"))</p>\n<p>\(story[1])</p>"
 
@@ -114,7 +114,7 @@ struct EPUBTextTests {
   @Test("画面に出ていない短い字(代わりの字・欄の中の字・閉じた答え)を、段落の頭の字とみない", arguments: ["", "p::first-letter, details::first-letter { font-size: 2em }"])
   func unseen(_ css: String) async throws {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\">"
-    for hidden in ["<object data=\"own.png\" type=\"image/png\" width=\"50\" height=\"50\">代わり</object>", "\(svg)<defs><text>図</text></defs></svg>", "\(svg)図</svg>", "<wbr>折</wbr>", "<audio>音声</audio>", "<video>動画</video>", "<canvas>図</canvas>", "<progress>進み</progress>", "<meter>量</meter>", "<textarea>欄</textarea>", "<object data=\"own.png\" type=\"image/png\">代わり</object>", "<object data=\"own.png\" type=\"image/png\" height=\"50\">代わり</object>", "<object data=\"own.png\" type=\"image/png\" style=\"border:1px solid\">代わり</object>", "<object data=\"own.png\" type=\"image/png\"><b>代</b></object>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\">隠</span>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\"><b>隠</b></span>"] {
+    for hidden in ["<object data=\"own.png\" type=\"image/png\" width=\"50\" height=\"50\">代わり</object>", "\(svg)<defs><text>図</text></defs></svg>", "\(svg)図</svg>", "<wbr>折</wbr>", "<audio>音声</audio>", "<video>動画</video>", "<canvas>図</canvas>", "<progress>進み</progress>", "<meter>量</meter>", "<textarea>欄</textarea>", "<object data=\"own.png\" type=\"image/png\">代わり</object>", "<object data=\"own.png\" type=\"image/png\" height=\"50\">代わり</object>", "<object data=\"own.png\" type=\"image/png\" style=\"border:1px solid\">代わり</object>", "<object data=\"own.png\" type=\"image/png\" style=\"border:1px solid;box-sizing:border-box\">代わり</object>", "<object data=\"own.png\" type=\"image/png\"><b>代</b></object>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\">隠</span>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\"><b>隠</b></span>"] {
       let p = try await page("<p>\(hidden)本文。</p><p>\(hidden)</p><p>次。</p>", css).read()
       #expect(paragraphs(p) == ["本文。", "次。"], "\(hidden)")
     }

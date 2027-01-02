@@ -34,11 +34,12 @@ public final class BookFlow {
   private var draining = false
   /// 絵に渡した、いちばん新しいページ(渡していなければ nil)
   private var given: Int?
-  /// 絵に渡した枠
+  /// 絵に渡した枠と、その1枚の組み方(Leaf.form)
   private var framed: TextRect?
+  private var form = 0
   /// 始めたときに、まだページの絵が出ていなかった
   private var waited = false
-  /// 始めのページを標本にしないと、絵に伝えた(待った時間が、読んだ時間に入るため)
+  /// いまのページを標本にしないと、絵に伝えた(待った時間が読んだ時間に入る・途中で組み直して、見えている字が替わった)
   private var skipping = false
   /// そのページの字(窓の大きさが替わったら、場所だけ直して渡し直す)
   private var read: (index: Int, page: ReadPage)?
@@ -75,7 +76,7 @@ public final class BookFlow {
   /// 本の窓が前に戻ってきた。離れている間に替わったページか、窓の大きさがあれば渡す。
   public func returned() {
     guard let w = live?.window, let i = w.shown else { return }
-    if i != given { take(.shown(i)) } else if frame != framed { take(.moved) }
+    if i != given { take(.shown(i)) } else if frame != framed || w.leaf?.form != form { take(.moved) }
   }
 
   /// 重ねた絵が動き始め、設定をたずねてきた。それまでに送った合図は捨てられていることがあるので、いまのページの分を渡し直す
@@ -83,7 +84,7 @@ public final class BookFlow {
   public func resend() {
     guard let l = live, let given else { return }
     if skipping { send(l.session, ["type": "rs_visible", "on": false]) }
-    if given == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end"]) }
+    if l.window.leaf?.id == given, l.window.leaf?.isLast == true { send(l.session, ["type": "rs_book_end"]) }
     if let read, read.index == given { sendPage(read.page, l) }
   }
 
@@ -110,10 +111,10 @@ public final class BookFlow {
     }
     switch e {
     case .shown(let i):
-      guard i == l.window.shown else { return } // もう次のページに替わった
+      guard let leaf = l.window.leaf, i == leaf.id else { return } // もう次のページに替わった
       guard i != given else { return move(l) } // 絵を待つ間に、元のページへ戻った
       let turned = given != nil
-      given = i
+      (given, form) = (i, leaf.form)
       skipping = waited && !turned
       waited = false
       drop()
@@ -124,20 +125,29 @@ public final class BookFlow {
         _ = try? await core("onTurn", [l.pass.windowID, l.session])
         guard live?.pass == l.pass else { return }
       }
-      if i == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end"]) }
-      readPage(i, l)
+      if leaf.isLast { send(l.session, ["type": "rs_book_end"]) }
+      readPage(leaf, l)
     case .blank:
       // 待つ時間を、前のページを読んだ時間に入れない(絵は、離脱を挟んだページと同じく標本にしない。核の離脱には数えない)
       send(l.session, ["type": "rs_visible", "on": false])
     case .moved:
       if given != nil { move(l) }
     case .past:
-      if given == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end_screen"]) }
+      if let leaf = l.window.leaf, leaf.isLast, given == leaf.id { send(l.session, ["type": "rs_book_end_screen"]) }
     }
   }
 
   /// 紙の場所が替わっていれば、枠と字の場所だけを渡し直す(同じ知らせが重なって来ても1回)。
+  /// 組み直して見えている字が替わったら、字も取り直す。めくりではないが、読んだ字の数が決まらないので標本にはしない。
   private func move(_ l: Live) {
+    if let leaf = l.window.leaf, leaf.id == given, leaf.form != form {
+      (form, skipping) = (leaf.form, true)
+      drop()
+      sendFrame(l)
+      send(l.session, ["type": "rs_visible", "on": false])
+      if leaf.isLast { send(l.session, ["type": "rs_book_end"]) }
+      return readPage(leaf, l)
+    }
     guard frame != framed else { return }
     sendFrame(l)
     if let read, read.index == given { sendPage(read.page, l) }
@@ -159,15 +169,15 @@ public final class BookFlow {
     read = nil
   }
 
-  private func readPage(_ i: Int, _ l: Live) {
+  private func readPage(_ leaf: Leaf, _ l: Live) {
     reading = Task { [weak self] in
-      let p = try? await l.window.book.text.page(i)
-      guard !Task.isCancelled, let self, live?.pass == l.pass, given == i else { return }
+      let p = try? await l.window.book.read(leaf)
+      guard !Task.isCancelled, let self, live?.pass == l.pass, given == leaf.id, form == leaf.form else { return }
       reading = nil
       guard let p else { return AppModel.debug("本文を読み取れなかった(このページは読まない)") }
-      AppModel.debug("ページを読んだ: \(p.source == .text ? "字のまま" : "絵から")・\(p.page.lines.count) 行・\(p.page.ms) ms")
-      read = (i, p.page)
-      sendPage(p.page, l)
+      AppModel.debug("ページを読んだ: \(p.lines.count) 行・\(p.ms) ms")
+      read = (leaf.id, p)
+      sendPage(p, l)
     }
   }
 
