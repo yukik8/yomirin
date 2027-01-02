@@ -23,11 +23,13 @@ export function quizOdds(s) {
 /**
  * 作っている間にめくられたうんちくをどうするか(#106)。そのめくりの抽選はもう済んでいるので、次のめくりまで
  * 持ち越すと「さっきのページ」でなくなる。1回だけめくられたのなら、いま出す。
- * @param {{ turned: number, carryTurns: number, free: boolean }} s
- *   turned: 頼んでからのめくりの回数 / free: いま出してよいか(ほかの演出・クイズの直後・離脱中でない)
+ * 抽選(bearAt)のあとに、ほかのくま・章や読了の演出が出た(lastBearAt が進んだ)か、本を離れた(leftAt)なら割り込まない。
+ * @param {{ turned: number, carryTurns: number, free: boolean, item: { bearAt: number }, lastBearAt: number, leftAt: number }} s
+ *   turned: 頼んでからのめくりの回数 / free: いま出してよいか(ほかの演出の間・クイズの直後でない)
  * @returns {'carry'|'show'|'drop'}
  */
 export function lateTrivia(s) {
   if (s.turned < 1) return 'carry';
-  return s.free && s.turned <= s.carryTurns ? 'show' : 'drop';
+  const quiet = s.lastBearAt === s.item.bearAt && s.leftAt <= s.item.bearAt;
+  return s.free && quiet && s.turned <= s.carryTurns ? 'show' : 'drop';
 }
