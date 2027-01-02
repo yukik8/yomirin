@@ -12,12 +12,16 @@ struct EPUBBookTests {
 
   /// 本文が「壊」だけの章は、束の中で壊れていて開けない
   func book(_ bodies: [String], _ css: String = "", direction: String = "", more: [MadeZip.Part] = [], limit: Duration = .seconds(300)) throws -> EPUBBook {
+    EPUBBook(try MadeEPUB.file(parts(bodies, css, direction: direction, more: more)), limit: limit)
+  }
+
+  func parts(_ bodies: [String], _ css: String, direction: String, more: [MadeZip.Part], title: String = "雨の駅") -> [MadeZip.Part] {
     let items = bodies.indices.map { "<item id=\"c\($0)\" href=\"c\($0).xhtml\" media-type=\"application/xhtml+xml\"/>" }.joined(), refs = bodies.indices.map { "<itemref idref=\"c\($0)\"/>" }.joined()
-    let opf = "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>雨の駅</dc:title></metadata><manifest>\(items)</manifest><spine\(direction)>\(refs)</spine></package>"
+    let opf = "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>\(title)</dc:title></metadata><manifest>\(items)</manifest><spine\(direction)>\(refs)</spine></package>"
     let pages = bodies.enumerated().map { k, b in
       MadeZip.Part(name: "OEBPS/c\(k).xhtml", data: Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>題</title><style>p { margin: 0; text-indent: 1em; line-height: 1.8 } \(css)</style></head><body>\(b)</body></html>".utf8), crc: b == "壊" ? 1 : nil)
     }
-    return EPUBBook(try MadeEPUB.file(MadeEPUB.parts(opf: opf, pages + more)), limit: limit)
+    return MadeEPUB.parts(opf: opf, pages + more)
   }
 
   /// 頭から終わりまで(前へ戻るなら逆に)
