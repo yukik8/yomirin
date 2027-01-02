@@ -1,6 +1,6 @@
 // 端末の「画面の共有」の画面を開き、許しを見張りのサービスへ渡す(#79)。許しは計測ごとに1回もらう。
 // もらったあと1秒ほど、この不透明な画面で本を覆う。その間に、共有が「1つのアプリ」か「画面全体」かを端末に聞くため(ShareProbe)。
-// 分かったら閉じる。1つのアプリの共有なら、下にその本が出ている。
+// 分かったら閉じる。1つのアプリの共有なら、下にその本が出ている。見分けきれない Android 14 では、たずねずに閉じる。
 // **まだ、どのボタンからも開かない。** 撮った画面が始めた本のものかを確かめられるようになったら(文字認識が決まったら)、
 // 「はい」と「読む」のあとに開く。
 
@@ -29,6 +29,7 @@ class ShareActivity : Activity() {
 
   override fun onCreate(saved: Bundle?) {
     super.onCreate(saved)
+    if (!shell.capture.shareable) return finish()
     if (saved == null) startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), ASK)
   }
 

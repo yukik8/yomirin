@@ -3,16 +3,18 @@
 // 全体の共有では、ほかのアプリや通知も、よみりん自身の絵も撮れてしまうので、撮らない。見分けが済むまでは、1枚も受け取らない。
 //
 // 許しをもらった直後に、よみりんの不透明な画面(ShareActivity)で本を覆い、その間に端末が言うことを聞く:
-//   - 写している相手が見えなくなった(Android 14 から) … 1つのアプリの共有。覆ったのは画面だけなので、全体の共有なら見えたまま
+//   - 写している相手が見えなくなった(Android 14 から) … 1つのアプリの共有。覆ったのは画面だけなので、全体の共有なら見えたまま。
+//     ただし、写し始める瞬間に画面が消えていると、全体の共有でも「見えない」と1回知らせ、点いても知らせ直さない(Android 14)
 //   - よみりんの画面が録られている(Android 15 から) … 全体の共有
-// 1つのアプリとするのは、覆っている間ずっと「相手が見えない」で、聞ける端末では「よみりんは録られていない」ともそろったときだけ。
+// 1つのアプリとするのは、覆っている間ずっと「相手が見えない」で、「よみりんは録られていない」ともそろったときだけ。
+// 録られているかを答えられない Android 14 では、だから必ず UNKNOWN になる(そもそも共有をたずねない・ScreenCapture の shareable)。
 // 通知の幕が開いていても、ほかの窓を隠す画面でも、答えは変わらない(重ねた窓が写るかで推し量る形は、窓が隠れると間違えた)。
 // LIMIT_MS で決まらなければ UNKNOWN で、呼ぶ側は全体と同じに扱う(撮らない側に倒す)。
 
 package yomirin.shell
 
-/** 1回の共有に1つ。1本の列から呼ぶ。[asksRecorded]: よみりんの画面が録られているかを、聞ける端末か。 */
-class ShareProbe(private val asksRecorded: Boolean, private val startMs: Long) {
+/** 1回の共有に1つ。1本の列から呼ぶ。 */
+class ShareProbe(private val startMs: Long) {
   enum class Kind { APP, WHOLE, UNKNOWN }
 
   /** 答え。決まるまで null。全体だと分かったら、あとからでも WHOLE に替わる。 */
@@ -49,7 +51,7 @@ class ShareProbe(private val asksRecorded: Boolean, private val startMs: Long) {
       answer = Kind.UNKNOWN
       return
     }
-    if (!covered || visible != false || (asksRecorded && recorded != false)) {
+    if (!covered || visible != false || recorded != false) {
       since = null
       return
     }

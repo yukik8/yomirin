@@ -64,6 +64,12 @@ class ScreenCapture(
   private val windows = context.getSystemService(WindowManager::class.java)
   private val recorded = Consumer<Int> { told(it) }
 
+  /**
+   * 共有をたずねてよい端末か。Android 14 は、よみりんの画面が録られているかを答えられず、画面全体の共有を見分けきれないので、
+   * たずねない(計測は、時間と離脱だけ)。替えるのはテストだけ(14 でも、許しの画面から先を通して確かめる)。
+   */
+  @Volatile internal var shareable = Build.VERSION.SDK_INT >= 35
+
   /** 全体の共有でも撮るか(テスト用。離れた先の画面が届く形で、撮らないことを確かめる)。 */
   @Volatile internal var takesWholeForTest = false
 
@@ -80,7 +86,7 @@ class ScreenCapture(
   fun granted(projection: MediaProjection) {
     eyes.post {
       drop()
-      val s = Share(projection, ShareProbe(asksRecorded = Build.VERSION.SDK_INT >= 35, SystemClock.elapsedRealtime()))
+      val s = Share(projection, ShareProbe(SystemClock.elapsedRealtime()))
       share = s
       projection.registerCallback(object : MediaProjection.Callback() {
         override fun onStop() { // 本人が止めた・画面のロック・ほかの共有
