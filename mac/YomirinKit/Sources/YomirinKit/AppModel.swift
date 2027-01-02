@@ -113,6 +113,7 @@ public final class AppModel {
   public func end() async { await driver.end() }
 
   private func started(_ r: SessionDriver.Start) -> String? {
+    if case .started = r {} else { Self.debug("始めなかった: \(r)") } // 試験の合図から始めると、下の一言は画面に出ない
     switch r {
     case .started, .busy: return nil
     case .needsOnboarding:
@@ -121,8 +122,7 @@ public final class AppModel {
     case .noBook: return "本を前に出してから「読む」を押してください"
     case .unreadable: return "本の書名を読めなかったので、始めませんでした。書名とページの表示が見えるページを開いてから、もう一度どうぞ"
     case .noPermission: return "画面収録の許可がないので、始められませんでした。メニューから許可してください"
-    case .failed(let e):
-      Self.debug("始められない: \(e)")
+    case .failed:
       return "始められませんでした"
     }
   }

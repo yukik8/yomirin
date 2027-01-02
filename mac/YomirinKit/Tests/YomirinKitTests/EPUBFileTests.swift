@@ -102,16 +102,26 @@ struct EPUBFileTests {
     #expect(b.find(b.chapters[0]) != nil)
   }
 
+  @Test("種類の書き漏らし・古い種類・<?xml の前の空行・&nbsp; があっても読む")
+  func loose() throws {
+    let opf = "\n  \n" + MadeEPUB.opf.replacing("<item id=\"c1\" href=\"text/%E4%B8%80.xhtml\" media-type=\"application/xhtml+xml\"/>", with: "<item id=\"c1\" href=\"text/%E4%B8%80.xhtml\"/>")
+      .replacing("2.xhtml#top\" media-type=\"application/xhtml+xml\"", with: "2.xhtml#top\" media-type=\"text/x-oeb1-document\"").replacing("傘と鈴の", with: "傘と&nbsp;鈴の")
+    let b = try MadeEPUB.file(MadeEPUB.parts(opf: opf))
+    #expect(b.title == "傘と 鈴の はなし")
+    #expect(b.chapters.map { b.find($0)?.mime } == ["application/xhtml+xml", "text/html"])
+  }
+
   @Test("鍵のかかったものは断る。書体の難読化だけなら開き、その書体は無いものとする")
   func locked() throws {
     let aes = "http://www.w3.org/2001/04/xmlenc#aes256-cbc", idpf = "http://www.idpf.org/2008/embedding"
     for more in [MadeEPUB.lock(aes, "OEBPS/text/2.xhtml"), MadeEPUB.lock(aes, "OEBPS/f.otf"), MadeEPUB.lock(idpf, "OEBPS/text/2.xhtml"),
-                 .init(name: "META-INF/encryption.xml", data: Data("<encryption".utf8)), .init(name: "META-INF/rights.xml", data: Data("<r/>".utf8)), .init(name: "META-INF/sinf.xml", data: Data("<r/>".utf8)),
+                 .init(name: "META-INF/encryption.xml", data: Data("<encryption".utf8)), .init(name: "META-INF/rights.xml", data: Data("<r/>".utf8)), .init(name: "META-INF/sinf.xml", data: Data("<r/>".utf8)), .init(name: "META-INF/license.lcpl", data: Data("{}".utf8)),
                  .init(name: "a", data: Data([1]), flags: 0x0801)] {
       #expect(throws: EPUBFile.Refused.locked, "\(more.name)") { try MadeEPUB.file(MadeEPUB.parts([more])) }
     }
     let b = try MadeEPUB.file(MadeEPUB.parts([MadeEPUB.lock(idpf, "OEBPS/f.otf")]))
     #expect(b.find("OEBPS/f.otf") == nil && b.find("OEBPS/text/2.xhtml") != nil)
+    #expect(try MadeEPUB.file(MadeEPUB.parts([MadeEPUB.lock(idpf, "/OEBPS/f.otf")])).find("OEBPS/f.otf") == nil) // 根から書いた道も
     #expect(try MadeEPUB.file(MadeEPUB.parts()).find("OEBPS/f.otf")?.data == Data([9, 9, 9]))
   }
 
