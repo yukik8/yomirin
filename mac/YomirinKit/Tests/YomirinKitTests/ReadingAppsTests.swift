@@ -82,6 +82,63 @@ struct ReadingAppsTests {
     #expect((pages.first?["total_read_ms"] as? NSNumber)?.intValue == 40_000)
   }
 
+  /// 窓の一覧を手で替えられる見張り。窓は全部、番号 7 のアプリのもの
+  @MainActor final class Windows {
+    let w = FrontWindowWatcher()
+    var open: Set<Int> = [1], front = FrontState.none, app: pid_t = 7, running = true, time = Date(timeIntervalSince1970: 100)
+    var closed: [(id: Int, at: TimeInterval)] = [], changes: [Int?] = []
+    init() {
+      w.exists = { [unowned self] in open.contains($0) }
+      w.live = { [unowned self] in front }
+      w.owner = { [unowned self] in open.contains($0) ? 7 : nil }
+      w.isRunning = { [unowned self] _ in running }
+      w.frontApp = { [unowned self] in app }
+      w.now = { [unowned self] in time }
+      w.onClosed = { [unowned self] in closed.append(($0, $1.timeIntervalSince1970)) }
+      w.onChange = { [unowned self] in changes.append($0.windowID) }
+    }
+    func poll(_ f: FrontState, _ ids: Set<Int>, after s: TimeInterval = 1) {
+      (front, open) = (f, ids)
+      time += s
+      w.poll()
+    }
+  }
+
+  @Test("本の窓が一度だけ見えなくなっても、閉じたとしない。3 秒続けば、消えた時刻で1回だけ閉じたとする。見回りと、核がたずねる「窓はあるか」で同じ")
+  @MainActor func closing() {
+    let k = Rig.kindle(1), stand = Rig.kindle(48)
+    var t = Windows()
+    t.poll(k, [1])
+    t.poll(stand, [48], after: 0.3) // 全画面へ替わる途中。仮の窓は知らせない
+    #expect(t.w.isAlive(1) && t.w.isAwaited(1))
+    t.poll(.none, [], after: 0.3)
+    t.poll(k, [1], after: 0.3)
+    #expect(t.closed.isEmpty && t.changes == [1] && t.w.isAlive(1) && !t.w.isAwaited(1))
+    t.poll(stand, [48], after: 5) // 戻すときも。前の分とは続けて数えない
+    t.poll(k, [1])
+    #expect(t.closed.isEmpty && t.changes == [1])
+    // 本当に閉じた
+    for _ in 0..<6 { t.poll(stand, [48]) }
+    #expect(t.closed.map(\.id) == [1] && t.closed.map { Int($0.at * 10 + 0.5) } == [1089] && t.changes == [1, 48] && !t.w.isAlive(1))
+    // 消えている間に、ほかのアプリへ行った(離れたことは、すぐ知らせる)
+    t = Windows()
+    t.poll(k, [1])
+    t.app = 8
+    t.poll(.none, [])
+    #expect(t.changes == [1, nil] && t.closed.isEmpty && !t.w.isAwaited(1) && t.w.isAlive(1))
+    // アプリが終わったら待たない
+    t.running = false
+    #expect(!t.w.isAlive(1))
+    t.poll(.none, [])
+    #expect(t.closed.map(\.at) == [102])
+    // よみりんの窓は待たない(閉じたことは窓が直に知らせる)
+    t = Windows()
+    t.w.owner = { _ in getpid() }
+    t.poll(k, [1])
+    t.poll(.none, [])
+    #expect(t.closed.map(\.id) == [1] && t.changes == [1, nil])
+  }
+
   @Test("前の窓を選ぶとき、透明な窓と低い窓を飛ばす(全画面の Kindle は、高さ 32pt の透明な帯を本の窓より手前に持つ)")
   @MainActor func fullScreen() {
     func w(_ id: Int, pid: pid_t = 7, height: Double, alpha: Double? = 1, layer: Int = 0) -> [String: Any] {

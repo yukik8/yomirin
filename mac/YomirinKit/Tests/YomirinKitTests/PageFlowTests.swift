@@ -340,6 +340,62 @@ struct PageFlowTests {
     }
   }
 
+  @Test("計測中に全画面へ替える・戻す: 本の窓が消えて同じ番号で戻るまで、終わらない。離脱にもめくりにもしない。その前とあとのめくりは数える", arguments: [false, true])
+  func fullScreen(_ askedByCore: Bool) async throws {
+    let f = try await FlowRig(), t = ReadingAppsTests.Windows(), d = f.r.driver!
+    try await f.start("作りものの本A")
+    d.onLost = { f.flow.lost() }
+    d.isAwaited = { t.w.isAwaited($0) }
+    var calls: [() async -> Void] = []
+    t.w.onChange = { s in calls.append { await d.frontChanged(s) } }
+    t.w.onClosed = { id, at in calls.append { await d.windowClosed(id, at: at) } }
+    /// 窓の並びが替わり、見回りが1回来た
+    func see(_ s: FrontState, _ open: Set<Int>, _ seconds: TimeInterval) async {
+      f.r.front = s
+      f.r.screen.fails = !open.contains(7)
+      t.poll(s, open, after: seconds)
+      f.r.time += seconds
+      let now = calls
+      calls = []
+      for c in now { await c() }
+      await d.poll()
+      await f.steps(1)
+    }
+    func resize(_ height: CGFloat, page: Int) {
+      f.show("作りものの本A", page: page) // 大きさが替わると、字の並びも替わる
+      let add = height - 300, i = f.r.screen.scenes.count - 1
+      f.r.screen.size.height = height
+      f.r.screen.scenes[i].bottom = f.r.screen.scenes[i].bottom.map { BookBands.Line($0.text, $0.box.offsetBy(dx: 0, dy: add)) }
+      f.repaint { GrayFrame(width: $0.width, height: $0.height + Int(add) / 2, pixels: $0.pixels + [UInt8](repeating: 250, count: $0.width * Int(add) / 2), scale: $0.scale) }
+    }
+    let k = Rig.kindle(), id = d.sessionID
+    await see(k, [7], 1)
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    for _ in 0..<4 { await see(k, [7], 1) }
+    #expect(f.turns == 1)
+    for (n, height) in [(2, 340.0), (3, 300.0)] { // 全画面へ・戻す
+      await see(Rig.kindle(48 + n), [48 + n], 0.3)
+      if askedByCore { #expect(t.w.isAlive(7)) }
+      await d.tick() // ちょうど鼓動が来ても、離脱にしない
+      await see(Rig.kindle(48 + n), [48 + n], 0.3)
+      resize(height, page: n)
+      for _ in 0..<8 { await see(k, [7], 1) }
+      #expect(d.sessionID == id && d.measuring && f.turns == n - 1 && f.texts.last == "作りものの本A・\(n)", "\(height) \(f.turns) \(f.texts)")
+      resize(height, page: n + 1)
+      f.clock += 5
+      for _ in 0..<5 { await see(k, [7], 1) }
+      #expect(f.turns == n && f.texts.last == "作りものの本A・\(n + 1)", "\(height) \(f.turns)")
+    }
+    let s = try await f.r.current()
+    #expect((s?["escapes"] as? NSNumber)?.intValue == 0 && s?["state"] as? String == "active")
+    // 本当に閉じたら、終わる
+    for _ in 0..<6 { await see(.none, [], 1) }
+    #expect(d.live == nil && !d.measuring)
+    let rec = try #require(try f.r.rows("sessions").first)
+    #expect(rec["reason"] as? String == "close" && (rec["escapes"] as? NSNumber)?.intValue == 0)
+  }
+
   enum NumberOnly: CaseIterable {
     /// 本文は同じまま、番号だけが遅れて替わった・そのうえ本文の読み取りが1度失敗した・番号を1枚だけ読み違えた・本文に色が付き、番号も替わった
     case late, failed, misread, tinted

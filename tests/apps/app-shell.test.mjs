@@ -277,6 +277,17 @@ test('終えるときに書き込みが失敗しても、次に始めるとき�
   assert.deepEqual(rows.map((r) => [r.session_id, r.read_ms]), [[id, 20_000]]);
 });
 
+test('窓を閉じた時刻を渡せば、その時刻で終わる(殻が、閉じたと言えるまで待った分を入れない)', async () => {
+  const app = createAppShell(fakeNative());
+  await app.onFront(kokoro);
+  await app.start();
+  await app.onFront(null);
+  const { escaped_at } = await app.getCurrent();
+  await app.onClosed(11, escaped_at + 500);
+  const [rec] = await app.db.getAllSessions();
+  assert.deepEqual([rec.reason, rec.away_total_ms], [EndReason.CLOSE, 500]);
+});
+
 test('始める → 鼓動 → 離れる → 戻る → 窓を閉じると終わる', async () => {
   const native = fakeNative();
   const app = createAppShell(native);
