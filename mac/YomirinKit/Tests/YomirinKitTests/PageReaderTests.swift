@@ -1,11 +1,11 @@
-import CoreGraphics
+import AppKit
 import Testing
 @testable import YomirinKit
 
-// 縦書きの列とふりがなの見分け(#70 で入った版の tools/ocr-bench/bench.py と同じ決まり。#72 の直しは入っていない)。山の幅と位置は作りもの(px)で、字の誤り率は確かめない。
+// 縦書きの列とふりがなの見分け(tools/ocr-bench/bench.py・Android と同じ決まり)。山の幅と位置は作りもの(px)か、自作の文を組んだ絵で、字の誤り率は確かめない。
 @Suite("撮った本文から、列とふりがなを見分け、読んだ行を列に振り分ける")
 struct PageReaderTests {
-  @Test("太い山は列、列のすぐ脇の細い山はふりがな、隣の列から1列分離れた細めの山は短い列")
+  @Test("太い山は列、列の右脇の細い山はふりがな、隣の列から1列分離れた細めの山は短い列")
   func columns() {
     // 列: 幅 30・間隔 50(右から左へ)。ふりがな: 列の右脇の幅 8。短い列: 字の少ない列(幅 14)が1列分離れて
     var bands: [Range<Int>] = []
@@ -19,6 +19,17 @@ struct PageReaderTests {
     #expect(c.ruby == [431..<439])
     #expect(!c.cols.contains(0..<120))
     #expect(c.pitch == 50)
+  }
+
+  @Test("二、三字だけの短い列を、ふりがなと見なして塗らない(Android と同じ絵・同じ答え)")
+  func shortColumns() throws {
+    // 「い」だけの列は左右の線に割れ、左の線はふりがなほどの細さになる(#116)
+    let file = PageGoldenTests.dir.appending(path: "../ocr/short.png").standardized
+    let image = try #require(NSImage(contentsOf: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    let f = try #require(PageFrames.gray(image, scale: 2.625))
+    let c = PageReader.columns(PageReader.bands(f, background: PageReader.background(f)))
+    #expect(c.cols == [73..<131, 160..<221, 255..<315, 351..<401, 440..<483, 519..<580, 607..<669, 698..<754, 785..<845, 873..<934])
+    #expect(c.ruby == [225..<250, 853..<869, 939..<961, 962..<963])
   }
 
   @Test("本文も、1倍の画面の絵は 2px/pt に広げてから読む。箱の元になる位置は窓の pt のまま", arguments: [1, 2, 3] as [CGFloat])
