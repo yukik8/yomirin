@@ -87,6 +87,9 @@ public struct EPUBFile: Sendable {
     return .init(data: data, mime: types[path] ?? Self.mime(path))
   }
 
+  /// 音か動画か(広げずに、書かれた種類と名前だけで決める)
+  public func isMedia(_ path: String) -> Bool { ["audio", "video"].contains { (types[path] ?? Self.mime(path)).hasPrefix($0 + "/") } }
+
   /// 広げた大きさ(束の一覧に書かれたもの。違っていれば find が nil を返す)。無ければ nil。
   public func size(_ path: String) -> Int? { obfuscated.contains(path) ? nil : zip.size(path) }
 
