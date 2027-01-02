@@ -34,6 +34,7 @@ app.boot = async () => {
   // 書けなくても起動はする(今までの記録は見られる)。残りは、次に前の窓が替わったときか、始めるときに閉じる
   // (Android の核に console は無い)
   await app.recover().catch(() => {});
+  app.sendLater(); // 待たない(サーバに届かなくても、起動は遅れない)
   return { tickMs: SESSION.dwellTickMs };
 };
 globalThis.yomirin = app;

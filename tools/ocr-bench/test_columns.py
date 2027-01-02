@@ -13,6 +13,7 @@ from PIL import Image
 import bench
 
 LONG = [(x, x + 30) for x in range(300, 601, 50)]  # 7本。左隣の升の中心は 265、その隣は 215
+TIGHT = [(x, x + 30) for x in (300, 348, 388, 436, 476, 516, 556)]  # 行間の狭いページ
 TOP, LONG_END, SHORT_END = 40, 360, 70
 
 
@@ -70,7 +71,30 @@ class Columns(unittest.TestCase):
         self.check(LONG, [(20, 24)], [], [])
 
     def test_speck_beside_short_column_does_not_widen_it(self):
-        self.check(LONG, [(251, 256), (262, 268), (274, 278)], [(240, 244)], [(251, 278)])
+        # 列の左にあるので、ふりがなではない。塗らない
+        self.check(LONG, [(240, 244), (251, 256), (262, 268), (274, 278)], [], [(251, 278)])
+
+    def test_ruby_on_tight_page(self):
+        # 行間が狭く(間隔 40)、ふりがなのある所だけ列の間が少し広がる。ふりがなは隣の列の升に入るが、右脇に貼りついている。
+        # 右の端の列は、隣に列が無い
+        self.check(TIGHT, [], [(333, 346), (421, 434), (589, 602)], [])
+
+    def test_one_char_in_pieces_on_tight_page(self):
+        # 同じ行間で、「い」だけの列の左の線は、左の列の右脇に貼りついていない
+        self.check([(220, 250), *TIGHT], [(262, 267), (281, 286)], [(333, 346)], [(262, 286)])
+
+    def test_short_column_off_the_cell_is_not_painted(self):
+        # 短い列が升から左へずれ、そのふりがなのほうが升に入る
+        for o in range(0, 31, 2):
+            with self.subTest(o=o):
+                short = (256 - o, 274 - o)
+                cols, painted, _, _ = bench.columns(page(LONG, [short, (281 - o, 293 - o)]))
+                self.assertFalse([p for p in painted if p[0] < short[1] and short[0] < p[1]])
+                self.assertTrue([c for c in cols if c[0] < short[1] and short[0] < c[1]])
+
+    def test_every_other_column_is_short(self):
+        # 間隔を本当の2倍に見積もるページ。間の短い列は、どの列の右脇にも無い
+        self.check([(x, x + 30) for x in range(100, 401, 100)], [(x, x + 18) for x in range(156, 357, 100)], [], [(x, x + 18) for x in range(156, 357, 100)])
 
     def test_short_column_across_the_gutter(self):
         # 見開きの綴じ目で、間隔の整数倍からずれた短い列

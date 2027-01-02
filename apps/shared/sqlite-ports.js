@@ -8,6 +8,7 @@
 //   - getAll は鍵の順、索引で引くときは索引の値の順(同じ値なら鍵の順)
 // 値は JSON で通すので、undefined の項目は消え、NaN・Infinity は null になる(記録は数・文字・真偽・null だけ)。
 
+import { TM_FORGET_KEY } from '../../extension/src/core/config.js';
 import { STATE_KEY, withDefaults } from '../../extension/src/core/state.js';
 
 /** 置き場の鍵と索引(IndexedDB v5 と同じ。extension/src/background/store.js の openDb)。 */
@@ -222,9 +223,10 @@ export function sqlitePorts(sql) {
     getAllMemoryItems: () => getAll('memory_items'),
     addRecall: (recall) => add('recalls', recall),
     getAllRecalls: () => getAll('recalls'),
-    // 削除: 記録の表も、設定の置き場も全部消す(拡張の wipeAll と同じ)
+    // 削除: 記録の表も、設定の置き場も全部消す。サーバの行を消してほしい ID だけは残す(拡張の wipeAll と同じ)
     wipeAll: async () => {
-      for (const name of [...Object.keys(STORES), KV_TABLE]) await run(`DELETE FROM "${name}"`);
+      for (const name of Object.keys(STORES)) await run(`DELETE FROM "${name}"`);
+      await run(`DELETE FROM "${KV_TABLE}" WHERE k <> ?`, [TM_FORGET_KEY]);
     },
   };
 

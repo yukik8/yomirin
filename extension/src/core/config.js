@@ -151,6 +151,9 @@ export const TELEMETRY = {
   timeoutMs: 10_000,
 };
 
+/** サーバの行を消してほしい ID の置き場。届くまで持ち、全消去(wipeAll)でもこれだけは残す(消すと、消しにいけなくなる)。 */
+export const TM_FORGET_KEY = 'telemetry_forget';
+
 const TELEMETRY_CONSENT_KEY = 'telemetry_consent';
 
 /** 使われ方の要約を送ってよいか。true / false(本人が選んだ)/ null(まだ選んでいない=送らない)。 */
