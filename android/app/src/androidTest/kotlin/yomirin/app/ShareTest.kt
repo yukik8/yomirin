@@ -275,7 +275,7 @@ class ShareTest {
   private fun serviceTypes(): Int = Regex("foregroundId=\\d+ types=0x([0-9a-fA-F]+)|types=([0-9a-fA-F]{8})").find(sh("dumpsys activity services ${app.packageName}"))
     ?.let { (it.groupValues[1] + it.groupValues[2]).toInt(16) } ?: error("前面サービスが無い")
 
-  @Test fun 離れている間と_画面が消えている間は撮らず_戻っても同じページは数えない() {
+  @Test fun 離れている間は撮らず_戻っても同じページは数えない() {
     shell.capture.takesWholeForTest = true // 本当は全体の共有では撮らない。離れた先の画面も撮れる形で、撮らないことを確かめる
     share(whole = true)
     read()
@@ -294,6 +294,15 @@ class ShareTest {
     waitFor("また撮る") { shell.capture.seen != null }
     SystemClock.sleep(3_000)
     assertEquals(seen, pages())
+  }
+
+  /** 1つのアプリの共有で見る。全体の共有(本当は撮らない)では、点ききる前に「見えない」と知らせたまま、直さない端末がある(API 35)。 */
+  @Test fun 画面が消えている間は撮らず_点けても同じページは数えない() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    share(whole = false)
+    read()
+    turn()
+    val seen = pages()
     Log.i("FLOW", "鍵の画面を使わない設定: ${sh("locksettings get-disabled").trim()}")
     sh("input keyevent SLEEP")
     waitFor("画面が消えて分からなくなる") { shell.state.value.front == null }
@@ -304,7 +313,7 @@ class ShareTest {
     waitFor("また前だと分かる") { shell.state.value.front == pages.name }
     SystemClock.sleep(1_500)
     Log.i("FLOW", "画面を消して点けたあとの共有: ${shell.sharing.value}")
-    assertEquals(1, escapes())
+    assertEquals(0, escapes())
     if (shell.sharing.value) { // Android 15 QPR1 からは、ロックで切れる
       // 重いと、点けてから最初の絵が来るまで何秒もかかる。そこから 2 秒は、大きな変化を描き直しとみなして数えない(PageTracker)
       waitFor("点けたあとも撮る", 15_000) { shell.capture.seen != null }
