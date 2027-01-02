@@ -42,7 +42,13 @@ class WatchService : Service() {
     ui.launch { shell.sharing.collect { if (!it) foreground(sharing = false) } }
     ui.launch {
       shell.checked.filter { it != ShareProbe.Kind.APP }.collect {
-        say(if (it == ShareProbe.Kind.WHOLE) "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください" else "共有のしかたが分からないので、撮りません\n計測は続きます")
+        say(
+          when (it) {
+            ShareProbe.Kind.WHOLE -> "画面全体は撮りません。計測は続きます\n次は「1つのアプリ」を選んでください"
+            ShareProbe.Kind.OTHER -> "共有したのが、読んでいる本のアプリではないので、撮りません\n計測は続きます。次は、本のアプリを選んでください"
+            else -> "共有のしかたが分からないので、撮りません\n計測は続きます"
+          },
+        )
       }
     }
     ui.launch {

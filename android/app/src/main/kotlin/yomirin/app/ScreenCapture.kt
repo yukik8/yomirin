@@ -40,7 +40,7 @@ class ScreenCapture(
   private val onEvents: (session: String, List<PageTracker.Event>) -> Unit,
   /** 共有を持っているかが替わった。 */
   private val onSharing: (Boolean) -> Unit,
-  /** 共有のしかたが分かった。APP でなければ、もう手放してある(計測は始められるし、続く)。 */
+  /** 共有のしかたが分かった。APP でなければ、もう手放してある(計測は始められるし、続く)。APP のあとで、もう1度 OTHER を呼ぶことがある。 */
   private val onChecked: (ShareProbe.Kind) -> Unit,
 ) {
   private val eyes = Handler(HandlerThread("yomirin-eyes").apply { start() }.looper)
@@ -125,6 +125,11 @@ class ScreenCapture(
     eyes.post { share?.probe?.covered(on) }
   }
 
+  /** 確かめている間に、本人がほかへ行った。確かめようが無いので、知らせずに手放す(計測は始められる)。 */
+  fun left() {
+    eyes.post { if (share?.probe?.answer == null) drop() }
+  }
+
   @Volatile private var covered = false
 
   /** 計測が始まった([session] はその番号)・終わった(null)。 */
@@ -192,6 +197,7 @@ class ScreenCapture(
       s.last?.close()
       s.last = image
       s.fresh = true
+      gate.got()
       received++
     }, eyes)
   }
@@ -228,7 +234,7 @@ class ScreenCapture(
     if (Build.VERSION.SDK_INT < 35 || state != WindowManager.SCREEN_RECORDING_STATE_VISIBLE) return
     val before = s.probe.answer
     s.probe.recorded(true)
-    if (before == ShareProbe.Kind.APP) answered(s, ShareProbe.Kind.WHOLE) // まだ決まっていなければ、次の check が答える
+    if (before == ShareProbe.Kind.APP) other() // よみりんの画面が写る共有だった。まだ決まっていなければ、次の check が答える
   }
 
   private fun answered(s: Share, kind: ShareProbe.Kind) {
@@ -241,6 +247,13 @@ class ScreenCapture(
       drop()
     }
     onChecked(kind)
+  }
+
+  /** 1つのアプリの共有だが、始めた読書アプリではなかった。 */
+  private fun other() {
+    Log.i(TAG, "共有: ほかのアプリ")
+    drop()
+    onChecked(ShareProbe.Kind.OTHER)
   }
 
   private fun resized(s: Share, w: Int, h: Int) {
@@ -265,6 +278,10 @@ class ScreenCapture(
     val pass = gate.pass
     ticking = s != null && pass != null
     if (s == null || pass == null) return
+    if (gate.wrong()) {
+      ticking = false
+      return other()
+    }
     if (gate.shooting && here) {
       if (s.fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false

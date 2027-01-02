@@ -8,6 +8,8 @@
 //   - 共有が切れた(本人が止めた・画面のロック・ほかのアプリの共有)ら、撮るのをやめる。計測は続く(時間と離脱だけ)。同じ許しでは
 //     撮り直せないので、次の計測まで戻らない
 //   - 初めに断られたときも、計測は同じ形で始まる
+//   - 共有に選ばれたのが、始めた読書アプリとは限らない(端末は教えてくれない)。その読書アプリが前なのに、WRONG_MS たっても1枚も
+//     届かなければ、ほかのアプリが選ばれたとみなして手放す。何も撮れないのに「共有中」の印だけが残らないように
 
 package yomirin.shell
 
@@ -19,6 +21,8 @@ class CaptureGate(private val upMs: () -> Long) {
   private var reading = false
   private var visible = true
   private var confirmed = false
+  private var got = false
+  private var waitingSince: Long? = null
 
   /** 開いている印。計測が始まっていない・共有が無いなら null。 */
   var pass: Pass? = null
@@ -38,6 +42,8 @@ class CaptureGate(private val upMs: () -> Long) {
     pass = null
     visible = true
     confirmed = false
+    got = false
+    waitingSince = null
     grantedAt = upMs()
   }
 
@@ -66,6 +72,20 @@ class CaptureGate(private val upMs: () -> Long) {
     visible = on
   }
 
+  /** 絵が1枚届いた。この共有は、始めた読書アプリのもの(撮ってよい間に届くのは、選ばれたアプリが見えているときだけ)。 */
+  fun got() {
+    got = true
+  }
+
+  /** ほかのアプリが選ばれていそうか。見回りのたびに聞く。1枚でも届いたあとは、見えない間が続いても違うとは言わない。 */
+  fun wrong(): Boolean {
+    if (got || !open) {
+      waitingSince = null
+      return false
+    }
+    return upMs() - (waitingSince ?: upMs().also { waitingSince = it }) >= WRONG_MS
+  }
+
   /** 計測が終わった・始められなかった・共有が切れた。真なら、持っていた共有を手放す。 */
   fun close(): Boolean = sharing.also {
     grantedAt = null
@@ -82,5 +102,8 @@ class CaptureGate(private val upMs: () -> Long) {
   companion object {
     /** 共有の画面を閉じてから、読書アプリが前に戻り、計測が始まるまで待つ長さ。 */
     const val START_MS = 15_000L
+
+    /** 読書アプリが前に出てから、初めの1枚を待つ長さ。動かない画面でも、受け口を渡せば1枚は届く。 */
+    const val WRONG_MS = 4_000L
   }
 }

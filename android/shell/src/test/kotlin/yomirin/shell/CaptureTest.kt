@@ -67,6 +67,39 @@ class CaptureTest {
     assertFalse(gate.accepts(b))
   }
 
+  @Test fun `読書アプリが前なのに1枚も届かなければ、ほかのアプリが選ばれたとみなす`() {
+    gate.granted()
+    gate.confirmed()
+    up += 60_000
+    assertFalse("計測の前", gate.wrong())
+    gate.started()
+    assertFalse("読書アプリが前でない", gate.wrong())
+    gate.reading(true)
+    assertFalse(gate.wrong())
+    up += CaptureGate.WRONG_MS - 1
+    assertFalse("待つ長さに足りない", gate.wrong())
+    gate.reading(false)
+    assertFalse(gate.wrong())
+    gate.reading(true)
+    up += 1
+    assertFalse("離れる前の待ちを足した", gate.wrong())
+    up += CaptureGate.WRONG_MS
+    assertTrue(gate.wrong())
+  }
+
+  @Test fun `1枚でも届いたあとは、見えない間が続いても違うアプリとは言わない。次の共有では数え直す`() {
+    open()
+    assertFalse(gate.wrong())
+    gate.got()
+    gate.visible(false)
+    up += 60_000
+    assertFalse(gate.wrong())
+    open()
+    assertFalse(gate.wrong())
+    up += CaptureGate.WRONG_MS
+    assertTrue("前の共有の1枚を数えた", gate.wrong())
+  }
+
   @Test fun `許しをもらっても計測が始まらなければ、手放す`() {
     gate.granted()
     up += CaptureGate.START_MS

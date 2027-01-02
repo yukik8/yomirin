@@ -1,13 +1,19 @@
 package yomirin.app
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
@@ -400,6 +406,98 @@ class ShareTest {
       sh("input keyevent WAKEUP")
       sh("wm dismiss-keyguard")
     }
+  }
+
+  /** 共有の画面を開いて、「1つのアプリ」で選ぶ([pick] が無ければ、直前に使っていたアプリ)。 */
+  private fun ask(pick: () -> Unit = { ui.findObject(By.res("com.android.systemui:id/task_thumbnail")).click() }) {
+    app.startActivity(ShareActivity.intent(app))
+    assertNotNull("共有の画面が出ない", ui.wait(Until.findObject(By.text("A single app")), 12_000))
+    ui.wait(Until.findObject(By.text("Start")), 3_000).click()
+    assertNotNull(ui.wait(Until.findObject(By.res("com.android.systemui:id/task_thumbnail")), 5_000))
+    pick()
+  }
+
+  /** 読書アプリでないアプリを、共有に選ぶ。 */
+  private fun wrongApp(open: () -> Unit = {}, pick: (() -> Unit)? = null) {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    open()
+    SystemClock.sleep(1_500)
+    val told = java.util.Collections.synchronizedList(ArrayList<ShareProbe.Kind>())
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { shell.checked.collect { told += it } }
+    if (pick == null) ask() else ask(pick)
+    waitFor("共有のしかたが分かる") { told.isNotEmpty() }
+    openPages()
+    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    start()
+    waitFor("違うアプリだと気づいて手放す", 10_000) { !shell.sharing.value }
+    SystemClock.sleep(300)
+    listening.cancel()
+    Log.i("FLOW", "知らせ $told")
+    assertEquals(ShareProbe.Kind.OTHER, told.last())
+    assertEquals("読書アプリでない画面を撮った", 0, pages())
+    assertEquals("active", session()!!.getString("state"))
+    assertEquals(0, escapes())
+    notSharingType()
+  }
+
+  @Test fun 設定アプリが選ばれたら_手放して知らせ_計測は続く() = wrongApp(open = { sh("am start -a android.settings.SETTINGS") })
+
+  @Test fun よみりん自身が選ばれたら_手放して知らせ_計測は続く() = wrongApp(pick = {
+    // 直前に使ったアプリの所には並ばない。下の、全部のアプリの一覧にある
+    val name = app.packageManager.getApplicationLabel(app.applicationInfo).toString()
+    var icon = ui.findObject(By.pkg("com.android.systemui").text(name))
+    repeat(12) {
+      if (icon != null) return@repeat
+      ui.swipe(ui.displayWidth / 2, ui.displayHeight * 9 / 10, ui.displayWidth / 2, ui.displayHeight * 6 / 10, 20)
+      SystemClock.sleep(700)
+      icon = ui.findObject(By.pkg("com.android.systemui").text(name))
+    }
+    assertNotNull("一覧に「$name」が無い", icon)
+    icon.click()
+  })
+
+  @Test fun 確かめている間にホームへ行ったら_引き戻さず_共有も手放す() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+    val came = java.util.concurrent.atomic.AtomicInteger()
+    val watch = ActivityLifecycleCallback { a, stage ->
+      // 1回目はたずねる前、2回目は許したすぐあと(選んだアプリに、すぐ隠される)、3回目が出し直したとき。4回目があれば、引き戻した
+      if (a is ShareActivity && stage == Stage.RESUMED && came.incrementAndGet() == 3) {
+        Thread { inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }.start()
+      }
+    }
+    main { monitor.addLifecycleCallback(watch) }
+    try {
+      ask()
+      waitFor("ホームを押した") { came.get() >= 3 }
+      waitFor("共有を手放す", 3_000) { !shell.sharing.value }
+      SystemClock.sleep(3_000)
+      assertEquals("ホームから引き戻した", 3, came.get())
+      assertNull("ホームにいない", shell.state.value.front)
+    } finally {
+      main { monitor.removeLifecycleCallback(watch) }
+    }
+  }
+
+  @Test fun たずねている間は_下の本を隠さない() {
+    // 上のほうの縦の線で、明るさの変わる点の割合(19 本のいちばん多いもの)。本の字が見えていれば 0 より大きく、1色の画面なら 0(たずねている間は端末が暗くするので、下がる)
+    fun busy(): Double {
+      val shot = inst.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+      return (1..19).maxOf { k ->
+        val line = (shot.height / 10 until shot.height / 4).map { y -> Color.luminance(shot.getPixel(shot.width * k / 20, y)) }
+        line.zipWithNext().count { (a, b) -> kotlin.math.abs(a - b) > 0.02 } / line.size.toDouble()
+      }
+    }
+    SystemClock.sleep(1_500) // 本の画面が描き終わるまで
+    val book = busy()
+    assertTrue("本の画面に字が無い $book", book > 0.01)
+    app.startActivity(ShareActivity.intent(app))
+    assertNotNull(ui.wait(Until.findObject(By.text("Cancel")), 12_000))
+    SystemClock.sleep(1_000)
+    val asking = busy()
+    Log.i("FLOW", "明るさの変わる点の割合: 本 $book、たずねている間 $asking")
+    ui.findObject(By.text("Cancel")).click()
+    assertTrue("本が隠れた $asking", asking > 0.01)
   }
 
   @Test fun 許しをもらっても計測を始めなければ_手放す() {
