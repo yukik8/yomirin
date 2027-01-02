@@ -199,7 +199,8 @@ class OverlayWindowTest {
     main { window.evaluate("for(;;){}") }
     val t = SystemClock.elapsedRealtime()
     waitFor("外れる") { !window.isOpen }
-    android.util.Log.i("FLOW", "固まってから外れるまで ${SystemClock.elapsedRealtime() - t} ms")
+    val took = SystemClock.elapsedRealtime() - t
+    android.util.Log.println(if (took > 6_000) android.util.Log.WARN else android.util.Log.INFO, "FLOW", "固まってから外れるまで $took ms(ふつうは 5 秒ほど。6 秒を超えたら警告)")
     assertTrue(reaches(w / 2, h / 3))
   }
 
