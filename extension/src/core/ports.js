@@ -14,7 +14,7 @@
 //        alive(target) → 真偽・watchdog(on)(30 秒ごとの見張り → onWatchdog)・indicator(on)(計測中の印)
 //   zoom 1ページの長さ(#33。Play ブックスのタブの倍率)。apply・retune・reapply・restore・restoreLater・
 //        flushRestore。アプリには無い(何もしない)
-//   env  殻の素性。version()・userAgent()
+//   env  殻の素性。version()・userAgent()・app()(extension・mac・android。画面の案内の言葉だけに使う)
 //   ui   画面(ダッシュボード・オンボーディング)からの頼みごと。send(msg) → 返事(拡張は Service Worker へ)・
 //        openUrl(url)・openPage(name)。核のモジュールは使わない
 

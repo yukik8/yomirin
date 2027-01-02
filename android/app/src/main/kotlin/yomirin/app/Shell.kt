@@ -118,6 +118,7 @@ class Shell(private val context: Context) {
   val env: JSONObject = JSONObject()
     .put("version", BuildConfig.VERSION_NAME)
     .put("store", !BuildConfig.DEBUG) // 出す版では、開発用の機能を隠す
+    .put("app", "android") // 画面の案内の言葉(for-app.js)
     .put("userAgent", "Yomirin/${BuildConfig.VERSION_NAME} Android/${Build.VERSION.RELEASE}")
 
   /** 本の上の絵(メインスレッドから使う)。 */

@@ -49,9 +49,11 @@ import {
   getAllRecalls,
 } from '../core/db.js';
 import { ports } from '../core/ports.js';
+import { showForApp } from '../shell/for-app.js';
 import { buildDue, recordRecall, buildRetention } from '../core/memory.js';
 
 const $ = (id) => document.getElementById(id);
+showForApp();
 
 // async: 送る口がその場で投げても、必ず Promise の失敗として返す
 async function send(type, extra = {}) {
