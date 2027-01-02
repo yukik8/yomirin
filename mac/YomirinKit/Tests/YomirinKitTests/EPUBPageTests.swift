@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import WebKit
@@ -10,6 +11,9 @@ struct Hostile {
 
   /// 守りの無い窓で、受け口に届くはずのもの
   static let reached: Set<String> = ["img", "srcset", "css", "import", "font", "background", "inline", "frame", "object", "embed", "poster", "svg", "onerror", "script", "fetch", "preload", "input"]
+  /// 音と動画(窓に入れて開いたとき)。再生リストは中身を返し、そこから切れ端と鍵へ進む
+  static let media: Set<String> = ["video", "audio", "track", "list.m3u8", "key", "piece"]
+  static let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"OUT/key\"\n#EXTINF:4,\nOUT/piece\n#EXT-X-ENDLIST\n"
 
   static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC")!
 
@@ -37,6 +41,16 @@ struct Hostile {
         <a id="link" href="\(out)/link" ping="\(out)/ping">外</a><a id="other" href="other.xhtml">次</a>
         <form id="form" action="\(out)/form"><input name="a" value="b"/></form>
         """)
+    case "text/media.xhtml":
+      return page("", """
+        <p id="p">音と動画</p><video src="\(out)/video" preload="auto" autoplay="autoplay" muted="muted"></video><audio src="\(out)/audio" preload="auto"></audio>
+        <video src="\(out)/list.m3u8" preload="auto" autoplay="autoplay" muted="muted"></video><video src="../own.m3u8" preload="auto" autoplay="autoplay" muted="muted"></video>
+        <video crossorigin="anonymous"><track default="default" kind="subtitles" srclang="ja" src="\(out)/track"/></video>
+        """)
+    case "own.m3u8": return .init(data: Data(Self.list.replacing("OUT", with: out + "/own").utf8), mime: "application/vnd.apple.mpegurl") // 束の中の再生リストが、外の切れ端を指す
+    case "text/shadow.html":
+      return .init(data: Data("<!doctype html><p id=p>影</p><div id=host><template shadowrootmode=open><a href='\(out)/shadow' style='display:block;width:200px;height:40px'>影の中</a></template></div>".utf8), mime: "text/html")
+    case "text/long.xhtml": return page("", "<p id=\"p\">長いページ</p>" + String(repeating: "<p>朝の駅で、古い傘を一本ひろった。</p>", count: 20_000))
     case "text/refresh.xhtml": return page("<meta http-equiv=\"refresh\" content=\"0;url=\(out)/refresh\"/>", "<p>移る</p>")
     case "text/hop.xhtml": return page("<meta http-equiv=\"refresh\" content=\"0;url=other.xhtml\"/>", "<p id=\"p\">とどまる</p>")
     case "text/base.xhtml": return page("<base href=\"\(out)/\"/>", "<img src=\"base\" alt=\"\"/>")
@@ -59,6 +73,14 @@ struct Hostile {
     view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: c)
   }
   func load(_ path: String) { view.load(URLRequest(url: URL(string: "\(EPUBPage.scheme)://x/\(path)")!)) }
+}
+
+/// 画面に出さない窓に入れる(音と動画は、窓に入っていないと読み込まれない)
+@MainActor func framed(_ v: WKWebView) -> NSWindow {
+  let w = NSWindow(contentRect: v.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  w.isReleasedWhenClosed = false
+  w.contentView = v
+  return w
 }
 
 @MainActor
@@ -100,6 +122,61 @@ struct EPUBPageTests {
       return [document.title, p.textContent, getComputedStyle(p).color, String(document.getElementById('own').naturalWidth)]
       """) as? [String])
     #expect(seen == ["t", "朝の駅", "rgb(1, 2, 3)", "10"])
+  }
+
+  @Test("音・動画・字幕・再生リストの切れ端と鍵: 守りの無い窓では届き、閉じた窓ではつながれもしない", arguments: [false, true])
+  func media(_ closed: Bool) async throws {
+    let s = try LocalServer(["/list.m3u8": Hostile.list.replacing("OUT/", with: "")])
+    let h = Hostile(try await s.start())
+    defer { s.stop() }
+    if closed {
+      let e = try await EPUBPage.open(h.find)
+      let w = framed(e.view)
+      try await e.show("text/media.xhtml")
+      try await Task.sleep(for: .seconds(4))
+      #expect(s.connections == 0, "\(s.requests.map { $0.prefix(40) })")
+      withExtendedLifetime(w) {}
+    } else {
+      let o = OpenPage(h), w = framed(o.view)
+      o.load("text/media.xhtml")
+      for _ in 0..<150 where !Hostile.media.isSubset(of: names(s)) { try await Task.sleep(for: .milliseconds(100)) }
+      #expect(Hostile.media.subtracting(names(s)) == [], "届いた: \(names(s).sorted())")
+      withExtendedLifetime(w) {}
+    }
+  }
+
+  @Test("影の木の中のリンクを押しても、つながれない")
+  func shadow() async throws {
+    let s = try LocalServer()
+    let h = Hostile(try await s.start())
+    defer { s.stop() }
+    let e = try await EPUBPage.open(h.find)
+    try await e.show("text/shadow.html")
+    #expect(try await e.run("const a = document.getElementById('host').shadowRoot?.querySelector('a'); a?.click(); return a != null") as? Bool == true)
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(s.connections == 0)
+  }
+
+  @Test("続けて開いたら、前のページは取り消しで終わり、次のページが開いてから「開けた」と答える。同じページを続けて開いてもよい")
+  func inARow() async throws {
+    let e = try await EPUBPage.open(Hostile(1).find)
+    for ms in stride(from: 0, through: 120, by: 15) {
+      let first = Task { try await e.show("text/long.xhtml") }
+      try await Task.sleep(for: .milliseconds(ms))
+      let done = e.view.url?.path() == "/text/long.xhtml" && !e.view.isLoading
+      try await e.show("text/other.xhtml")
+      #expect(try await e.run("return document.getElementById('p').textContent") as? String == "次のページ", "\(ms)")
+      if !done { _ = await first.result }
+    }
+    let first = Task { try await e.show("text/other.xhtml") }
+    await Task.yield()
+    try await e.show("text/other.xhtml")
+    await #expect(throws: CancellationError.self) { try await first.value }
+  }
+
+  @Test("止める決まりを組めなければ、開かない")
+  func noRules() async {
+    await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{") }
   }
 
   @Test("リンクを押しても・フォームを送っても、外へも束の別のページへも移らない")
@@ -175,7 +252,8 @@ struct EPUBPageTests {
     try await a.show("text/other.xhtml")
     try await b.show("text/other.xhtml")
     #expect(a.view.url?.host() != b.view.url?.host())
-    #expect(!a.view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+    #expect(!a.view.configuration.defaultWebpagePreferences.allowsContentJavaScript && !a.view.configuration.preferences.isFraudulentWebsiteWarningEnabled)
+    #expect(EPUBPage.headers("x")["X-DNS-Prefetch-Control"] == "off")
     #expect(!a.view.configuration.websiteDataStore.isPersistent && !b.view.configuration.websiteDataStore.isPersistent)
   }
 }

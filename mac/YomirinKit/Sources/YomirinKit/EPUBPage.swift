@@ -4,7 +4,7 @@
 //   2. CSP を全部の返事に付ける   3. WKContentRuleList で、ほかの行き先を全部止める   4. ページのスクリプトは動かさない
 //   5. 移れるのは show で開いたページだけ   6. 保存場所は使い捨て
 //   7. 通信は全部、行き止まりの中継へ向ける。外へのリンクを押すと、移り先を断っても WebKit が先に接続だけ張る(2・3・5 では止まらない)
-//   8. リンクを押しても、何も始めさせない(7 と同じ穴を、ページの側でもふさぐ)
+//   8. 押しても、何も始めさせない(7 と同じ穴を、ページの側でもふさぐ。影の木の中のリンクは外から見分けられないので、相手によらない)
 // まだ画面にはつないでいない。アプリのほかの画面(yomirin://)とは、読み込み口も保存場所も分ける。
 
 import Foundation
@@ -38,14 +38,17 @@ public final class EPUBPage: NSObject {
   private let files: Files
   /// 自分のスクリプトだけが動く、ページから見えない世界
   private let world = WKContentWorld.world(name: "yomirin-epub")
-  /// show が頼んだ、まだ始まっていない移り先
+  /// show が頼んだ、まだ開き終えていない移り先
   private var asked: URL?
-  private var waiting: (number: Int, done: CheckedContinuation<Void, any Error>)?
-  private var number = 0
+  private var waiting: (navigation: WKNavigation?, done: CheckedContinuation<Void, any Error>)?
 
   public static func open(_ source: @escaping Source) async throws -> EPUBPage {
-    guard let rules = try? await WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "yomirin-epub-1", encodedContentRuleList: rules) else { throw Refused.noRules }
-    return EPUBPage(source, rules)
+    try await open(source, rules: rules)
+  }
+
+  static func open(_ source: @escaping Source, rules: String) async throws -> EPUBPage {
+    guard let list = try? await WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "yomirin-epub-1", encodedContentRuleList: rules) else { throw Refused.noRules }
+    return EPUBPage(source, list)
   }
 
   private init(_ source: @escaping Source, _ rules: WKContentRuleList) {
@@ -69,7 +72,7 @@ public final class EPUBPage: NSObject {
     view.allowsBackForwardNavigationGestures = false
   }
 
-  /// 束の中のページを開き、読み込み終わるまで待つ。
+  /// 束の中のページを開き、読み込み終わるまで待つ。前に頼んだページがまだなら、そちらは CancellationError で終わる。
   public func show(_ path: String) async throws {
     var c = URLComponents()
     c.scheme = Self.scheme
@@ -77,15 +80,13 @@ public final class EPUBPage: NSObject {
     c.path = "/" + path
     guard let url = c.url, files.find(url) != nil else { throw Refused.notShown }
     finish(.failure(CancellationError()))
-    number += 1
-    let n = number
     try await withCheckedThrowingContinuation { k in
-      waiting = (n, k)
       asked = url
-      view.load(URLRequest(url: url))
+      let n = view.load(URLRequest(url: url))
+      waiting = (n, k)
       Task { [weak self] in
         try? await Task.sleep(for: .seconds(20))
-        if self?.waiting?.number == n { self?.finish(.failure(Refused.notShown)) }
+        self?.finish(n, .failure(Refused.notShown))
       }
     }
   }
@@ -93,6 +94,11 @@ public final class EPUBPage: NSObject {
   /// 自分のスクリプトを、ページから見えない世界で動かす。
   func run(_ script: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
     try await view.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: world)
+  }
+
+  /// その読み込みが終わった。前に頼んだページのものなら、いまのページの終わりとしない。
+  private func finish(_ n: WKNavigation?, _ r: Result<Void, any Error>) {
+    if let w = waiting, w.navigation === n { finish(r) }
   }
 
   private func finish(_ r: Result<Void, any Error>) {
@@ -128,7 +134,7 @@ public final class EPUBPage: NSObject {
     return store
   }
 
-  static let noLinks = "for (const t of ['click', 'auxclick']) addEventListener(t, e => { if (e.target.closest?.('a, area')) e.preventDefault() }, true)"
+  static let noLinks = "for (const t of ['click', 'auxclick']) addEventListener(t, e => e.preventDefault(), true)"
 
   static let rules = """
     [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
@@ -176,10 +182,9 @@ public final class EPUBPage: NSObject {
 }
 
 extension EPUBPage: WKNavigationDelegate, WKUIDelegate {
-  /// 移れるのは、show で頼んだページへ1回だけ。リンク・自動の移動・枠の中の移動・ダウンロードは断る
+  /// 移れるのは、show で頼んだページへ、開き終えるまでだけ。リンク・自動の移動・枠の中の移動・ダウンロードは断る
   public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
     guard !action.shouldPerformDownload, action.targetFrame?.isMainFrame == true, let url = action.request.url, url == asked else { return .cancel }
-    asked = nil
     return .allow
   }
 
@@ -189,8 +194,8 @@ extension EPUBPage: WKNavigationDelegate, WKUIDelegate {
 
   public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
 
-  public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(.success(())) }
-  public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(.failure(Refused.notShown)) }
-  public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(.failure(Refused.notShown)) }
+  public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(navigation, .success(())) }
+  public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failure(Refused.notShown)) }
+  public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish(navigation, .failure(Refused.notShown)) }
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(.failure(Refused.notShown)) }
 }
