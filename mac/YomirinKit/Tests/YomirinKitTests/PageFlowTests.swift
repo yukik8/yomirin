@@ -88,6 +88,14 @@ final class FlowRig {
     duringRead = nil
   }
 
+  /// 本文は同じ絵のまま、ページの番号だけを替える(帯の絵も替わるので、読み直される)
+  func renumber(_ page: Int, pane: CGFloat) {
+    let frame = r.screen.scenes.last!.frame
+    r.screen.show("作りものの本A", page: page, pane: pane)
+    r.screen.scenes[r.screen.scenes.count - 1].frame = frame
+    names[r.screen.scenes.count - 1] = "作りものの本A・\(page)"
+  }
+
   /// いま見せている画面のコマを描き替える
   func repaint(_ edit: (GrayFrame) -> GrayFrame) {
     let i = r.screen.scenes.count - 1
@@ -228,6 +236,140 @@ struct PageFlowTests {
     #expect(f.texts == [3, 3, 4, 4, 5].map { "作りものの本A・\($0)" })
     #expect(rects.allSatisfy { $0.right <= 400 && $0.vertical })
     #expect(rects.enumerated().allSatisfy { i, r in ((i == 1 || i == 2) != openFirst) ? r.right <= 196 : true })
+  }
+
+  @Test("注釈の欄を開け閉めしたすぐあとにめくっても、ページの番号が進んでいれば(戻っていれば)1回数える", arguments: [true, false], [1, 2, 4, 6])
+  func turnAfterPane(_ closing: Bool, _ wait: Int) async throws {
+    for step in [1, -1] {
+      let f = try await FlowRig()
+      try await f.start("作りものの本A")
+      let go = { (page: Int, open: Bool) in f.show("作りものの本A", page: page, columns: open ? 4 : 8, pane: open ? 204 : 0) }
+      go(2, closing)
+      f.clock += 5
+      await f.steps(8)
+      f.clock += 5
+      await f.steps(2)
+      let n = f.turns
+      go(2, !closing)
+      await f.steps(2 + wait) // 2枚めで、欄の幅が替わったと分かる
+      #expect(f.turns == n)
+      go(2 + step, !closing)
+      await f.steps(8)
+      #expect(f.turns == n + 1 && f.texts.last == "作りものの本A・\(2 + step)", "\(step)")
+      f.clock += 5
+      await f.steps(2)
+      go(2 + step * 2, !closing) // そのあとの、ふつうのめくり
+      await f.steps(4)
+      #expect(f.turns == n + 2)
+    }
+  }
+
+  /// 欄の開け閉めのあとに起きる、めくりでないこと
+  enum NotTurn: CaseIterable {
+    /// 組み直しで番号が1つ替わった・組み直しの途中で番号だけ先に(あとに)替わった・同じ番号のまま、あとから描き直した
+    case renumbered, halfway, redrawn
+    /// 欄の幅が替わったと分かった1枚のすぐあとに、組み直しが続いて番号も替わった
+    case settling
+    /// すぐ窓の大きさを替えて、番号も替わった・ほかのアプリへ行って、戻ったら番号が替わっていた
+    case resized, away
+    /// 番号が読めない・遠くの番号に替わった
+    case noNumber, far
+  }
+  @Test("注釈の欄を開け閉めしたすぐあとの、めくりでない変化は数えない", arguments: [true, false], NotTurn.allCases)
+  func notTurnAfterPane(_ closing: Bool, _ what: NotTurn) async throws {
+    for wait in [1, 4] { // 欄の幅が替わったと分かってから 2 秒まで
+      let f = try await FlowRig()
+      try await f.start("作りものの本A")
+      let go = { (page: Int, open: Bool) in
+        f.show("作りものの本A", page: page, columns: open ? 4 : 8, pane: open ? 204 : 0)
+        if what == .noNumber { f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom.removeFirst() }
+      }
+      go(5, closing)
+      f.clock += 5
+      await f.steps(8)
+      f.clock += 5
+      await f.steps(2)
+      let n = f.turns
+      switch what {
+      case .renumbered:
+        go(6, !closing)
+        await f.steps(2 + wait)
+        go(6, !closing)
+      case .halfway: // 欄だけが先に開いて(閉じて)、0.4 秒ごとに組み直しが続く
+        go(5, !closing)
+        await f.r.driver.check()
+        await f.steps(1)
+        for k in 0..<wait { go(k % 2 == 0 ? 5 : 6, !closing); await f.steps(1) }
+        go(6, !closing)
+      case .settling:
+        go(5, !closing)
+        await f.steps(wait == 1 ? 1 : 0)
+        f.r.screen.beforeShot = { area in
+          guard area.pxPerPt == nil, case .whole = area else { return }
+          f.r.screen.beforeShot = nil
+          f.r.screen.afterShot = { f.r.screen.afterShot = nil; go(6, !closing) }
+        }
+      case .redrawn:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        go(5, !closing)
+      case .resized:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        f.r.screen.size.height += 20
+        go(6, !closing)
+        let i = f.r.screen.scenes.count - 1
+        f.r.screen.scenes[i].bottom = f.r.screen.scenes[i].bottom.map { BookBands.Line($0.text, $0.box.offsetBy(dx: 0, dy: 20)) }
+        f.repaint { GrayFrame(width: $0.width, height: $0.height + 10, pixels: $0.pixels + [UInt8](repeating: 250, count: $0.width * 10), scale: $0.scale) }
+      case .away:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        await f.r.go(.none)
+        await f.steps(1)
+        go(6, !closing)
+        await f.r.go(Rig.kindle())
+      case .noNumber, .far:
+        go(5, !closing)
+        await f.steps(2 + wait)
+        go(what == .far ? 15 : 6, !closing)
+      }
+      await f.steps(8)
+      #expect(f.turns == n, "\(wait)")
+      let last = switch what { case .redrawn: 5; case .far: 15; default: 6 }
+      #expect(f.texts.last == "作りものの本A・\(last)", "\(wait)") // 替わった先は読んでいる(使えずに捨てたから数えなかった、のではない)
+    }
+  }
+
+  enum NumberOnly: CaseIterable {
+    /// 本文は同じまま、番号だけが遅れて替わった・そのうえ本文の読み取りが1度失敗した・番号を1枚だけ読み違えた・本文に色が付き、番号も替わった
+    case late, failed, misread, tinted
+  }
+
+  @Test("注釈の欄を開け閉めしたすぐあとに、ページの番号だけが替わっても(読み違えても)、本文が同じなら数えない", arguments: [true, false], NumberOnly.allCases)
+  func numberOnlyAfterPane(_ closing: Bool, _ what: NumberOnly) async throws {
+    let waits = switch what { case .late: [2, 3]; case .failed: [2, 3, 4]; case .misread: [1, 3]; case .tinted: [2, 3, 4, 5, 6] }
+    for wait in waits {
+      let f = try await FlowRig()
+      try await f.start("作りものの本A")
+      let go = { (page: Int, open: Bool) in f.show("作りものの本A", page: page, columns: open ? 4 : 8, pane: open ? 204 : 0) }
+      go(5, closing)
+      f.clock += 5
+      await f.steps(8)
+      f.clock += 5
+      await f.steps(2)
+      let n = f.turns
+      go(5, !closing)
+      if what == .failed { f.failReads = 1 }
+      await f.steps(wait)
+      f.renumber(6, pane: closing ? 0 : 204)
+      if what == .misread {
+        await f.steps(1)
+        f.renumber(5, pane: closing ? 0 : 204)
+      }
+      if what == .tinted { f.repaint { GrayFrame(width: $0.width, height: $0.height, pixels: $0.pixels.enumerated().map { i, v in v == 250 && (60..<90).contains(i / 200) && i % 200 < 90 ? 215 : v }, scale: $0.scale) } }
+      await f.steps(8)
+      #expect(f.turns == n, "\(wait)")
+    }
   }
 
   @Test("縦書きの扉から始まる横書きの本で、同じページ番号の画面が2〜3枚ずつ続いても、番号が4回進めば書き方を決め直す", arguments: [2, 3])
