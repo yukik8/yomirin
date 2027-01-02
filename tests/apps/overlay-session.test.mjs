@@ -109,3 +109,32 @@ async function late(t, turns) {
 }
 test('うんちくの返事を待つ間に1回めくったら、「さっきのページの」として出す', async (t) => assert.equal(await late(t, 1), 1));
 test('うんちくの返事を待つ間に2回めくったら、出さない', async (t) => assert.equal(await late(t, 2), 0));
+
+test('同じページの字と「最後のページ」を2回受け取っても、1回と数える(殻は、絵が動き始めたときに渡し直す)', async (t) => {
+  t.after(() => mock.timers.reset());
+  const o = await open('s1');
+  for (let k = 0; k < 2; k += 1) {
+    o.send({ type: 'rs_book_end' });
+    o.send(page(100));
+  }
+  o.wait(20_000);
+  o.send(turn);
+  o.send(page(200));
+  o.wait(30_000);
+  o.send(turn);
+  assert.deepEqual(o.pages(), [[100, 20_000], [200, 30_000]]);
+});
+
+test('次のページの絵を待つ間に隠れた合図が来たら、前のページは標本にせず、次のページから続ける', async (t) => {
+  t.after(() => mock.timers.reset());
+  const o = await open('s1');
+  o.send(page(100));
+  o.wait(3_000);
+  o.send({ type: 'rs_visible', on: false });
+  o.wait(8_000);
+  o.send(turn);
+  o.send(page(200));
+  o.wait(20_000);
+  o.send(turn);
+  assert.deepEqual(o.pages(), [[200, 20_000]]);
+});

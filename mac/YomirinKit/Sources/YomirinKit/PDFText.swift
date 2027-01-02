@@ -1,5 +1,5 @@
 // 本人が開いた PDF から、撮らずに字を取る(#75)。返す形は、撮って読んだページ(PageReader)と同じ ReadPage。
-// まだ計測にはつないでいない。自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// 自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
 // 字の多いページでは 0.5 秒ほどかかるので、画面の列の外(この actor の中)で動く。PDFDocument は外へ出さず、ほかと分け合わない。
 //
 // 横書きは PDFKit の行の順のまま。縦書きは、PDFKit が左の列から1字ずつ改行して返すので、字の枠の位置から並べ直す(PDFLayout)。
@@ -50,23 +50,36 @@ public actor PDFText {
 
   public nonisolated let count: Int
 
-  /// 右へめくって戻る本(縦書き)か。右開きと書かれていればそれ、無ければ、はじめのほうで字の向きが分かるページから決める。
-  /// 分からなければ nil。文字認識はしない。
-  public func rightToLeft() -> Bool? {
+  /// 右へめくって戻る本(縦書き)か。右開きと書かれていればそれ。無ければ、本の真ん中に近いほうから 20 ページまで縦書きと横書きを数え、
+  /// 3つ差がついたところで多いほうにする(前付けと奥付は、縦の本でも横書きが多い)。分からなければ nil。文字認識はしない。
+  /// 1ページごとに、待っている頼み(いまのページの字)へ番を譲る。
+  public func rightToLeft() async -> Bool? {
     if let c = document.documentRef?.catalog {
       var v: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?
       if CGPDFDictionaryGetDictionary(c, "ViewerPreferences", &v), let v, CGPDFDictionaryGetName(v, "Direction", &name), let name, String(cString: name) == "R2L" { return true }
     }
-    for i in 0..<min(count, 20) {
-      guard !Task.isCancelled, let p = pdfPage(i) else { return nil }
-      let size = Self.size(p), body = PDFLayout.body(Self.glyphs(p), size: size, near: []).body
-      if PDFLayout.isReadable(body) {
-        if body.count >= 60 { return PDFLayout.page(body, rest: []).vertical } // 扉や題だけのページでは決めない
-      } else if Self.isSane(size), let f = Self.rough(p, size), let t = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)), t.sure {
-        return t.vertical
-      }
+    var lead = 0
+    for i in Self.samples(count) {
+      guard !Task.isCancelled else { return nil }
+      if let v = pdfPage(i).flatMap(Self.vertical) { lead += v ? 1 : -1 }
+      if abs(lead) >= 3 { break }
+      await Task.yield()
     }
-    return nil
+    return lead == 0 ? nil : lead > 0
+  }
+
+  /// 向きを見るページ(20 枚まで)。本の全体から等しい間で選び、真ん中に近い順に並べる。
+  static func samples(_ count: Int, most: Int = 20) -> [Int] {
+    let n = min(count, most)
+    return (0..<n).map { ($0 * 2 + 1) * count / (n * 2) }.sorted { abs($0 * 2 - count) < abs($1 * 2 - count) }
+  }
+
+  /// そのページが縦書きか。扉や題だけのページなど、分からなければ nil。
+  private static func vertical(_ p: PDFPage) -> Bool? {
+    let size = size(p), body = PDFLayout.body(glyphs(p), size: size, near: []).body
+    if PDFLayout.isReadable(body) { return body.count >= 60 ? PDFLayout.page(body, rest: []).vertical : nil }
+    guard isSane(size), let f = rough(p, size), let t = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)), t.sure else { return nil }
+    return t.vertical
   }
 
   /// 字の向きを見るための、粗い絵
@@ -77,6 +90,7 @@ public actor PDFText {
 
   /// i 枚目(0 から)を読む。範囲の外なら nil。
   public func page(_ i: Int) async throws -> Page? {
+    try Task.checkCancellation() // 待っている間に、次のページへめくられた
     guard let p = pdfPage(i) else { return nil }
     let t0 = Date()
     let size = Self.size(p), all = Self.glyphs(p)
@@ -87,6 +101,7 @@ public actor PDFText {
       page.ms = Int(Date().timeIntervalSince(t0) * 1000)
       return Page(number: i + 1, total: count, printed: printed, source: .text, page: page)
     }
+    try Task.checkCancellation()
     var read = try await readImage(p)
     let seen = PDFLayout.dropNumbers(&read, size: size)
     return Page(number: i + 1, total: count, printed: printed ?? seen, source: .image, page: read)

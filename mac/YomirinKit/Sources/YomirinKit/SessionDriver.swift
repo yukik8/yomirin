@@ -141,7 +141,7 @@ public final class SessionDriver {
   }
 
   private func open(_ b: BookWindow, byBands: Bool) {
-    live = Live(pass: gate.open(windowID: b.windowID), book: b, byBands: byBands, identity: BookIdentity(title: b.title))
+    live = Live(pass: gate.open(windowID: b.windowID, shoots: b.site != ReadingApps.own), book: b, byBands: byBands, identity: BookIdentity(title: b.title))
     told = .here
   }
 
