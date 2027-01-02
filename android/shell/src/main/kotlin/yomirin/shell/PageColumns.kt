@@ -1,7 +1,7 @@
 // 縦書きの本文の絵から、列とふりがなを見分け、読んだ行を列に振り分ける(#79)。Mac の PageReader.swift の、文字認識を除いた部分を
 // 移したもので、式と値は Mac と同じ(PageFrames.kt の頭の注意も同じ)。文字認識は選んでいる途中なので、ここは何で読むかを知らない。
 //   1. 縦の筋ごとに字の画素を数え、山を列にする。細い山は、字の少ない短い列か、ふりがな
-//      (ふりがなは列のすぐ脇、短い列は隣の列からちょうど1列分離れている)
+//      (ふりがなは列の右脇、短い列は太い列から列の間隔の整数倍の所)
 //   2. ふりがなは地の色で塗りつぶしてから読む
 //   3. 縦長の行を、中心の入る列に振り分ける。行の無い列(読み落とし)は、隣り合うまとまりごとに切り出して読み直す
 //   4. 列を読む順(右から左)に並べる
@@ -22,7 +22,8 @@ object PageColumns {
   private const val SURE_MIN = 0.7 // これより太い山は列
   private const val COL_MAX = 1.8 // これ以上の幅の山は挿絵など(列にしない)
   private const val SHORT_MIN = 0.4 // 細い山のうち、これ以上の幅にまとまるものは短い列
-  private const val RUBY_NEAR = 0.75 // 細い山が、いちばん近い列から列の間隔のこれ未満ならふりがな
+  private const val RUBY_SIDE = 0.8 // ふりがなが収まる、列の右脇の幅。列の幅に対して
+  private const val STUCK = 0.7 // 列との隙間が、列どうしの隙間のこれ未満なら、右脇に貼りついている
   private const val CELL = 0.6 // 升の幅(中心から左右)。列の幅に対して
   private const val JOIN = 0.3 // 升に入らない細い山どうしを、1つの短い列の破片とみなす間。列の幅に対して
 
@@ -61,10 +62,11 @@ object PageColumns {
 
   /**
    * 山を、列とふりがなに分ける。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片(「い」の左右の線など)で、幅だけでは
-   * 分けられない。縦書きの列は同じ間隔で並ぶので、太い列から間隔の整数倍の所に升を置き、位置で分ける:
+   * 分けられないので、位置で分ける。ふりがなは、いつも自分の列の右脇にある。短い列は、太い列から列の間隔の整数倍の所(升)にある:
    *   - 太い列の升の中は、その列の字の一部。何もしない
+   *   - 太い列の右脇に貼りついた山と、その続きは、ふりがな(行間が狭いと、ふりがなが隣の升に入るので、升より先に見る)
    *   - 隣から先の升の中は、短い列の字か破片。升ごとにまとめ、ある程度の幅があれば短い列
-   *   - 升の外で、太い列か見つけた短い列のすぐ脇は、ふりがな
+   *   - 升の外で、太い列か見つけた短い列の右脇に収まるものは、ふりがな
    *   - 残りは、近いものどうしをまとめ、幅で短い列か、捨てる(塗らない)かを決める
    */
   fun columns(bands: List<Span>): Columns {
@@ -74,6 +76,12 @@ object PageColumns {
     val sure = bands.filter { it.size > med * SURE_MIN && it.size < med * COL_MAX }
     val centers = sure.map { it.center }.sorted()
     val pitch = if (centers.size > 1) median(centers.zipWithNext { a, b -> b - a }) else med
+    fun beside(col: Span, b: Span) = b.from >= col.to && b.to <= col.to + med * RUBY_SIDE
+    val stuck = HashSet<Span>() // 太い列の右脇に貼りついた山と、その続き
+    for (s in sure) {
+      val side = bands.filter { beside(s, it) }
+      if (side.isNotEmpty() && side.minOf { it.from } - s.to < (pitch - med) * STUCK) stuck += side
+    }
     val cols = ArrayList(sure)
     val ruby = ArrayList<Span>()
     val cells = ArrayList<Pair<Double, Span>>() // 升の中心と、その中の山
@@ -81,13 +89,13 @@ object PageColumns {
     for (b in bands) {
       if (b.size > med * SURE_MIN) continue
       val near = centers.minByOrNull { abs(b.center - it) }
-      val away = if (near == null) Double.POSITIVE_INFINITY else b.center - near
-      val k = if (centers.size > 1) round(away / pitch) else 0.0
-      // 太い列の入っている升は、短い列の升ではない(行間の狭いページでは、手前の列のふりがなが隣の列の升に入る)
-      val taken = k != 0.0 && near != null && centers.any { abs(it - near - k * pitch) < pitch / 2 }
-      if (near != null && !taken && abs(away - k * pitch) < med * CELL) {
+      val k = if (near != null && centers.size > 1) round((b.center - near) / pitch) else 0.0
+      // 左の列に貼りついた続きは、右の列の升に入っていてもふりがな
+      if (near != null && (k != 0.0 || b.center < near) && b in stuck) {
+        ruby += b
+      } else if (near != null && abs(b.center - near - k * pitch) < med * CELL) {
         if (k != 0.0) cells += near + k * pitch to b
-      } else if (abs(away) < pitch * RUBY_NEAR) {
+      } else if (sure.any { beside(it, b) }) {
         ruby += b
       } else {
         rest += b
@@ -99,18 +107,18 @@ object PageColumns {
     for ((slot, b) in cells.sortedWith(compareBy({ it.first }, { it.second.from }, { it.second.to }))) {
       if (groups.isNotEmpty() && slot - groups.last().first < pitch / 2) groups.last().second += b else groups += slot to arrayListOf(b)
     }
-    val short = ArrayList<Double>() // 見つけた短い列の、升の中心
+    val short = ArrayList<Span>() // 升で見つけた短い列
     val loose = ArrayList<Span>()
-    for ((slot, parts) in groups) {
+    for ((_, parts) in groups) {
       val whole = Span(parts.minOf { it.from }, parts.maxOf { it.to })
       if (isShort(whole)) {
-        short += slot
-        cols += whole
+        short += whole
       } else {
         loose += parts
       }
     }
-    for (b in rest) if (short.any { abs(b.center - it) < pitch * RUBY_NEAR }) ruby += b else loose += b
+    cols += short
+    for (b in rest) if (short.any { beside(it, b) }) ruby += b else loose += b
 
     val merged = ArrayList<Span>()
     for (b in loose.sortedWith(order)) {
