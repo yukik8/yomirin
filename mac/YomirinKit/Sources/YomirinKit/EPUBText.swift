@@ -70,21 +70,18 @@ extension EPUBPage {
       }
       return el
     }
-    // 頭の字の飾り(::first-letter)が当たっている段落か。規則が無ければ、継ぐ値は段落と同じ、ほかは初めの値で返る。外側のブロックの飾りも、中の段落の頭に当たる
-    const same = ['font-size', 'font-weight', 'font-style', 'font-family', 'font-variant-caps', 'color', 'text-transform', 'letter-spacing', 'line-height', 'text-shadow']
-    const plain = { float: 'none', 'background-color': 'rgba(0, 0, 0, 0)', 'background-image': 'none', 'text-decoration-line': 'none', 'vertical-align': 'baseline' }
-    for (const side of ['top', 'right', 'bottom', 'left']) { plain['margin-' + side] = '0px'; plain['padding-' + side] = '0px'; plain[`border-${side}-width`] = '0px' }
-    const decorations = new Map()
-    const decorated = (el) => {
-      if (!el) return false
-      if (!decorations.has(el)) {
-        const a = styleOf(el), b = getComputedStyle(el, '::first-letter')
-        decorations.set(el, same.some((k) => a.getPropertyValue(k) !== b.getPropertyValue(k)) || Object.keys(plain).some((k) => b.getPropertyValue(k) !== plain[k]) || decorated(parentOf(el)))
-      }
-      return decorations.get(el)
+    // 箱を持つ要素(display: contents の要素は箱が無く、checkVisibility は「見えない」と答える)
+    const boxed = (el) => { while (parentOf(el) && styleOf(el).display === 'contents') el = parentOf(el); return el }
+    const shown = (el) => visible(boxed(el), seen) && styleOf(el).visibility === 'visible'
+    // 枠の無い字のうち、画面に出ていないもの(代わりの字・欄の中の字・閉じた答え・図の部品・大きさの無い要素の字)。頭の字の飾りになった字は、入れている要素に大きさがある。
+    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(幅が auto)
+    const unseen = (el) => {
+      if ((nameOf(el) === 'object' && styleOf(el).width !== 'auto') || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select, svg, math') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
+      const b = boxOf(boxed(el))
+      if (!(b.width > 0 || b.height > 0)) return true
+      for (let e = el; e; e = parentOf(e)) if (styleOf(e).contentVisibility === 'hidden' && styleOf(e).display !== 'inline') return true
+      return false
     }
-    // 画面に出ない、代わりの字や欄の中の字
-    const unseen = (el) => closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))
     // 切り取りの枠(overflow・clip)。読み上げ用に隠した字や、はみ出て見えない字を外す。html と body のものは、窓の切り取り
     const everywhere = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity }, nowhere = { left: 0, top: 0, right: 0, bottom: 0 }
     const clips = new Map()
@@ -139,12 +136,12 @@ extension EPUBPage {
       const all = range.getBoundingClientRect()
       if (!(all.width > 0 || all.height > 0)) {
         // 頭の字の飾り(::first-letter)だけになった要素は、枠が無い。次の字に付ける
-        const t = n.data.trim(), own = t && t.length <= 5 && visible(el, seen) && parseFloat(styleOf(el).fontSize) > 0 && !closest(el, 'rt, rp, rtc') && !unseen(el) ? blockOf(el) : null
-        if (own && own !== block && decorated(own)) { flush(); paragraph += 1; line = null; block = own; space = ''; breaks = 0; head = t }
+        const t = n.data.trim(), own = t && t.length <= 5 && shown(el) && parseFloat(styleOf(el).fontSize) > 0 && !closest(el, 'rt, rp, rtc') && !unseen(el) ? blockOf(el) : null
+        if (own && own !== block) { flush(); paragraph += 1; line = null; block = own; space = ''; breaks = 0; head = t }
         continue
       }
       if (closest(el, 'rt, rp, rtc')) { if (inside(all) && !closest(el, 'rp')) ruby += [...segments.segment(n.data.trim())].length; continue }
-      if (!visible(el, seen)) continue
+      if (!shown(el) || closest(el, 'defs, symbol, clipPath, mask, pattern, marker')) continue // 図の部品は、枠があっても、そのままでは画面に出ない
       const clip = clipOf(el)
       const own = blockOf(el), down = styleOf(own).writingMode !== 'horizontal-tb'
       // 改行だけで段落を分けた本: 空の行か、次の行の頭の全角の空き・かっこ・ダッシュ

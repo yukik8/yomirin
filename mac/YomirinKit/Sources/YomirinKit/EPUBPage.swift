@@ -61,7 +61,7 @@ public final class EPUBPage: NSObject {
   /// limit: 開き終えるのを待つ上限、size: 1回の show で返す量の上限(変えるのはテストだけ)
   static func open(_ source: @escaping Source, sizes: @escaping Sizes = { _ in nil }, rules: String = EPUBPage.rules, limit: Duration, size: Int = sizeLimit) async throws -> EPUBPage {
     guard let list = try? await WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "yomirin-epub-1", encodedContentRuleList: rules) else { throw Refused.noRules }
-    return EPUBPage(Files.Book(source: source, sizes: sizes), list, limit, size)
+    return EPUBPage(Files.Book(source: source, sizes: sizes, keep: size), list, limit, size)
   }
 
   private init(_ book: Files.Book, _ rules: WKContentRuleList, _ limit: Duration, _ size: Int) {
@@ -211,13 +211,15 @@ public final class EPUBPage: NSObject {
       let sizes: Sizes
       /// 範囲を分けて頼まれるもの(音・動画)を、頼まれるたびに広げ直さないよう持っておく。使った順で、合わせて keep まで
       private var kept: [(path: String, resource: Resource)] = []
-      private static let keep = 128 << 20
-      init(source: @escaping Source, sizes: @escaping Sizes) {
+      /// 1回の show で返せる量と同じ(1つの章の音を、互いに追い出して広げ直さない)
+      private let keep: Int
+      init(source: @escaping Source, sizes: @escaping Sizes, keep: Int = EPUBPage.sizeLimit) {
+        self.keep = keep
         self.source = source
         self.sizes = sizes
       }
 
-      func find(_ path: String, keep: Bool, _ quota: Quota) -> Resource? {
+      func find(_ path: String, keep holds: Bool, _ quota: Quota) -> Resource? {
         if let i = kept.firstIndex(where: { $0.path == path }) {
           kept.append(kept.remove(at: i))
           return kept[kept.count - 1].resource
@@ -226,9 +228,9 @@ public final class EPUBPage: NSObject {
         if let size, !quota.open(size) { return nil }
         guard let r = source(path) else { return nil }
         if size == nil, !quota.open(r.data.count) { return nil }
-        if keep, r.data.count <= Self.keep {
+        if holds, r.data.count <= keep {
           kept.append((path, r))
-          while kept.reduce(0, { $0 + $1.resource.data.count }) > Self.keep { kept.removeFirst() }
+          while kept.reduce(0, { $0 + $1.resource.data.count }) > keep { kept.removeFirst() }
         }
         return r
       }

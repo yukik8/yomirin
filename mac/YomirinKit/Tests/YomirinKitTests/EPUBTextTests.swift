@@ -52,8 +52,8 @@ struct EPUBTextTests {
 
   @Test("見えていない字は入れない")
   func hidden() async throws {
-    let p = try await page("<p style=\"display:none\">あ</p><p style=\"visibility:hidden\">い</p><div style=\"opacity:0\"><p>う</p></div><p>見える。</p><script>え</script><!-- お -->").read()
-    #expect(p.lines.map(\.text) == ["見える。"])
+    let p = try await page("<p style=\"display:none\">あ</p><p style=\"visibility:hidden\">い</p><div style=\"opacity:0\"><p>う</p></div><p>見える。</p><script>え</script><!-- お --><p>箱の<span style=\"display:contents\">無い</span>字。<span style=\"display:contents;visibility:hidden\">か</span></p>").read()
+    #expect(p.lines.map(\.text) == ["見える。", "箱の無い字。"])
   }
 
   @Test("空白: 全角の間の改行は詰め、英語の語の間は1つ残す。強調や上付きで行を分けない")
@@ -113,16 +113,24 @@ struct EPUBTextTests {
 
   @Test("画面に出ていない短い字(代わりの字・欄の中の字・閉じた答え)を、段落の頭の字とみない", arguments: ["", "p::first-letter, details::first-letter { font-size: 2em }"])
   func unseen(_ css: String) async throws {
-    for hidden in ["<audio>音声</audio>", "<video>動画</video>", "<canvas>図</canvas>", "<progress>進み</progress>", "<meter>量</meter>", "<textarea>欄</textarea>"] {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\">"
+    for hidden in ["<object data=\"own.png\" type=\"image/png\" width=\"50\" height=\"50\">代わり</object>", "\(svg)<defs><text>図</text></defs></svg>", "\(svg)図</svg>", "<wbr>折</wbr>", "<audio>音声</audio>", "<video>動画</video>", "<canvas>図</canvas>", "<progress>進み</progress>", "<meter>量</meter>", "<textarea>欄</textarea>", "<object data=\"own.png\" type=\"image/png\">代わり</object>", "<object data=\"own.png\" type=\"image/png\"><b>代</b></object>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\">隠</span>", "<span style=\"display:inline-block;width:20px;height:20px;content-visibility:hidden\"><b>隠</b></span>"] {
       let p = try await page("<p>\(hidden)本文。</p><p>\(hidden)</p><p>次。</p>", css).read()
       #expect(paragraphs(p) == ["本文。", "次。"], "\(hidden)")
     }
     #expect(try await page("<p>問い。</p><details><summary>見る。</summary>答え</details><p>次。</p>", css).read().lines.map(\.text) == ["問い。", "見る。", "次。"])
   }
 
-  @Test("頭の字の飾りは、字の大きさのほかの見た目でも、外側のブロックのものでも見分ける", arguments: ["p::first-letter { color: red }", "p::first-letter { margin-right: 2px }", "p::first-letter { background: red }", "div::first-letter { font-weight: bold }"])
+  @Test("画面に出ている代わりの字(object)は落とさない", arguments: ["", "p::first-letter { font-size: 2em }"])
+  func fallback(_ css: String) async throws {
+    for o in ["<object data=\"none.bin\" type=\"application/x-none\"><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<object><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<p><object>代<b>わ</b>りの字。</object></p><p><object>雨。</object></p>"] {
+      #expect(paragraphs(try await page("\(o)<p>次。</p>", css).read()) == ["代わりの字。", "雨。", "次。"], "\(o)")
+    }
+  }
+
+  @Test("頭の字の飾りは、どんな見た目でも・見た目が替わらなくても・外側のブロックのものでも、頭の字と1字の段落を落とさない", arguments: ["p::first-letter { -webkit-initial-letter: 3 }", "p::first-letter { font-size: 1em }", "p::first-letter { font-weight: normal }", "p::first-letter { word-spacing: 1px }", "p::first-letter { text-emphasis: dot }", "p::first-letter { opacity: 0.9 }", "p::first-letter { box-shadow: 0 0 1px red }", "p, p::first-letter { font-weight: bold }", "b { display: contents } p::first-letter { color: red }", "p::first-letter { color: red }", "p::first-letter { margin-right: 2px }", "p::first-letter { background: red }", "div::first-letter { font-weight: bold }"])
   func firstLetterKinds(_ css: String) async throws {
-    #expect(paragraphs(try await page("<div><p><b>雨</b>が降る。</p></div><p>次。</p>", css).read()) == ["雨が降る。", "次。"])
+    #expect(paragraphs(try await page("<div><p><b>雨</b>が降る。</p><p>雨。</p></div><p>次。</p>", css).read()) == ["雨が降る。", "雨。", "次。"])
   }
 
   @Test("頭の飾りの字は、段落の頭が見えている範囲の外なら、途中の行に付けない")

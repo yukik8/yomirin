@@ -321,6 +321,29 @@ struct EPUBPageTests {
     withExtendedLifetime(w) {}
   }
 
+  @Test("1つの章に音がいくつあっても、返せる量までなら全部開ける。広げるのは1本に1回ずつ")
+  func sounds() async throws {
+    let sound = Self.silence(5 << 19), c = Count()
+    let e = try await EPUBPage.open({ path in
+      if path.hasSuffix(".wav") {
+        c.add()
+        return .init(data: sound, mime: "audio/wav")
+      }
+      return .init(data: Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\((0..<3).map { "<audio src=\"\($0).wav\" preload=\"auto\"></audio>" }.joined())</body></html>".utf8), mime: "application/xhtml+xml")
+    }, limit: .seconds(300), size: 12 << 20)
+    let w = framed(e.view)
+    try await e.show("a.xhtml")
+    var r: [[Double]] = []
+    for _ in 0..<600 {
+      r = try #require(try await e.run("return [...document.querySelectorAll('audio')].map((a) => [a.readyState, a.error ? a.error.code : 0])") as? [[Double]])
+      if r.allSatisfy({ $0[0] >= 1 || $0[1] > 0 }) { break }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(r.count == 3 && r.allSatisfy { $0[0] >= 1 && $0[1] == 0 }, "\(r)")
+    #expect(c.value == 3)
+    withExtendedLifetime(w) {}
+  }
+
   @Test("範囲の読み方")
   func part() {
     for (range, want) in [("bytes=0-7", 0..<8), ("bytes=90-", 90..<100), ("bytes=90-999", 90..<100), ("bytes=-5", 95..<100), ("bytes=-500", 0..<100), ("bytes=99-99", 99..<100),
