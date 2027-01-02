@@ -68,9 +68,10 @@ struct BookFlowTests {
     try await b.begin()
     #expect(b.r.prompts == ["雨の駅"])
     #expect(b.r.sent == ["rs_text", "rs_page"] && b.text(0).hasPrefix("一枚目"))
+    try await BookWindowTests().until { (b.w.book as? PDFBook)?.made[1] != nil } // 次のページの絵ができてからめくれば、白い紙ははさまらない
     b.w.turn(1)
     try await b.settle()
-    #expect(b.sent == ["rs_text", "rs_page", "rs_text", "rs_page_turn", "rs_page"] && b.text(1).hasPrefix("二枚目"))
+    #expect(b.r.sent == ["rs_text", "rs_page", "rs_text", "rs_page_turn", "rs_page"] && b.text(1).hasPrefix("二枚目"))
     b.w.turn(-1)
     try await b.settle()
     #expect(b.text(2).hasPrefix("一枚目") && b.r.sent.count { $0 == "rs_page_turn" } == 2)
@@ -174,7 +175,7 @@ struct BookFlowTests {
       b.flow.returned()
       b.w.onEvent?(.moved) // 窓の大きさの知らせが遅れて届いて、重なることがある
       try await b.settle()
-      #expect(b.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
+      #expect(b.r.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
     }
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
     b.w.window.close()
@@ -226,7 +227,7 @@ struct BookFlowTests {
     b.r.sent = []
     b.w.window.setContentSize(CGSize(width: 600, height: 700))
     try await BookWindowTests().until { b.r.sent.count >= 2 && b.flow.idle }
-    #expect(b.sent == ["rs_text", "rs_page"] && b.text(1) == b.text(0))
+    #expect(b.r.sent == ["rs_text", "rs_page"] && b.text(1) == b.text(0))
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX) && b.frames.last?["right"] as? Double != b.frames[0]["right"] as? Double)
     b.w.window.close()
   }

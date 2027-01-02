@@ -84,7 +84,7 @@ public final class PDFBook: WindowBook {
   let pictures: PagePictures
   private let data: Data
   /// 作った絵(いまのページと、その前後。fit の大きさのものだけ)
-  private var made: [Int: PDFPictures.Picture] = [:]
+  private(set) var made: [Int: PDFPictures.Picture] = [:]
   private var fit: Fit?
 
   private init(title: String, data: Data, text: PDFText, pictures: [PDFPictures]) {

@@ -76,9 +76,10 @@ extension EPUBPage {
     const boxed = (el) => { while (parentOf(el) && styleOf(el).display === 'contents') el = parentOf(el); return el }
     const shown = (el) => visible(boxed(el), seen) && styleOf(el).visibility === 'visible'
     // 枠の無い字のうち、画面に出ていないもの(代わりの字・欄の中の字・閉じた答え・図の部品・大きさの無い要素の字)。頭の字の飾りになった字は、入れている要素に大きさがある。
-    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(中の幅が 0 で、様式の幅は auto で返る)。幅の無い絵の object は、様式の幅が 0px
+    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(中の幅が 0 で、様式の幅は auto で返る)。幅の無い絵の object は、様式の幅が 0 か、枠線の分だけ(box-sizing: border-box)
+    const noWidth = (s) => parseFloat(s.width) <= parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth) // auto なら false
     const unseen = (el) => {
-      if (spaceOf(el) !== 'http://www.w3.org/1999/xhtml' || (nameOf(el) === 'object' && (innerOf(el) > 0 || styleOf(el).width === '0px')) || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
+      if (spaceOf(el) !== 'http://www.w3.org/1999/xhtml' || (nameOf(el) === 'object' && (innerOf(el) > 0 || noWidth(styleOf(el)))) || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
       const b = boxOf(boxed(el))
       if (!(b.width > 0 || b.height > 0)) return true
       for (let e = el; e; e = parentOf(e)) if (styleOf(e).contentVisibility === 'hidden' && styleOf(e).display !== 'inline') return true
