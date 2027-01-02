@@ -41,15 +41,26 @@ public struct BookWindow: Sendable, Equatable {
   public let windowID: Int
   public let bounds: CGRect
 
+  /// 題から作らない鍵(よみりんの窓で開いた本は、ファイルの中身から作る)
+  private let given: String?
+
+  public init(site: String, title: String, windowID: Int, bounds: CGRect, key: String? = nil) {
+    (self.site, self.title, self.windowID, self.bounds, given) = (site, title, windowID, bounds, key)
+  }
+
   /// 本の鍵の元(核が SHA-256 して page_id にする)。アプリ + 正規化した書名。文字認識で読む書名(Kindle)は、同じ本かの判定と
   /// 同じ正規化(ReadingApps.readLetters)を通す。見せる書名(title)は読んだまま
   public var key: String {
+    if let given { return given }
     let read = ReadingApps.all.first { $0.site == site }?.readsBands ?? false
     return "\(site):\(read ? ReadingApps.readLetters(title) : ReadingApps.normalize(title))"
   }
 }
 
 public enum ReadingApps {
+  /// よみりんの窓で開いた本の site(鍵は「file:中身の SHA-256」)
+  public static let own = "file"
+
   /// ライブラリ・ストアの窓の題(本ではない)。日本語と英語。
   static let booksLibraryTitles: Set<String> = [
     "", "ブック", "Books", "ライブラリ", "Library", "検索", "Search", "ホーム", "Home", "ブックストア", "Book Store",

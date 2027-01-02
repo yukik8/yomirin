@@ -27,8 +27,16 @@ public final class AppModel {
   private var overlay: OverlayPanel?
   private var followTimer: Timer?
   private var pages: [PageWindow.Page: PageWindow] = [:]
-  /// 開いている本の窓(ファイルの場所ごとに1つ)
-  private var books: [URL: BookWindowController] = [:]
+  /// 開いている本の窓(ファイルごとに1つ)
+  private var books: [BookFile: BookWindowController] = [:]
+  private struct BookFile: Hashable {
+    var url: URL
+    /// 開いたあとで中身が変わったファイルは、別の窓で開き直す
+    var size: Int?
+    var date: Date?
+  }
+  private var bookFlow: BookFlow!
+  private var notes: BookNotes!
   private var watchdogTimer: Timer?
   public var front: FrontState { driver.front }
   public var measuring: Bool { driver.measuring }
@@ -56,18 +64,22 @@ public final class AppModel {
       guard let self else { return nil }
       return try await self.coreAsks(method, args)
     }
-    driver = SessionDriver(gate: gate, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) })
+    driver = SessionDriver(gate: gate, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) }, liveFront: { [weak self] in self?.liveFront() ?? .none })
     driver.onPrompt = { [weak self] book in self?.ask(book) }
-    flow = PageFlow(
-      driver: driver, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) },
-      send: { [weak self] session, msg in
-        // 前のセッションの分を、始め直したセッションの絵に渡さない
-        guard let overlay = self?.overlay, overlay.sessionID == session else { return }
-        overlay.send(msg)
-      }
-    )
+    let send: PageFlow.Send = { [weak self] session, msg in
+      // 前のセッションの分を、始め直したセッションの絵に渡さない
+      guard let overlay = self?.overlay, overlay.sessionID == session else { return }
+      overlay.send(msg)
+    }
+    flow = PageFlow(driver: driver, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) }, send: send)
+    bookFlow = BookFlow(driver: driver, core: { [weak self] fn, args in try await self?.core.invoke(fn, args) }, send: send)
+    notes = BookNotes(db)
     // 終わったら、絵からの知らせを待たずにクリックを本へ返す
-    flow.onStop = { [weak self] in self?.overlay?.setHits([]) }
+    flow.onStop = { [weak self] in
+      self?.bookFlow.stop()
+      self?.overlay?.setHits([])
+    }
+    watcher.live = { [weak self] in self?.liveFront() ?? .none }
     watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
     watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
     watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
@@ -144,20 +156,47 @@ public final class AppModel {
     w.show()
   }
 
-  /// 本人が選んだ PDF を、よみりんの窓で開く(まだ計測はしない)。返すのは、開けなかったときに本人に見せる一言。
+  /// いまの前の窓。よみりんが前なら、いちばん手前が本の窓のときだけ本とみる(ダッシュボードや、ファイルを選ぶ窓は本でない)。
+  private func liveFront() -> FrontState {
+    guard NSApp.isActive else { return FrontWindowWatcher.liveFront() }
+    return NSApp.modalWindow == nil ? frontBook?.front ?? .none : .none
+  }
+
+  /// よみりんの窓で、いちばん手前にある本
+  public var frontBook: BookWindowController? { NSApp.isActive ? books.values.first { $0.window === NSApp.mainWindow } : nil }
+
+  private func opened(_ w: BookWindowController, _ file: BookFile) {
+    books[file] = w
+    w.onClose = { [weak self, weak w] in
+      self?.books[file] = nil
+      guard let id = w?.window.windowNumber else { return }
+      Task { await self?.driver.windowClosed(id) }
+    }
+    w.onFront = { [weak self, weak w] in
+      Task {
+        guard let self, let w else { return }
+        if w.book.chosen == nil, let key = w.book.key { w.book.chosen = await self.notes.rightToLeft(key) }
+        self.watcher.poll()
+        self.bookFlow.returned()
+      }
+    }
+    w.onDirection = { [weak self, weak w] in
+      guard let book = w?.book, let key = book.key, let rtl = book.chosen else { return }
+      Task { await self?.notes.set(key, rightToLeft: rtl) }
+    }
+  }
+
+  /// 本人が選んだ PDF を、よみりんの窓で開く。計測は、ほかの本と同じく、たずねてから始める。返すのは、開けなかったときに本人に見せる一言。
   public func openBook(_ url: URL) async -> String? {
-    let key = url.resolvingSymlinksInPath()
+    let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+    let key = BookFile(url: url.resolvingSymlinksInPath(), size: v?.fileSize, date: v?.contentModificationDate)
     if let w = books[key] {
       w.open()
       return nil
     }
     do {
       let book = try await PDFBook.open(url)
-      if books[key] == nil { // 開いている間に、もう一度選んだ
-        let w = BookWindowController(book)
-        w.onClose = { [weak self] in self?.books[key] = nil }
-        books[key] = w
-      }
+      if books[key] == nil { opened(BookWindowController(book), key) } // 開いている間に、もう一度選んだなら、先の窓
       books[key]?.open()
       return nil
     } catch PDFText.Refused.locked {
@@ -217,6 +256,10 @@ public final class AppModel {
       try driver.attach(windowID: id, sessionID: session)
       overlayPanel().attach(windowID: id, sessionID: session, bounds: front.windowID == id ? FrontWindowWatcher.bounds(ofWindow: id) : nil)
       startFollowing()
+      if let w = books.values.first(where: { $0.window.windowNumber == id }) { // よみりんの窓で開いた本は撮らない
+        bookFlow.start(w)
+        return nil
+      }
       let site = driver.live?.book.site
       flow.start(insets: ReadingApps.all.first { $0.site == site }?.bodyInsets ?? BodyInsets(top: 52, bottom: 0))
       return nil
@@ -281,7 +324,7 @@ public final class AppModel {
     case "settings":
       // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
       var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
-      if let text = flow.watcher.text { r["text"] = text.dict }
+      if let text = bookFlow.frame ?? flow.watcher.text { r["text"] = text.dict }
       return r
     case "log":
       NSLog("yomirin overlay: %@", String(describing: args.first ?? ""))
