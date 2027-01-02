@@ -4,6 +4,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -396,13 +397,20 @@ class SessionDriverTest {
 
   // MARK: めくり(#79。始めた本の画面かは確かめていない)
 
+  /** 送り待ちの要約。 */
+  private fun Rig.outbox(): List<JSONObject> {
+    val v = (sql.execute("SELECT v FROM kv WHERE k = 'telemetry_outbox'") as JSONArray).getJSONObject(0).getString("v")
+    return JSONArray(v).let { a -> (0 until a.length()).map(a::getJSONObject) }
+  }
+
   private fun Rig.turns() = rows("events").count { it.getString("type") == "page_turn" }
 
-  @Test fun `めくりがあってもなくても、時間・離脱・成否・S・速さ・補助の数・θ は同じ`() {
+  @Test fun `めくりがあってもなくても、時間・離脱・成否・S・速さ・補助の数・θ・要約は同じ`() {
     fun read(turning: Boolean, escapes: Int, minutes: Int): Pair<Map<String, Any?>, String> {
       var out: Pair<Map<String, Any?>, String>? = null
       rig {
         ready()
+        page("set_telemetry", "on" to true) // サーバには届かないので、要約は送り待ちに残る
         driver.read()
         val id = driver.session!!
         repeat(minutes * 3) {
@@ -421,8 +429,11 @@ class SessionDriverTest {
         // 番号と時刻は回ごとに違い、theta はくじ(±の揺らぎ)が入る
         val keys = row.keySet() - setOf("session_id", "started_at", "theta", "away_total_ms", "stability")
         val state = rows("state").single()
+        val sent = outbox().single { it.getString("kind") == "session" }
+        assertTrue("要約に、めくりの項目がある", sent.keySet().none { "page_turn" in it })
+        val told = (sent.keySet() - setOf("session_id", "date", "hour", "theta", "away_total_ms", "stability")).associateWith { sent.get(it).toString() }
         out = keys.associateWith { row.get(it).toString() } + ("S" to Math.round(row.getDouble("stability") * 100)) to
-          listOf("theta", "pace").joinToString { state.opt(it)?.toString() ?: "無し" }
+          listOf("theta", "pace").joinToString { state.opt(it)?.toString() ?: "無し" } + told.toSortedMap()
         assertEquals(0, row.getInt("pages_read"))
         assertTrue("本文が無いのに速さがある", row.isNull("pace_wpm") && row.isNull("pace_cv"))
         assertEquals("補助を出していないのに数えた", 0, row.getInt("hints_shown"))

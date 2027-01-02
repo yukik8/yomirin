@@ -25,7 +25,7 @@ class ShareTryActivity : Activity() {
     val column = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setPadding(40, 40, 40, 40)
-      addView(TextView(context).apply { text = "共有の試し(開発版だけ)。読書アプリを「1つのアプリ」で共有し、撮れた枚数・真っ黒か・列の数・めくりの数だけを出します。絵も字も残しません。計測を1回始めます。" })
+      addView(TextView(context).apply { text = "共有の試し(開発版だけ)。読書アプリを「1つのアプリ」で共有し、撮れた枚数・真っ黒か・列の数・めくりの数だけを出します。絵も字も残しません。計測を1回始めます。ふつうの計測と同じに記録に残り、「使われ方」を送る設定なら要約も送ります。" })
       addView(Button(context).apply { text = "始める"; setOnClickListener { ShareTry.start(this@ShareTryActivity) } })
       addView(Button(context).apply { text = "終える"; setOnClickListener { ui.launch { shell.end() } } })
       addView(out)

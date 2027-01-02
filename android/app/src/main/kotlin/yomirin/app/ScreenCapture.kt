@@ -56,6 +56,13 @@ class ScreenCapture(
     var display: VirtualDisplay? = null
     var reader: ImageReader? = null
     var receiving = false
+
+    /** 受け口を付けたあとで、見えなくなったと知らされたか。 */
+    var away = false
+
+    /** 読書アプリが出てくる動きが終わるのを待っているか(受け口は外してある)。[settles] は、待ち始めた回数。 */
+    var settling = false
+    var settles = 0
     var last: Image? = null
     var fresh = false
     var frame: GrayFrame? = null
@@ -127,10 +134,15 @@ class ScreenCapture(
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
           if (share !== s) return
-          gate.visible(isVisible)
-          if (!isVisible) forget(s)
           s.probe.visible(isVisible)
-          apply()
+          if (!s.receiving || s.settling) return // 受け口を付けたときに、いまの様子をあらためて知らせてくる
+          if (!isVisible) {
+            s.away = true
+            gate.visible(false)
+            forget(s)
+          } else if (s.away) {
+            settle(s)
+          }
         }
       }, eyes)
       gate.granted()
@@ -182,17 +194,35 @@ class ScreenCapture(
 
   // MARK: 撮るためのスレッドの中
 
+  /**
+   * 読書アプリが出てきた(計測の始まり・離れて戻った・また見えるようになった)。出てくる動きの途中は、暗い絵や半分だけの絵が届き、
+   * そのあと画面が動かなければ、次の絵は来ない。動きが終わるころに受け口を付けて、初めの1枚からちゃんとした絵をもらう。
+   */
+  private fun settle(s: Share) {
+    val n = ++s.settles
+    s.settling = true
+    s.away = false
+    gate.visible(false)
+    s.display?.surface = null
+    eyes.postDelayed({
+      if (share !== s || !s.receiving || s.settles != n) return@postDelayed
+      s.settling = false
+      gate.visible(true)
+      if (s.reader?.let { it.width == s.width && it.height == s.height } != true) fit(s)
+      s.display?.surface = s.reader?.surface
+    }, SETTLE_MS)
+  }
+
   /** gate の決めたとおりに、受け口を付け外しする。 */
   private fun apply() {
     val s = share ?: return
     if (gate.open == s.receiving) return
     if (gate.open) {
       s.receiving = true
-      gate.visible(true)
-      if (s.reader?.let { it.width == s.width && it.height == s.height } != true) fit(s)
-      s.display?.surface = s.reader?.surface
+      settle(s)
     } else {
       s.receiving = false
+      s.settling = false
       s.display?.surface = null
       forget(s)
     }
@@ -287,7 +317,7 @@ class ScreenCapture(
   private fun resized(s: Share, w: Int, h: Int) {
     s.width = w
     s.height = h
-    if (s.receiving) fit(s) // 見分けている間・受け取っていない間は、次に受け取るときに合わせる
+    if (s.receiving && !s.settling) fit(s) // 見分けている間・受け取っていない間は、次に受け取るときに合わせる
   }
 
   /** 受け口を、いま写しているものの大きさに作り直して付ける。 */
@@ -362,5 +392,8 @@ class ScreenCapture(
   private companion object {
     const val TAG = "yomirin"
     const val CHECK_MS = 50L
+
+    /** 読書アプリが出てくる動きが終わるまで待つ長さ。 */
+    const val SETTLE_MS = 800L
   }
 }

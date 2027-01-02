@@ -39,9 +39,9 @@ internal object ShareTry {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var job: Job? = null
 
-  /** メインスレッドから。試している途中なら、何もしない。 */
+  /** メインスレッドから。試している途中なら、そう言うだけ。 */
   fun start(from: Activity) {
-    if (job?.isActive == true) return
+    if (job?.isActive == true) return say("まだ試している途中(共有の画面でやめたときは、1分ほどで終わる)")
     log.value = ""
     job = scope.launch {
       val shell = from.shell
@@ -55,6 +55,8 @@ internal object ShareTry {
       } finally {
         shell.onFoundForTest = null
         shell.capture.onLookForTry = null
+        // 計測を始められなかったら、許しを持ったまま待たない(計測が終わったときは、もう手放してある)
+        if (runCatching { shell.run { it.live == null } }.getOrDefault(true)) shell.capture.measuring(null)
         say("終わり")
       }
     }
