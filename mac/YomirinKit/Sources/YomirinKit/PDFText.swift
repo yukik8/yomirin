@@ -207,7 +207,8 @@ enum PDFLayout {
     var twin = [Int?](repeating: nil, count: gs.count)
     for (n, g) in gs.enumerated() {
       let b = g.box, x = Int(b.midX / 4), y = Int(b.midY / 4)
-      let dx = min(4, b.width * 0.35), dy = min(4, b.height * 0.35) // 続けて並ぶ同じ字(「ああ」「ll」)は、ほぼ1字分離れている
+      // 続けて並ぶ同じ字(「ああ」「ll」)は、ほぼ1字分離れている。縦書きで横に寝た英字は、細い字でも枠が全角の大きさで返るので、縦は狭く見る
+      let dx = min(4, b.width * 0.35), dy = min(4, b.height * 0.15)
       find: for i in x - 1...x + 1 {
         for j in y - 1...y + 1 {
           twin[n] = cells[Cell(text: g.text, x: i, y: j)]?.first { abs(gs[$0].box.midX - b.midX) < dx && abs(gs[$0].box.midY - b.midY) < dy }
@@ -345,7 +346,7 @@ enum PDFLayout {
     return down > right
   }
 
-  /// ふりがなを外す: 本文の字よりはっきり小さく、本文の字のすぐ脇(縦書きは横・横書きは上下)にある字。
+  /// ふりがなを外す: 本文の字よりはっきり小さく、本文の字のすぐ脇(縦書きは右・横書きは上)にある字。
   /// 列の中に組まれた小さい数字(縦中横)や、離れて並ぶ注は外さない。
   static func dropRuby(_ gs: [Glyph], vertical: Bool) -> (body: [Glyph], ruby: Int) {
     let side = { (g: Glyph) in min(g.box.width, g.box.height) }
@@ -360,7 +361,7 @@ enum PDFLayout {
         continue
       }
       let beside = big.contains { b in
-        let d = vertical ? abs(g.box.midX - b.box.midX) : abs(g.box.midY - b.box.midY)
+        let d = vertical ? g.box.midX - b.box.midX : b.box.midY - g.box.midY // ふりがなは、縦書きでは右・横書きでは上
         // 長いふりがなは、親の字の前後に1字分までかかる
         let along = vertical ? g.box.midY > b.box.minY - em && g.box.midY < b.box.maxY + em : g.box.midX > b.box.minX - em && g.box.midX < b.box.maxX + em
         return along && d > em * 0.55 && d <= em * 0.95

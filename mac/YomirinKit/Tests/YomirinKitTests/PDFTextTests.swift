@@ -271,6 +271,13 @@ struct PDFTextTests {
       MadePDF.put(c, MadePDF.text("古い傘を一本ひろった朝", size: 14), 60, 200, 300, 40)
     }]))
     #expect(p.page.lines.map(\.text) == ["雨の日の駅で", "古い傘を一本ひろった朝"])
+    for gap in stride(from: 0.0, through: 12, by: 1.5) { // 題のすぐ下まで寄せても
+      let p = try await read(MadePDF.make([{ c in
+        MadePDF.put(c, MadePDF.text("雨の日の駅で", size: 32), 60, 150, 300, 60)
+        MadePDF.put(c, MadePDF.text("古い傘を一本ひろった朝", size: 16), 60, 182 + gap, 300, 40)
+      }]))
+      #expect(p.page.lines.map(\.text) == ["雨の日の駅で", "古い傘を一本ひろった朝"], "\(gap)")
+    }
   }
 
   @Test("絵にして読むページでも、注釈の字は本文に入れない")
@@ -318,6 +325,18 @@ struct PDFTextTests {
     let twice = try await read(MadePDF.make([{ c in for k in 0..<2 { MadePDF.put(c, s, 40 + CGFloat(k) * 0.3, 60, 320, 440, vertical: vertical) } }]))
     #expect(twice.page.lines.map(\.text) == once.page.lines.map(\.text))
     #expect(twice.page.lines.map(\.paragraph) == once.page.lines.map(\.paragraph))
+  }
+
+  @Test("縦書きの英語: 続く細い字を、二重の太字とみて削らない。二重に描いたものは1回だけ", arguments: ["HiraMinProN-W3", "HiraginoSans-W3"], [9, 14] as [CGFloat])
+  func boldSideways(_ font: String, _ size: CGFloat) async throws {
+    for line in ["Hello", "Twitter", "https", "illustration", "Wait......", "雨の日のHelloとTwitter"] {
+      let s = NSMutableAttributedString(attributedString: MadePDF.text(line, vertical: true, size: size))
+      s.addAttribute(.font, value: NSFont(name: font, size: size)!, range: NSRange(location: 0, length: s.length))
+      for times in 1...2 {
+        let p = try await read(MadePDF.make([{ c in for k in 0..<times { MadePDF.put(c, s, 40 + CGFloat(k) * 0.3, 60, 320, 440, vertical: true) } }]))
+        #expect(p.page.lines.map(\.text).joined().filter { $0 != " " } == line, "\(times)")
+      }
+    }
   }
 
   @Test("何も無いページは空。範囲の外は nil")
