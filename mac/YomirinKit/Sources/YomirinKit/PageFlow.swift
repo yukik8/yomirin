@@ -125,6 +125,7 @@ public final class PageFlow {
     let last = page >= total
     guard last != atLastPage else { return }
     atLastPage = last
+    watcher.atEnd(last)
     if last {
       AppModel.debug("最後のページに着いた")
       send(session, ["type": "rs_book_end"])
@@ -171,7 +172,7 @@ public final class PageFlow {
     let shot = try? await driver.gate.shoot(b.pass, .whole(pxPerPt: nil))
     // この1枚が、見つけたときのページのものか。撮った直後のコマで見る(本を確かめたあとだと、撮るときだけ次のページで、確かめている間に
     // 戻ったときに、次のページの字を付けてしまう)。めくりを数えるのを遅らせないよう、本の確かめと並べて撮る
-    let still = Task { await watcher.stillShowing(b.pass) }
+    let still = Task { await watcher.stillShowing(b.pass, b.frame) }
     guard driver.gate.isOpen(b.pass) else { return }
     guard let shot, await driver.verify(shot, b.pass) else {
       guard driver.gate.isOpen(b.pass) else { return }
@@ -183,6 +184,16 @@ public final class PageFlow {
     }
     // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
     guard b.layout == layout else { return }
+    // 始めた本だと確かめたのは、この1枚。見つけたコマのほうは、もう閉じた一覧だったかもしれない(Kindle で一覧から注釈の欄を開くと、
+    // 欄だけが先に出た途中の画面が 0.1 秒ほど挟まり、幅も読めない)。ページの番号も前のままなら、まだめくりと決めない。
+    // 次に落ち着いたコマを、前に確かめたページと比べて決める。めくってすぐ戻したときは、コマがふつうのページなので、数える
+    if b.events.contains(.turn), let place, place == seenPlace, watcher.wasList(b.pass, b.frame, samePlace: true, still: await still.value) {
+      guard driver.gate.isOpen(b.pass) else { return }
+      watcher.forget()
+      latest += 1
+      send(b.session, ["type": "rs_page_gone"])
+      return
+    }
     // ページの表示が進んでいれば、同じ位置に同じ字が残るページへのめくりでも、めくり
     let moved = watcher.confirm(b.pass, b.frame) || Self.advanced(seenPlace, place)
     seenPlace = place

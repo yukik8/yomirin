@@ -67,8 +67,6 @@ object PageFrames {
     if (samePage(last, frame, insets)) return false
     // 地の明るさが本と違う(読み終えた画面は本を暗く覆う。後ろの字が透けて、向きでは分からない)
     if (background != null && abs(background(frame) - background) > BACKGROUND_SHIFT) return false
-    // 明るい札が大きく重なると、いちばん多い明るさは本と同じになる。左右の端で見る
-    if (background != null && background >= 128 && isDimmed(frame, background, insets)) return false
     if (vertical != null) textRect(frame, insets)?.let { if (it.sure && it.vertical != vertical) return false }
     return true
   }
@@ -144,24 +142,51 @@ object PageFrames {
     return gone >= 4 && came >= 4
   }
 
-  /**
-   * 本の地([book])を半分ほどの暗さにして覆った画面か(Mac の Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が
-   * 重なるので、画面の左右の端で見る。一覧や目次の端は、本と同じ明るさか、ほとんど黒。端まである挿絵と間違えないよう、端が1色の
-   * ときだけ。
-   */
-  internal fun isDimmed(f: GrayFrame, book: Int, insets: BodyInsets): Boolean {
+  /** 窓の端の、いちばん多い明るさ(同じ数なら暗いほう)と、その割合。 */
+  private class Edge(val level: Int, val share: Double)
+
+  /** 左の端・右の端・上の帯(本文の範囲より上)。 */
+  private fun edges(f: GrayFrame, insets: BodyInsets): List<Edge>? {
     val ys = rows(f, insets)
     val edge = maxOf(2, f.width / 50)
-    if (ys.isEmpty() || f.width <= edge * 4) return false
-    fun dark(xs: IntRange): Boolean {
+    val band = (ys.first / 3) until (ys.first * 3 / 4)
+    if (ys.isEmpty() || band.isEmpty() || f.width <= edge * 4) return null
+    fun most(xs: IntRange, ys: IntRange): Edge {
       val hist = IntArray(256)
       for (y in ys) for (x in xs) hist[f.at(x, y)]++
-      var most = 0
-      for (v in 1..255) if (hist[v] > hist[most]) most = v
-      if (hist[most] * 5 < ys.count() * xs.count() * 4) return false
-      return most.toDouble() / maxOf(1, book).toDouble() in 0.35..0.65
+      var level = 0
+      for (v in 1..255) if (hist[v] > hist[level]) level = v
+      return Edge(level, hist[level].toDouble() / (xs.count() * ys.count()).toDouble())
     }
-    return dark(1..edge) && dark((f.width - 1 - edge)..(f.width - 2))
+    return listOf(most(1..edge, ys), most((f.width - 1 - edge)..(f.width - 2), ys), most(1..(f.width - 2), band))
+  }
+
+  /**
+   * 本のページを半分ほどの暗さにして覆った画面か(Mac の Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が重なるので、
+   * 画面の端で見る。前に確かめたページ([page])の端と比べるので、もともと端が灰色のページとは取り違えない(大きさの違うページとは
+   * 比べず、本の地の明るさ [book] と比べる)。端が1色でなければ違う。前の端がもともと暗ければ、覆われたかは決められないので null
+   * (覆えば必ず暗くなるので、はっきり暗くなっていなければ違う)。[top]: 上の帯も暗くなっていることまで求める。
+   */
+  internal fun isDimmed(f: GrayFrame, page: GrayFrame?, book: Int, insets: BodyInsets, top: Boolean): Boolean? {
+    val now = edges(f, insets) ?: return false
+    val was = page?.takeIf { it.sameSize(f) }?.let { edges(it, insets) }
+    var out: Boolean? = true
+    for (i in 0 until if (top) 3 else 2) {
+      val before = was?.get(i)?.level ?: book
+      if (before < 90) {
+        if (now[i].level.toDouble() > before.toDouble() * 0.65 + 2) out = false else if (out == true) out = null
+      } else if (now[i].share < 0.8 || now[i].level.toDouble() / before.toDouble() !in 0.35..0.65) {
+        out = false
+      }
+    }
+    return out
+  }
+
+  /** 上の帯の明るさが違うか(Mac の Kindle の一覧では、書名の帯が暗い道具の帯に替わる)。 */
+  internal fun topChanged(a: GrayFrame, b: GrayFrame, insets: BodyInsets): Boolean {
+    val was = edges(a, insets) ?: return false
+    val now = edges(b, insets) ?: return false
+    return abs(was[2].level - now[2].level) > BACKGROUND_SHIFT
   }
 
   /** 地の色(コマ全体でいちばん多い明るさ。同じ数なら暗いほう)。 */
