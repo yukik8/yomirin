@@ -82,6 +82,12 @@ def terms_table():
     return json.loads((FIXTURES / "terms.json").read_text(encoding="utf-8"))
 
 
+@pytest.fixture(scope="session")
+def trivia_reply():
+    """うんちくの返事の見本。拡張のテスト(ai.test.mjs)も、この形を受け取れることを確かめる。"""
+    return json.loads((FIXTURES / "trivia-reply.json").read_text(encoding="utf-8"))
+
+
 @pytest.fixture
 def tm_rows():
     """送る行の見本(拡張のテストと同じもの)。"""
