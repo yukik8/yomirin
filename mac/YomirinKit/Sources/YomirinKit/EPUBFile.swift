@@ -37,13 +37,13 @@ public struct EPUBFile: Sendable {
   public init(data: Data) throws {
     let zip = try Zip(data)
     // 鍵: 書体の難読化のほかに何か暗号になっていれば断る。読めない encryption.xml も、鍵とみる
-    guard !["META-INF/rights.xml", "META-INF/sinf.xml"].contains(where: zip.has) else { throw Refused.locked }
+    guard !["META-INF/rights.xml", "META-INF/sinf.xml", "META-INF/license.lcpl"].contains(where: zip.has) else { throw Refused.locked }
     var obfuscated: Set<String> = []
     if zip.has("META-INF/encryption.xml") {
       guard let d = zip.read("META-INF/encryption.xml"), let root = XMLTree.parse(d) else { throw Refused.locked }
       for e in root.all("EncryptedData") {
         guard let how = e.first("EncryptionMethod")?.attributes["Algorithm"], Self.fontOnly.contains(how),
-              let uri = e.first("CipherReference")?.attributes["URI"], let path = Self.resolve(uri, from: "") else { throw Refused.locked }
+              let uri = e.first("CipherReference")?.attributes["URI"], let path = Self.resolve(String(uri.drop { $0 == "/" }), from: "") else { throw Refused.locked }
         obfuscated.insert(path)
       }
     }
@@ -56,7 +56,9 @@ public struct EPUBFile: Sendable {
     for i in package.first("manifest")?.all("item") ?? [] {
       guard let id = i.attributes["id"], let path = i.attributes["href"].flatMap({ Self.resolve($0, from: base) }) else { continue } // 外に置いたものは無いものとする
       byID[id] = path
-      types[path] = i.attributes["media-type"]
+      // 種類の書き漏らしは名前で補う。古い種類(OEB 1)は、中身がふつうの HTML
+      let type = i.attributes["media-type"] ?? ""
+      types[path] = type.isEmpty ? Self.mime(path) : type == "text/x-oeb1-document" ? "text/html" : type
     }
     let spine = package.first("spine")
     let chapters = (spine?.all("itemref") ?? []).filter { $0.attributes["linear"] != "no" }
@@ -241,6 +243,9 @@ final class XMLTree: NSObject, XMLParserDelegate {
 
   static func parse(_ data: Data) -> Node? {
     guard data.count <= sizeLimit else { return nil }
+    // 厳しすぎて読めなくなるものだけ直す: <?xml の前の空行・決まりに無い &nbsp;
+    var data = Data(data.drop { [0x20, 0x09, 0x0A, 0x0D].contains($0) })
+    if data.range(of: Data("&nbsp;".utf8)) != nil, let s = String(data: data, encoding: .utf8) { data = Data(s.replacing("&nbsp;", with: "&#160;").utf8) }
     let p = XMLParser(data: data), t = XMLTree()
     p.shouldProcessNamespaces = true
     p.shouldResolveExternalEntities = false
