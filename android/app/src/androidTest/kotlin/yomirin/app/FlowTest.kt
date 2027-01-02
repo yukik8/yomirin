@@ -148,6 +148,7 @@ class FlowTest {
     tapNotice("終える")
     waitFor("終わる") { current() == null }
     waitFor("重ねる窓が外れる", 18_000) { overlay { !isOpen } }
+    waitFor("記録に書き終わる") { rows("sessions").size > before } // 書いている途中の計測は、もう「無い」と見える
     val s = rows("sessions").also { assertEquals(before + 1, it.size) }.maxBy { it.getLong("started_at") }
     assertEquals(1, s.getInt("escapes"))
     assertEquals("manual", s.getString("reason"))
@@ -286,6 +287,7 @@ class FlowTest {
     assertTrue(main { app.shell.overlay.isVisible })
     assertNull(runBlocking { app.shell.end() })
     waitFor("終えたら窓も無い", 18_000) { overlays() == 0 }
+    waitFor("記録に書き終わる") { rows("sessions").size > before + 1 }
     assertEquals(before + 2, rows("sessions").size)
   }
 
