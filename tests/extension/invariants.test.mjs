@@ -132,7 +132,7 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
     globalThis.chrome = { storage: { local: { get: async () => ({}), set: async () => {} } } };
     globalThis.fetch = async (url, init) => {
       calls.push({ url, init });
-      return { ok: true, json: async () => ({ ok: true, trivia: { text: '話', term: '活動写真館', sure: true } }) };
+      return { ok: true, json: async () => ({ ok: true, trivia: { text: '話', term: '活動写真館' } }) };
     };
     t.after(() => {
       globalThis.fetch = realFetch;
@@ -164,7 +164,7 @@ describe('うんちくのサーバへ送るもの(§11-7)', () => {
     globalThis.chrome = { storage: { local: { get: async () => ({ install_id: 'x' }), set: async () => {} } } };
     globalThis.fetch = async () => {
       called += 1;
-      return { ok: true, json: async () => ({ ok: true, trivia: { text: '話', term: '候補に無い', sure: true } }) };
+      return { ok: true, json: async () => ({ ok: true, trivia: { text: '話', term: '候補に無い' } }) };
     };
     t.after(() => {
       globalThis.fetch = realFetch;
