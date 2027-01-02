@@ -177,6 +177,23 @@ class ShareTest {
     waitFor("めくりに気づく", 4_000) { turns() == before + 1 }
   }
 
+  @Test fun 正しいアプリだと決まる前に2回めくったら_2回とも記録に入る() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    share(whole = false)
+    start()
+    shell.lateForTest = true // 前のアプリを読み直さないので、決まらない
+    waitFor("絵が届く") { shell.capture.seen != null }
+    SystemClock.sleep(3_000) // 始めてすぐの大きな変化は、描き直しとみなして数えない(PageTracker)
+    repeat(2) {
+      ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
+      SystemClock.sleep(2_500)
+    }
+    assertEquals("決まる前に渡した", 0, turns())
+    shell.lateForTest = false
+    waitFor("決まったら渡す") { turns() == 2 }
+    waitFor("2回とも記録に入る", 4_000) { recorded() == 2 }
+  }
+
   /** 本の上の絵の代わりに、画面じゅうを黒く塗る。撮った絵がどれだけ変わるか(0〜1)。 */
   private fun paintChange(): Double {
     main { shell.overlay.send(JSONObject().put("type", "rs_text").put("rect", JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620))) }
