@@ -80,7 +80,7 @@ test('別のセッションへの合図は受けない。頼み・報告・畳�
 });
 
 // 返事を待つ間にめくる(#106)。抽選は必ず当たることにして、返事の届く時をこちらで決める
-async function late(t, turns) {
+async function late(t, turns, { before = () => {}, after = 0, every = 20_000 } = {}) {
   t.after(() => mock.timers.reset());
   t.mock.method(Math, 'random', () => 0);
   const settle = () => new Promise((r) => setImmediate(r));
@@ -92,7 +92,7 @@ async function late(t, turns) {
   });
   await settle();
   const flip = async () => {
-    o.wait(20_000);
+    o.wait(every);
     o.send(turn);
     o.send(page(300));
     await settle();
@@ -102,10 +102,27 @@ async function late(t, turns) {
   o.send(page(300));
   while (asked.length === 0) await flip();
   for (let i = 0; i < turns; i += 1) await flip();
+  before(o);
   asked[0]({ ok: true, trivia: { text: '作りもののうんちく。', term: 'あ' } });
   await settle();
   o.wait(1_000);
-  return o.calls.filter(([m, a]) => m === 'ui.send' && a.event === EventType.HINT_SHOWN && a.payload.hint_id === 'bear_trivia').length;
+  const shown = o.calls.filter(([m, a]) => m === 'ui.send' && a.event === EventType.HINT_SHOWN && a.payload.hint_id === 'bear_trivia');
+  const again = [];
+  for (let i = 0; i < after; i += 1) {
+    await flip();
+    again.push(asked.length - 1);
+  }
+  return { shown: shown.map(([, a]) => a.payload.timing), again };
 }
-test('うんちくの返事を待つ間に1回めくったら、「さっきのページの」として出す', async (t) => assert.equal(await late(t, 1), 1));
-test('うんちくの返事を待つ間に2回めくったら、出さない', async (t) => assert.equal(await late(t, 2), 0));
+test('うんちくの返事を待つ間に1回めくったら、「さっきのページの」として出す', async (t) => assert.deepEqual((await late(t, 1)).shown, ['late']));
+test('うんちくの返事を待つ間に2回めくったら、出さない', async (t) => assert.deepEqual((await late(t, 2)).shown, []));
+test('返事を待つ間に本を離れて戻ったら、出さない', async (t) => {
+  const before = (o) => {
+    o.send({ type: 'rs_visible', on: false });
+    o.wait(3_000);
+    o.send({ type: 'rs_visible', on: true });
+  };
+  assert.deepEqual((await late(t, 1, { before })).shown, []);
+});
+// 抽選から 60 秒、出してから 30 秒のめくり: 抽選から数えていると、ここで次のくまが当たる
+test('遅れて出したあと、次のくままでの 45 秒は、出した時から数える', async (t) => assert.deepEqual((await late(t, 1, { after: 1, every: 30_000 })).again, [0]));
