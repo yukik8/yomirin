@@ -76,6 +76,9 @@ class ScreenCapture(
   /** 全体の共有でも撮るか(テスト用。離れた先の画面が届く形で、撮らないことを確かめる)。 */
   @Volatile internal var takesWholeForTest = false
 
+  /** 共有のしかたを決めるのを待たせる(テスト用。確かめている間に起きることを、間合いに左右されずに試す)。 */
+  @Volatile internal var holdForTest = false
+
   /** 縮める1行ごとに呼ぶ(テスト用。遅い端末の代わりに待たせる)。 */
   @Volatile internal var onRowForTest: (() -> Unit)? = null
 
@@ -88,7 +91,7 @@ class ScreenCapture(
   /** 本人が共有を許した(WatchService が、前面サービスを「画面の共有」の種類にしてから呼ぶ)。 */
   fun granted(projection: MediaProjection) {
     eyes.post {
-      drop()
+      drop(next = true)
       val s = Share(projection, ShareProbe(SystemClock.elapsedRealtime()))
       share = s
       projection.registerCallback(object : MediaProjection.Callback() {
@@ -208,6 +211,10 @@ class ScreenCapture(
    */
   private fun check(s: Share) {
     if (share !== s) return
+    if (holdForTest) {
+      eyes.postDelayed({ check(s) }, CHECK_MS)
+      return
+    }
     s.probe.covered(covered)
     if (covered) ask(s)
     s.probe.step(SystemClock.elapsedRealtime())
@@ -311,8 +318,11 @@ class ScreenCapture(
     seen = null
   }
 
-  /** 共有を手放す。計測は続いていてもよい(時間と離脱だけになる)。 */
-  private fun drop() {
+  /**
+   * 共有を手放す。計測は続いていてもよい(時間と離脱だけになる)。[next]: すぐ次の共有に替える。このときは「共有が終わった」と
+   * 知らせない。知らせは遅れて届くので、次の共有のために前面サービスに付けた種類まで外してしまう。
+   */
+  private fun drop(next: Boolean = false) {
     val s = share ?: return
     share = null
     unlisten()
@@ -322,7 +332,7 @@ class ScreenCapture(
     s.display?.release()
     s.reader?.close()
     runCatching { s.projection.stop() }
-    onSharing(false)
+    if (!next) onSharing(false)
   }
 
   private companion object {

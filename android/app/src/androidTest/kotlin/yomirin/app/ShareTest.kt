@@ -98,6 +98,7 @@ class ShareTest {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
     shell.capture.takesWholeForTest = false
+    shell.capture.holdForTest = false
     shell.capture.shareable = Build.VERSION.SDK_INT >= 35
     sh("cmd statusbar collapse")
     shell.capture.onRowForTest = null
@@ -140,11 +141,21 @@ class ShareTest {
       assertTrue(shell.sharing.value)
       assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
     }
-    if (whole) openPages()
-    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    shareScreenGone()
+    // もう前にあるなら開かない。開き直すと、画面がいったん止まってから戻り、その間の「始める」は断られる
+    if (whole && front() != pages.name) openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
     assertEquals("計測の前に撮った", before to 0, shell.capture.received to pages())
     return answers[0]
   }
+
+  /** 共有の画面が閉じきるまで待つ。閉じる途中で読書アプリを前に出すと、共有の画面がもう1度前に出て、「前にある」と「ない」が行き来する。 */
+  private fun shareScreenGone() = waitFor("共有の画面が閉じる") {
+    main { Stage.entries.filter { it != Stage.DESTROYED }.none { s -> ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(s).any { it is ShareActivity } } }
+  }
+
+  /** 前のアプリを、いま端末に聞き直した答え。見張りの 1 秒ごとの答えは、共有の画面が出る前のものかもしれない。 */
+  private fun front(): String? = runBlocking { shell.poll(); shell.state.value.front }
 
   /** 「読む」と同じ順: 前のアプリを読み直してから始める(飛ばすと、始める前の知らせが遅れて届き、離脱に数える)。 */
   private fun start() = runBlocking {
@@ -426,8 +437,9 @@ class ShareTest {
     val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { shell.checked.collect { told += it } }
     if (pick == null) ask() else ask(pick)
     waitFor("共有のしかたが分かる") { told.isNotEmpty() }
+    shareScreenGone()
     openPages()
-    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    waitFor("読書アプリに戻った") { front() == pages.name }
     start()
     waitFor("違うアプリだと気づいて手放す", 10_000) { !shell.sharing.value }
     SystemClock.sleep(300)
@@ -467,6 +479,7 @@ class ShareTest {
       }
     }
     main { monitor.addLifecycleCallback(watch) }
+    shell.capture.holdForTest = true
     try {
       ask()
       waitFor("ホームを押した") { came.get() >= 3 }
@@ -488,9 +501,9 @@ class ShareTest {
         line.zipWithNext().count { (a, b) -> kotlin.math.abs(a - b) > 0.02 } / line.size.toDouble()
       }
     }
-    SystemClock.sleep(1_500) // 本の画面が描き終わるまで
-    val book = busy()
-    assertTrue("本の画面に字が無い $book", book > 0.01)
+    var book = 0.0
+    waitFor("本の画面に字が出る") { busy().also { book = it } > 0.01 }
+    SystemClock.sleep(500)
     app.startActivity(ShareActivity.intent(app))
     assertNotNull(ui.wait(Until.findObject(By.text("Cancel")), 12_000))
     SystemClock.sleep(1_000)
@@ -504,6 +517,18 @@ class ShareTest {
     share(whole = false)
     waitFor("手放した", 20_000) { !shell.sharing.value }
     notSharingType()
+  }
+
+  @Test fun 共有を持ったまま_もう1度許しても_新しい共有で撮れる() {
+    share(whole = false)
+    // 「終わった」と知らせると、前面サービスから、新しい共有のための種類まで外れる。外れるかは間合いしだいなので、知らせそのものを見る
+    val told = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { shell.sharing.collect { told += it } }
+    share(whole = false)
+    listening.cancel()
+    assertEquals("替えただけなのに、共有が終わったと知らせた", listOf(true), told.toList())
+    assertEquals(0x20, serviceTypes() and 0x20)
+    read()
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {
