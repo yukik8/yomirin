@@ -85,14 +85,13 @@ struct ReadingAppsTests {
   /// 窓の一覧を手で替えられる見張り。窓は全部、番号 7 のアプリのもの
   @MainActor final class Windows {
     let w = FrontWindowWatcher()
-    var open: Set<Int> = [1], front = FrontState.none, app: pid_t = 7, running = true, time = Date(timeIntervalSince1970: 100)
+    var open: Set<Int> = [1], front = FrontState.none, running = true, time = Date(timeIntervalSince1970: 100)
     var closed: [(id: Int, at: TimeInterval)] = [], changes: [Int?] = []
     init() {
       w.exists = { [unowned self] in open.contains($0) }
       w.live = { [unowned self] in front }
       w.owner = { [unowned self] in open.contains($0) ? 7 : nil }
       w.isRunning = { [unowned self] _ in running }
-      w.frontApp = { [unowned self] in app }
       w.now = { [unowned self] in time }
       w.onClosed = { [unowned self] in closed.append(($0, $1.timeIntervalSince1970)) }
       w.onChange = { [unowned self] in changes.append($0.windowID) }
@@ -120,13 +119,25 @@ struct ReadingAppsTests {
     // 本当に閉じた
     for _ in 0..<6 { t.poll(stand, [48]) }
     #expect(t.closed.map(\.id) == [1] && t.closed.map { Int($0.at * 10 + 0.5) } == [1089] && t.changes == [1, 48] && !t.w.isAlive(1))
-    // 消えている間に、ほかのアプリへ行った(離れたことは、すぐ知らせる)
+    // 消えている間に、ほかのアプリへ行った。窓が戻ったら、そこで離れたと知らせる
     t = Windows()
     t.poll(k, [1])
-    t.app = 8
     t.poll(.none, [])
-    #expect(t.changes == [1, nil] && t.closed.isEmpty && !t.w.isAwaited(1) && t.w.isAlive(1))
+    #expect(t.changes == [1] && t.closed.isEmpty && t.w.isAwaited(1) && t.w.isAlive(1))
+    t.poll(.none, [1])
+    #expect(t.changes == [1, nil] && t.closed.isEmpty)
+    // 閉じていたなら、閉じたことが先
+    t = Windows()
+    t.poll(k, [1])
+    for _ in 0..<3 { t.poll(.none, []) }
+    #expect(t.changes == [1] && t.closed.isEmpty)
+    t.w.onChange = { _ in #expect(t.closed.map(\.id) == [1]); t.changes.append(0) }
+    t.poll(.none, [])
+    #expect(t.changes == [1, 0])
     // アプリが終わったら待たない
+    t = Windows()
+    t.poll(k, [1])
+    t.poll(.none, [])
     t.running = false
     #expect(!t.w.isAlive(1))
     t.poll(.none, [])

@@ -83,6 +83,8 @@ public final class AppModel {
     watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
     watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
     watcher.onClosed = { [weak self] id, at in Task { await self?.driver.windowClosed(id, at: at) } }
+    // よみりんの本の窓は、閉じたと窓が知らせるまで、ある(全画面に替える間に、窓の一覧から消えても)
+    watcher.exists = { [weak self] id in self?.books.values.contains { $0.window.windowNumber == id } == true || FrontWindowWatcher.windowExists(id) }
     driver.isAwaited = { [weak self] id in self?.watcher.isAwaited(id) ?? false }
     Task { [weak self] in
       guard let self else { return }

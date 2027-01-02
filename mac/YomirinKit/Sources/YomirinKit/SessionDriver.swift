@@ -72,7 +72,7 @@ public final class SessionDriver {
   public var onLost: (() -> Void)?
   /// ページがめくりの動きの途中か(途中の絵では帯を読めないことがある)。
   public var isMoving: (() -> Bool)?
-  /// その窓が、全画面に替わる途中などで見えないだけか(FrontWindowWatcher.isAwaited)。
+  /// その窓が見えなくなったが、戻るのか閉じたのか、まだ分からないか(FrontWindowWatcher.isAwaited)。
   public var isAwaited: ((Int) -> Bool)?
   /// 帯を読めた(ページ表示)。
   public var onBands: ((BookBands.Info) -> Void)?
@@ -204,7 +204,7 @@ public final class SessionDriver {
   /// at: 閉じた時刻(閉じたと言えるまで待った分を、記録に入れない)
   public func windowClosed(_ id: Int, at: Date = Date()) async {
     if live?.book.windowID == id { stop() }
-    _ = try? await core("onClosed", [id, at.timeIntervalSince1970 * 1000])
+    _ = try? await core("onClosed", [id, (at.timeIntervalSince1970 * 1000).rounded()])
   }
 
   // MARK: 計測の間

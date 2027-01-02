@@ -389,11 +389,13 @@ struct PageFlowTests {
     }
     let s = try await f.r.current()
     #expect((s?["escapes"] as? NSNumber)?.intValue == 0 && s?["state"] as? String == "active")
-    // 本当に閉じたら、終わる
-    for _ in 0..<6 { await see(.none, [], 1) }
+    // 本当に閉じたら、終わる(閉じてすぐほかのアプリへ移った・アプリごと終えた、も同じ)。離脱にはしない
+    await see(.none, [], 0.5)
+    if askedByCore { t.running = false }
+    for _ in 0..<(askedByCore ? 1 : 6) { await see(Rig.chrome("作りものの本B"), [9], 1) }
     #expect(d.live == nil && !d.measuring)
     let rec = try #require(try f.r.rows("sessions").first)
-    #expect(rec["reason"] as? String == "close" && (rec["escapes"] as? NSNumber)?.intValue == 0)
+    #expect(rec["reason"] as? String == "close" && (rec["escapes"] as? NSNumber)?.intValue == 0 && (rec["away_total_ms"] as? NSNumber)?.intValue == 0)
   }
 
   enum NumberOnly: CaseIterable {
