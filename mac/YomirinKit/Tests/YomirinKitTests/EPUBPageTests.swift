@@ -186,6 +186,22 @@ struct EPUBPageTests {
     #expect(try await EPUBPage.open(Hostile(1).find).limit == .seconds(20))
   }
 
+  @Test("時間切れと答えたページは、あとから出てこない")
+  func late() async throws {
+    var cut = 0
+    for ms in [5, 10, 15, 20, 30, 40, 60, 80, 120] {
+      let e = try await EPUBPage.open(Hostile(1).find, limit: .milliseconds(ms))
+      do { try await e.show("text/long.xhtml") } catch {
+        #expect(error as? EPUBPage.Refused == .tooLong)
+        cut += 1
+        let had = try await e.run("return document.querySelectorAll('p').length") as? Int ?? 0 // 途中まで届いた分は、そのまま
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(try await e.run("return document.querySelectorAll('p').length") as? Int ?? 0 == had, "\(ms)")
+      }
+    }
+    #expect(cut > 0)
+  }
+
   @Test("止める決まりを組めなければ、開かない")
   func noRules() async {
     await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{", limit: .seconds(20)) }

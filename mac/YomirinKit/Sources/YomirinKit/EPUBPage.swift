@@ -35,7 +35,8 @@ public final class EPUBPage: NSObject {
 
   nonisolated static let scheme = "yomirin-epub"
 
-  public let view: WKWebView
+  /// 部品の中だけで使う。外から触れると、上の守りを外せてしまう
+  let view: WKWebView
   private let id: String
   private let files: Files
   /// 自分のスクリプトだけが動く、ページから見えない世界
@@ -91,7 +92,9 @@ public final class EPUBPage: NSObject {
       waiting = (n, k)
       Task { [weak self, limit] in
         try? await Task.sleep(for: limit)
-        self?.finish(n, .failure(Refused.tooLong))
+        guard let self, let w = waiting, w.navigation === n else { return }
+        finish(.failure(Refused.tooLong))
+        view.stopLoading() // 止めないと、断ったページがあとから出る
       }
     }
   }
