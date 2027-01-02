@@ -51,12 +51,12 @@ test('記録に残すのは めくりの回数・確率・決まった語の理�
 
 test('作っている間にめくられたうんちく: 1回なら今のページで出し、2回なら捨てる(#106)', () => {
   const { carryTurns } = PAGE_EVENTS.paced;
-  const calm = { carryTurns, item: { bearAt: 1_000, askedAt: 2_000 }, lastBearAt: 1_000, leftAt: 500 };
+  const calm = { carryTurns, item: { bearAt: 1_000 }, lastBearAt: 1_000, leftAt: 500 };
   assert.equal(lateTrivia({ ...calm, turned: 0, free: true }), 'carry');
   assert.equal(lateTrivia({ ...calm, turned: 1, free: true }), 'show');
   assert.equal(lateTrivia({ ...calm, turned: 1, free: false }), 'drop');
   assert.equal(lateTrivia({ ...calm, turned: 2, free: true }), 'drop');
-  // 頼んだあとに、ほかのくま・章や読了の演出が出た/本を離れた
+  // 抽選のあとに、ほかのくま・章や読了の演出が出た/本を離れた
   assert.equal(lateTrivia({ ...calm, turned: 1, free: true, lastBearAt: 2_500 }), 'drop');
   assert.equal(lateTrivia({ ...calm, turned: 1, free: true, leftAt: 2_500 }), 'drop');
 });

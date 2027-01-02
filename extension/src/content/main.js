@@ -1167,11 +1167,10 @@ function schedulePaced(talk, est) {
       return;
     }
     let item = null;
-    const askedAt = Date.now();
     try {
       const res = await chrome.runtime.sendMessage({ type: Msg.TRIVIA_REQUEST, paragraph_text: text });
       if (res?.ok && res.trivia?.text && !shownTrivia.has(res.trivia.text)) {
-        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn, bearAt: mine.bearAt, askedAt };
+        item = { text: res.trivia.text, term: res.trivia.term ?? '', turn: mine.turn, bearAt: mine.bearAt };
       }
     } catch {
       /* SW不在・生成失敗は静かに諦める */
