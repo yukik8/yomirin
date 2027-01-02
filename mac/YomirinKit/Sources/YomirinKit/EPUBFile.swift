@@ -1,5 +1,5 @@
 // 本人が開いた EPUB(zip の束)の、読む順と中身を取る(#75)。ディスクには広げず、頼まれたものだけをメモリの中で広げる。
-// 鍵のかかったものは断り、鍵には触らない。まだ画面にはつないでいない。
+// 鍵のかかったものは断り、鍵には触らない。
 
 import Compression
 import Foundation
@@ -28,11 +28,14 @@ public struct EPUBFile: Sendable {
   /// 難読化された書体(元に戻さず、無いものとする)
   private let obfuscated: Set<String>
 
-  public init(url: URL) throws {
+  public init(url: URL) throws { try self.init(data: Self.read(url)) }
+
+  /// 大きすぎなければ、中身を開く(写さない)
+  static func read(_ url: URL) throws -> Data {
     guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Refused.unreadable }
     guard size <= Zip.fileLimit else { throw Refused.tooLarge }
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { throw Refused.unreadable }
-    try self.init(data: data)
+    return data
   }
 
   public init(data: Data) throws {

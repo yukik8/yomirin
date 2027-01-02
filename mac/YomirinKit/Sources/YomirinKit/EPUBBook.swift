@@ -1,4 +1,4 @@
-// 本人が開いた EPUB を、窓の大きさずつの画面に分けて、絵と字にする(#75)。まだ画面にはつないでいない。
+// 本人が開いた EPUB を、窓の大きさずつの画面に分けて、絵と字にする(#75)。
 // 閉じた窓(EPUBPage)は画面に出さず、作った絵だけを渡す。本の中のリンク・右クリックのメニュー・ドラッグに、本人の操作が届く道を作らない。
 //
 // 章を段に組み、1段 = 1画面として送る。いまいる所は「章と、章の頭からの字の数」で持ち、窓の大きさを替えても同じ所に戻れるようにする。
@@ -39,6 +39,10 @@ public final class EPUBBook {
     case at(Place)
     /// 章の index 枚目(nil なら最後の1枚)
     case page(chapter: Int, index: Int?)
+
+    var chapter: Int { switch self { case .at(let p): p.chapter; case .page(let c, _): c } }
+    /// 章の最後の1枚か
+    var isEnd: Bool { self == .page(chapter: chapter, index: nil) }
   }
 
   public let title: String?
@@ -77,6 +81,11 @@ public final class EPUBBook {
     sizes = [0] + file.chapters.map { sum += max(1, file.size($0) ?? 1); return sum }
   }
 
+  func isLast(chapter c: Int) -> Bool { c == file.chapters.count - 1 }
+
+  /// 閉じた窓を先に作っておく。止める決まりを組めなければ投げる
+  func warm() async throws { _ = try await opened() }
+
   /// s の次(前)の画面。本の端なら nil。
   public func target(after s: Screen) -> Target? {
     s.index + 1 < s.count ? .page(chapter: s.place.chapter, index: s.index + 1) : s.isLast ? nil : .page(chapter: s.place.chapter + 1, index: 0)
@@ -99,7 +108,7 @@ public final class EPUBBook {
   }
 
   private func make(_ t: Target, _ room: CGSize, _ scale: CGFloat) async throws -> Screen {
-    let c = switch t { case .at(let p): p.chapter; case .page(let c, _): c }
+    let c = t.chapter
     precondition(file.chapters.indices.contains(c))
     do {
       return try await draw(t, c, room, scale)
