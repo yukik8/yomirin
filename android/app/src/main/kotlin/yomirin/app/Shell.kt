@@ -38,13 +38,17 @@ import yomirin.shell.BookChoice
 import yomirin.shell.CoreHost
 import yomirin.shell.Front
 import yomirin.shell.FrontRelay
+import yomirin.shell.GrayFrame
+import yomirin.shell.PageFlow
 import yomirin.shell.PageTracker
+import yomirin.shell.ReadPage
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
 import yomirin.shell.ShareProbe
 import yomirin.shell.SessionDriver
 import yomirin.shell.SharedSql
+import yomirin.shell.TextRect
 import yomirin.shell.TouchClock
 import yomirin.shell.UsageFeed
 
@@ -144,10 +148,25 @@ class Shell(private val context: Context) {
   private fun found(session: String, events: List<PageTracker.Event>) {
     debug("画面: ${events.joinToString { it.javaClass.simpleName }}")
     onFoundForTest?.invoke(events)
-    // 正しいアプリだと決まるまでの分は、まとめて届く(PageWatcher)。めくりが2回あれば、2回渡す
-    val turns = events.count { it == PageTracker.Event.Turn }
-    if (turns > 0) scope.launch { repeat(turns) { turned(session) } }
+    scope.launch { flow.take(session, events, cut = null) } // 確かめる手段がまだ無いので、切り抜きも作らない
   }
+
+  /**
+   * 見つけたページを、始めた本のものだと確かめてから渡す所。**確かめる手段がまだ無いので、答えはいつも「分からない」**(#79)。だから
+   * 届くのは、記録に入れるめくりだけ。枠・ページ・字は、ここへは来ない(確かめられるようになったら、本の上の絵へつなぐ)。
+   */
+  private val flow = PageFlow<GrayFrame>(
+    scope, verify = { PageFlow.Seen.UNSURE }, read = { _, _ -> null },
+    object : PageFlow.Out {
+      override suspend fun turned(session: String, sure: Boolean) {
+        this@Shell.turned(session)
+      }
+      override fun text(session: String, rect: TextRect) = Unit
+      override fun page(session: String, page: ReadPage) = Unit
+      override fun gone(session: String) = Unit
+      override fun again() = Unit
+    },
+  )
 
   private suspend fun turned(session: String) = try {
     debug("めくり: ${if (driver.turned(session)) "記録した" else "数えない"}")
@@ -179,6 +198,7 @@ class Shell(private val context: Context) {
       driver.onPrompt = { book -> prompt(book) }
       driver.onMeasuring = { on ->
         beat(on)
+        driver.session.takeIf { on }.let { if (it != null) flow.start(it) else flow.stop() }
         capture.measuring(if (on) driver.session else null)
         publish()
       }
@@ -325,6 +345,7 @@ class Shell(private val context: Context) {
     val reading = known && driver.reading
     val site = (feed.front as? Front.Reading)?.app?.site
     capture.reading(reading, frontReadAt)
+    scope.launch { flow.reading(reading) }
     val overBook = known && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
     main.post {
       touch.show(reading)
@@ -334,6 +355,7 @@ class Shell(private val context: Context) {
 
   private fun hideWindows() = synchronized(placing) {
     capture.reading(false, frontReadAt)
+    scope.launch { flow.reading(false) }
     main.post {
       touch.show(false)
       overlay.follow(false)

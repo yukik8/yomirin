@@ -233,6 +233,20 @@ class ShareTest {
     waitFor("2回とも記録に入る", 4_000) { recorded() == 2 }
   }
 
+  @Test fun 始めてすぐ離れて_1秒より短く戻っても_初めのページを知らせる() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    share(whole = false)
+    start()
+    sh("input keyevent HOME")
+    SystemClock.sleep(300)
+    openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
+    SystemClock.sleep(9_000)
+    assertEquals("初めのページ", 1, pages())
+    val ground = shell.capture.seen?.let { PageFrames.background(it) } ?: 0
+    assertTrue("戻る動きの途中の、暗い絵のまま(地の明るさ $ground)", ground > 200)
+  }
+
   /** 本の上の絵の代わりに、画面じゅうを黒く塗る。撮った絵がどれだけ変わるか(0〜1)。 */
   private fun paintChange(): Double {
     main { shell.overlay.send(JSONObject().put("type", "rs_text").put("rect", JSONObject().put("left", 60).put("top", 140).put("right", 350).put("bottom", 620))) }

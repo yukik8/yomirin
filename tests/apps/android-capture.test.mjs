@@ -35,7 +35,10 @@ test('撮った画面から見つけたことのうち、核に渡すのはめ�
   const source = Object.fromEntries(kotlin);
   const body = (name) => new RegExp(`fun ${name}\\([\\s\\S]*?\\n  \\}`).exec(source['Shell.kt'])[0];
   assert.doesNotMatch(body('found'), /core|overlay|driver/);
-  assert.match(body('found'), /val turns = events\.count \{ it == PageTracker\.Event\.Turn \}\s+if \(turns > 0\) scope\.launch \{ repeat\(turns\) \{ turned\(session\) \} \}/);
+  assert.match(body('found'), /scope\.launch \{ flow\.take\(session, events, cut = null\) \}/);
+  const flow = /private val flow = [\s\S]*?\n  \)/.exec(source['Shell.kt'])[0];
+  assert.match(flow, /verify = \{ PageFlow\.Seen\.UNSURE \}/, '確かめる手段ができるまで、いつも「分からない」');
+  for (const name of ['text', 'page', 'gone', 'again']) assert.match(flow, new RegExp(`fun ${name}\\(.*\\) = Unit`), name);
   assert.doesNotMatch(body('turned'), /core\.|overlay/);
   assert.match(source['Shell.kt'], /args\.optJSONObject\(1\)\?\.takeIf\(driver::forOverlay\)/);
   assert.doesNotMatch(source['Shell.kt'] + source['ScreenCapture.kt'] + source['SessionDriver.kt'], /"rs_page"|"rs_text"/, '本文と枠は、まだ渡さない');
