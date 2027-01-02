@@ -1,5 +1,5 @@
 // 閉じた窓(EPUBPage)で開いた章から、見えている範囲の字を取る(#75)。返す形は、撮って読んだページ(PageReader)と同じ ReadPage。
-// まだ画面にはつないでいない。字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// 字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
 
 import CoreGraphics
 import Foundation
@@ -25,27 +25,12 @@ extension EPUBPage {
     return ReadPage(vertical: vertical, lines: lines, columns: vertical ? lines.count : 0, ruby: out["ruby"] as? Int ?? 0, ms: Int(Date().timeIntervalSince(t0) * 1000))
   }
 
-  /// 自分のスクリプトを動かし、limit までに答えが無ければ tooLong を投げる。動いているスクリプトは止められないので、その窓は開き直す。
+  /// 自分のスクリプトを動かし、limit までに答えが無ければ tooLong、子のプロセスが落ちたら Gone を投げる。動いているスクリプトは止められないので、その窓は開き直す。
   func run(_ script: String, _ arguments: [String: Any] = [:], within limit: Duration) async throws -> Any? {
-    var waiting: CheckedContinuation<Void, any Error>?
-    var answer: Any?
-    try await withCheckedThrowingContinuation { k in
-      waiting = k
-      let timer = Task {
-        try await Task.sleep(for: limit)
-        waiting?.resume(throwing: Refused.tooLong)
-        waiting = nil
-      }
-      Task {
-        do {
-          answer = try await run(script, arguments)
-          waiting?.resume()
-        } catch { waiting?.resume(throwing: error) }
-        waiting = nil
-        timer.cancel()
-      }
-    }
-    return answer
+    struct Answer: @unchecked Sendable { var it: Any? } // 受け渡すのは画面の列の中だけ
+    do {
+      return try await YomirinKit.within(limit, halt: halt) { Answer(it: try await self.run(script, arguments)) }.it
+    } catch is TimedOut { throw Refused.tooLong }
   }
 
   /// 字を1つずつ、組まれた位置と一緒に拾い、行にまとめる。
@@ -76,9 +61,10 @@ extension EPUBPage {
     const boxed = (el) => { while (parentOf(el) && styleOf(el).display === 'contents') el = parentOf(el); return el }
     const shown = (el) => visible(boxed(el), seen) && styleOf(el).visibility === 'visible'
     // 枠の無い字のうち、画面に出ていないもの(代わりの字・欄の中の字・閉じた答え・図の部品・大きさの無い要素の字)。頭の字の飾りになった字は、入れている要素に大きさがある。
-    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(中の幅が 0 で、様式の幅は auto で返る)。幅の無い絵の object は、様式の幅が 0px
+    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(中の幅が 0 で、様式の幅は auto で返る)。幅の無い絵の object は、様式の幅が 0 か、枠線の分だけ(box-sizing: border-box)
+    const noWidth = (s) => parseFloat(s.width) <= parseFloat(s.borderLeftWidth) + parseFloat(s.borderRightWidth) // auto なら false
     const unseen = (el) => {
-      if (spaceOf(el) !== 'http://www.w3.org/1999/xhtml' || (nameOf(el) === 'object' && (innerOf(el) > 0 || styleOf(el).width === '0px')) || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
+      if (spaceOf(el) !== 'http://www.w3.org/1999/xhtml' || (nameOf(el) === 'object' && (innerOf(el) > 0 || noWidth(styleOf(el)))) || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
       const b = boxOf(boxed(el))
       if (!(b.width > 0 || b.height > 0)) return true
       for (let e = el; e; e = parentOf(e)) if (styleOf(e).contentVisibility === 'hidden' && styleOf(e).display !== 'inline') return true

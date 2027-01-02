@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       i.isEnabled = false
     }
     if let book = model.frontBook { menu.addItem(book.directionItem()) }
-    menu.addItem(withTitle: "PDF を開く…", action: #selector(openBook), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "PDF・EPUB を開く…", action: #selector(openBook), keyEquivalent: "").target = self
     menu.addItem(.separator())
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
     menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
@@ -139,8 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func openBook() {
     NSApp.activate()
     let panel = NSOpenPanel()
-    panel.message = "読む PDF を選んでください"
-    panel.allowedContentTypes = [.pdf]
+    panel.message = "読む PDF か EPUB を選んでください"
+    panel.allowedContentTypes = [.pdf, .epub]
     panel.allowsMultipleSelection = false
     guard panel.runModal() == .OK, let url = panel.url, let model else { return }
     Task {
