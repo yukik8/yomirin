@@ -8,6 +8,7 @@
 //   記憶層(v5): marks(本人が残した主張) / memory_items(思い出す項目と FSRS の状態) /
 //           recalls(想起の記録・append-only)
 
+import { TM_FORGET_KEY } from '../core/config.js';
 import { STATE_KEY, withDefaults } from '../core/state.js';
 
 const DB_NAME = 'reading-scaffold';
@@ -333,5 +334,7 @@ export async function wipeAll() {
     await run(store, 'readwrite', (s) => s.clear());
   }
   await chrome.storage.session.clear();
-  await chrome.storage.local.clear();
+  // サーバの行を消してほしい ID だけは残す(消すと、サーバに送った要約を消しにいけなくなる)
+  const keys = Object.keys(await chrome.storage.local.get(null));
+  await chrome.storage.local.remove(keys.filter((k) => k !== TM_FORGET_KEY));
 }

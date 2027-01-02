@@ -87,8 +87,10 @@ describe('記録の表(IndexedDB と同じ振る舞い)', () => {
     await kv.remove('a');
     assert.deepEqual(await kv.get(['a', 'b']), { b: { x: [1, 2] } });
     await db.putSession({ session_id: 's', read_ms: 1 });
+    await kv.set({ telemetry_forget: ['id'], telemetry_id: 'id' });
     await db.wipeAll();
-    assert.deepEqual(await kv.get(null), {});
+    // サーバの行を消してほしい ID だけは残す(無くすと、消しにいけない)
+    assert.deepEqual(await kv.get(null), { telemetry_forget: ['id'] });
     assert.deepEqual(await db.getAllSessions(), []);
   });
 });

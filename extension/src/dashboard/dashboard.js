@@ -53,7 +53,8 @@ import { buildDue, recordRecall, buildRetention } from '../core/memory.js';
 
 const $ = (id) => document.getElementById(id);
 
-function send(type, extra = {}) {
+// async: 送る口がその場で投げても、必ず Promise の失敗として返す
+async function send(type, extra = {}) {
   return ports.ui.send({ type, ...extra });
 }
 
@@ -712,12 +713,14 @@ function telemetryStatus(text) {
 $('tm-forget').addEventListener('click', async () => {
   if (!confirm('よみりんのサーバに送った使われ方の要約を消します。この端末の記録は消えません。')) return;
   $('tm-forget').disabled = true;
+  $('wipe').disabled = true;
   const res = await send(Msg.FORGET_TELEMETRY).catch(() => null);
   $('tm-forget').disabled = false;
+  $('wipe').disabled = false;
   telemetryStatus(
     res?.deleted
       ? '送った使われ方の要約を消しました。'
-      : 'いまはサーバに届かず、消せませんでした。次にブラウザを起動したときなどに、もう一度消しにいきます。',
+      : 'いまはサーバに届かず、消せませんでした。次によみりんが起動したときなどに、もう一度消しにいきます。',
   );
 });
 
@@ -797,9 +800,11 @@ $('wipe').addEventListener('click', async () => {
   if (!confirm('計測・読書メモリ・クイズ・θの状態をすべて消します。サーバに送った使われ方の要約も消します。元に戻せません。')) return;
   if (!confirm('本当に消しますか?(エクスポートしていない記録は失われます)')) return;
   $('wipe').disabled = true;
-  telemetryStatus('');
+  $('tm-forget').disabled = true; // 続けて押すと、消しきれなかった知らせが上書きされる
+  telemetryStatus('消しています…');
   const res = await send(Msg.WIPE_ALL).catch(() => null);
   $('wipe').disabled = false;
+  $('tm-forget').disabled = false;
   // 先に伝える。記録の置き場が壊れていると、下の描き直しも失敗しうる
   telemetryStatus(wipeStatus(res));
   await refreshTelemetryUI();

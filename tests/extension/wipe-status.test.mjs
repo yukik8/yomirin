@@ -17,9 +17,28 @@ test('端末の記録は消えて、サーバに届かなかっただけなら�
   assert.equal(wipeStatus({ ok: true, deleted: true }), '');
 });
 
-test('ダッシュボードは、例外を受け止めて、描き直す前に伝える', () => {
+test('ダッシュボード: どの失敗でも伝え、ボタンは戻る。描き直しが失敗しても、伝えたあと', async () => {
   const src = readFileSync(new URL('../../extension/src/dashboard/dashboard.js', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf("$('wipe').addEventListener"));
-  const order = ['send(Msg.WIPE_ALL).catch(() => null)', 'telemetryStatus(wipeStatus(res))', 'await render()'].map((s) => body.indexOf(s));
-  assert.ok(order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2], String(order));
+  const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)) + to.length);
+  const code = `${cut('async function send(', '\n}')}\n${cut("$('wipe').addEventListener", '\n});')}`;
+  for (const [answer, want] of [
+    [() => { throw new Error('その場で投げる'); }, /消しきれませんでした/],
+    [async () => { throw new Error('あとで失敗する'); }, /消しきれませんでした/],
+    [async () => ({ ok: false }), /消しきれませんでした/],
+    [async () => undefined, /消しきれませんでした/],
+    [async () => ({ ok: true, deleted: false }), /この端末の記録は消しました/],
+    [async () => ({ ok: true, deleted: true }), /^$/],
+  ]) {
+    const els = { wipe: { addEventListener: (_, f) => (els.wipe.click = f) }, 'tm-forget': {} };
+    const said = [];
+    const during = [];
+    const send = () => (during.push(els.wipe.disabled, els['tm-forget'].disabled), answer());
+    new Function('$', 'confirm', 'ports', 'Msg', 'telemetryStatus', 'wipeStatus', 'refreshTelemetryUI', 'render', code)(
+      (id) => els[id], () => true, { ui: { send } }, {}, (s) => said.push(s), wipeStatus, async () => {}, async () => { throw new Error('描き直せない'); },
+    );
+    await els.wipe.click().catch(() => {});
+    assert.match(said.at(-1), want);
+    assert.deepEqual(during, [true, true], '消している間は、どちらのボタンも押せない');
+    assert.deepEqual([els.wipe.disabled, els['tm-forget'].disabled], [false, false]);
+  }
 });
