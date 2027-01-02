@@ -26,7 +26,7 @@ import { Msg, EventType, SessionState } from '../../../extension/src/core/events
 import { THETA_MAX, READING_FX, PAGE_EVENTS, PACE, EFFECT_TIERS, DIFFICULTY, turnFxMode } from '../../../extension/src/core/config.js';
 import { countWords } from '../../../extension/src/content/book-text.js';
 import { difficultyOf } from '../../../extension/src/content/difficulty.js';
-import { lateTrivia, quizOdds } from '../../../extension/src/content/draw.js';
+import { quizOdds } from '../../../extension/src/content/draw.js';
 import { pickHint } from '../../../extension/src/content/hints.js';
 import { parsePage } from './page.js';
 import { Paint, clearSprites, staticSprite } from '../../../extension/src/content/paint.js';
@@ -595,23 +595,6 @@ function pacedFireAt(words, total, est) {
   return pageStartedAt + ms;
 }
 
-/** 作っている間に予定が替わったうんちく。1回めくられただけなら「さっきのページの」として出す(#106)。 */
-function lateItem(item) {
-  const fate = () => {
-    const now = Date.now();
-    const free =
-      !paced && !stopped && !stage.modalOpen && !pageHidden && now >= macroUntil && now - lastQuizAt >= PAGE_EVENTS.afterQuizMs;
-    return lateTrivia({ turned: pageTurns - item.turn, carryTurns: PACED.carryTurns, free });
-  };
-  if (fate() === 'carry') {
-    carry = item;
-    return;
-  }
-  setTimeout(() => {
-    if (fate() === 'show') showTrivia(item, { from: 'prev', side: bearSide(null) });
-  }, PAGE_EVENTS.delayMs);
-}
-
 function cancelPaced() {
   if (paced?.timer) clearTimeout(paced.timer);
   paced = null;
@@ -665,7 +648,7 @@ function schedulePaced(talk, est) {
     }
     if (!item || stopped) return;
     if (paced !== mine) {
-      lateItem(item);
+      carry = item; // 作っている間にめくられた
       return;
     }
     const { words } = wordsUntil(item.term);

@@ -19,15 +19,3 @@ export function quizOdds(s) {
   if (s.sinceQuizMs < s.minGapMs) return { p: 0, why: 'gap' };
   return { p: Math.min(1, s.maxP * s.scale), why: null };
 }
-
-/**
- * 作っている間にめくられたうんちくをどうするか(#106)。そのめくりの抽選はもう済んでいるので、次のめくりまで
- * 持ち越すと「さっきのページ」でなくなる。1回だけめくられたのなら、いま出す。
- * @param {{ turned: number, carryTurns: number, free: boolean }} s
- *   turned: 頼んでからのめくりの回数 / free: いま出してよいか(ほかの演出・クイズの直後・離脱中でない)
- * @returns {'carry'|'show'|'drop'}
- */
-export function lateTrivia(s) {
-  if (s.turned < 1) return 'carry';
-  return s.free && s.turned <= s.carryTurns ? 'show' : 'drop';
-}

@@ -15,7 +15,7 @@ const dom = () => {
 };
 
 let n = 0;
-async function open(sid, { theta = 0, state = {}, reply = () => ({}) } = {}) {
+async function open(sid, { theta = 0 } = {}) {
   mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 });
   const calls = [];
   for (const k of ['document', 'matchMedia', 'requestAnimationFrame', 'cancelAnimationFrame', 'removeEventListener', 'Image', 'getComputedStyle', 'ResizeObserver', 'addEventListener']) globalThis[k] = dom();
@@ -25,8 +25,8 @@ async function open(sid, { theta = 0, state = {}, reply = () => ({}) } = {}) {
   globalThis.__native = {
     call: async (method, ...args) => {
       calls.push([method, ...args]);
-      if (args[0]?.type === Msg.GET_STATUS) return { ok: true, session: { state: 'active', theta }, state };
-      return reply(args[0]);
+      if (args[0]?.type === Msg.GET_STATUS) return { ok: true, session: { state: 'active', theta }, state: {} };
+      return {};
     },
   };
   await import(`../../apps/shared/overlay/overlay.js?n=${(n += 1)}`);
@@ -78,34 +78,3 @@ test('別のセッションへの合図は受けない。頼み・報告・畳�
   assert.deepEqual(o.calls.find(([m]) => m === 'overlay.done'), ['overlay.done', 's1']);
   assert.ok(o.calls.filter(([m]) => m === 'ui.send').every((c) => c[2] === 's1'));
 });
-
-// 返事を待つ間にめくる(#106)。抽選は必ず当たることにして、返事の届く時をこちらで決める
-async function late(t, turns) {
-  t.after(() => mock.timers.reset());
-  t.mock.method(Math, 'random', () => 0);
-  const settle = () => new Promise((r) => setImmediate(r));
-  const asked = [];
-  const o = await open('s1', {
-    theta: 8,
-    state: { pace: { wpm: 600, cv: 0.2, pages: 6 } },
-    reply: (m) => (m?.type === Msg.TRIVIA_REQUEST ? new Promise((r) => asked.push(r)) : {}),
-  });
-  await settle();
-  const flip = async () => {
-    o.wait(20_000);
-    o.send(turn);
-    o.send(page(300));
-    await settle();
-    o.wait(200);
-    await settle();
-  };
-  o.send(page(300));
-  while (asked.length === 0) await flip();
-  for (let i = 0; i < turns; i += 1) await flip();
-  asked[0]({ ok: true, trivia: { text: '作りもののうんちく。', term: 'あ' } });
-  await settle();
-  o.wait(1_000);
-  return o.calls.filter(([m, a]) => m === 'ui.send' && a.event === EventType.HINT_SHOWN && a.payload.hint_id === 'bear_trivia').length;
-}
-test('うんちくの返事を待つ間に1回めくったら、「さっきのページの」として出す', async (t) => assert.equal(await late(t, 1), 1));
-test('うんちくの返事を待つ間に2回めくったら、出さない', async (t) => assert.equal(await late(t, 2), 0));

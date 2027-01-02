@@ -154,7 +154,7 @@ for (const [name, stop] of [
 
 test('返事を待つ間に終わったら、うんちくも問いの答えも渡さず、問いを残さない', async () => {
   for (const [type, extra, reply] of [
-    [Msg.TRIVIA_REQUEST, { paragraph_text: `活動写真館と電気ブラン。${TEXT}` }, (n) => ({ ok: true, trivia: { term: JSON.parse(n.sent[0][1]).terms[0], text: '作りもののうんちく。' } })],
+    [Msg.TRIVIA_REQUEST, { paragraph_text: `活動写真館と電気ブラン。${TEXT}` }, (n) => ({ ok: true, trivia: { term: JSON.parse(n.sent[0][1]).terms[0], text: '作りもののうんちく。', sure: true } })],
     [Msg.ASK_REQUEST, { question: '作りものの問い', selection: '作りもの' }, () => ({ ok: true, answer: '作りものの答え' })],
   ]) {
     for (const stop of [null, (app) => app.end()]) {

@@ -1,5 +1,6 @@
 // 本人が開いた PDF から、撮らずに字を取る(#75)。返す形は、撮って読んだページ(PageReader)と同じ ReadPage。
-// まだ画面にはつないでいない。自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// まだ計測にはつないでいない。自分では何も開かず、字は呼んだ側に返すだけ(ファイルにも記録にもサーバにも出さない)。
+// 字の多いページでは 0.5 秒ほどかかるので、画面の列の外(この actor の中)で動く。PDFDocument は外へ出さず、ほかと分け合わない。
 //
 // 横書きは PDFKit の行の順のまま。縦書きは、PDFKit が左の列から1字ずつ改行して返すので、字の枠の位置から並べ直す(PDFLayout)。
 // 字の入っていないページ(スキャン)は、ページを絵にして PageReader で読む。絵はメモリの中だけ。
@@ -8,8 +9,7 @@ import CoreGraphics
 import Foundation
 import PDFKit
 
-@MainActor
-public final class PDFText {
+public actor PDFText {
   public enum Refused: Error, Equatable {
     /// PDF として読めない
     case unreadable
@@ -35,23 +35,45 @@ public final class PDFText {
   /// 隣のページと柱を比べるための、上下の端の字
   private var edges: [Int: [PDFLayout.Edge]] = [:]
 
-  public convenience init(url: URL) throws {
-    guard let d = PDFDocument(url: url) else { throw Refused.unreadable }
-    try self.init(d)
+  public init(data: Data) throws {
+    document = try Self.open(data)
+    count = document.pageCount
   }
 
-  public convenience init(data: Data) throws {
+  /// 開く。合言葉の要るものと、写しを禁じたものは断る。
+  static func open(_ data: Data) throws -> PDFDocument {
     guard let d = PDFDocument(data: data) else { throw Refused.unreadable }
-    try self.init(d)
-  }
-
-  private init(_ d: PDFDocument) throws {
     if d.isLocked { throw Refused.locked }
     guard d.allowsCopying else { throw Refused.copyForbidden }
-    document = d
+    return d
   }
 
-  public var count: Int { document.pageCount }
+  public nonisolated let count: Int
+
+  /// 右へめくって戻る本(縦書き)か。右開きと書かれていればそれ、無ければ、はじめのほうで字の向きが分かるページから決める。
+  /// 分からなければ nil。文字認識はしない。
+  public func rightToLeft() -> Bool? {
+    if let c = document.documentRef?.catalog {
+      var v: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?
+      if CGPDFDictionaryGetDictionary(c, "ViewerPreferences", &v), let v, CGPDFDictionaryGetName(v, "Direction", &name), let name, String(cString: name) == "R2L" { return true }
+    }
+    for i in 0..<min(count, 20) {
+      guard !Task.isCancelled, let p = pdfPage(i) else { return nil }
+      let size = Self.size(p), body = PDFLayout.body(Self.glyphs(p), size: size, near: []).body
+      if PDFLayout.isReadable(body) {
+        if body.count >= 60 { return PDFLayout.page(body, rest: []).vertical } // 扉や題だけのページでは決めない
+      } else if Self.isSane(size), let f = Self.rough(p, size), let t = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)), t.sure {
+        return t.vertical
+      }
+    }
+    return nil
+  }
+
+  /// 字の向きを見るための、粗い絵
+  private static func rough(_ p: PDFPage, _ size: CGSize) -> GrayFrame? {
+    let scale = min(1, 600 / max(size.width, size.height))
+    return image(p, size, scale: scale).flatMap { PageFrames.gray($0, scale: scale) }
+  }
 
   /// i 枚目(0 から)を読む。範囲の外なら nil。
   public func page(_ i: Int) async throws -> Page? {
@@ -65,7 +87,7 @@ public final class PDFText {
       page.ms = Int(Date().timeIntervalSince(t0) * 1000)
       return Page(number: i + 1, total: count, printed: printed, source: .text, page: page)
     }
-    var read = try await Self.readImage(p)
+    var read = try await readImage(p)
     let seen = PDFLayout.dropNumbers(&read, size: size)
     return Page(number: i + 1, total: count, printed: printed ?? seen, source: .image, page: read)
   }
@@ -123,17 +145,17 @@ public final class PDFText {
   }
 
   /// ページを絵にして、いまの読み取りで読む。
-  private static func readImage(_ p: PDFPage) async throws -> ReadPage {
-    let size = size(p), long = max(size.width, size.height)
-    guard isSane(size) else { return ReadPage(vertical: false, lines: []) }
-    let scale = imageScale(size)
+  private func readImage(_ p: PDFPage) async throws -> ReadPage {
+    let size = Self.size(p), long = max(size.width, size.height)
+    guard Self.isSane(size) else { return ReadPage(vertical: false, lines: []) }
+    let scale = Self.imageScale(size)
     // 上限で粗くなった絵を、そのまま渡すと読む前に広げ直される(Shot.enlarged)。k 倍に縮めた紙のページとして読み、箱だけを戻す
     let k = min(1, scale / Shot.readable), paper = CGSize(width: size.width * k, height: size.height * k)
     // 本文の枠と書き方は、撮ったコマと同じくらいの粗さで見る(列の間の数え方がそれに合わせてある)
     let rough = min(1, 600 / long)
-    guard let small = image(p, size, scale: rough), let f = PageFrames.gray(small, scale: rough / k),
+    guard let small = Self.image(p, size, scale: rough), let f = PageFrames.gray(small, scale: rough / k),
           let text = PageFrames.textRect(f, insets: BodyInsets(top: 0, bottom: 0)) else { return ReadPage(vertical: false, lines: []) }
-    guard let big = image(p, size, scale: scale) else { return ReadPage(vertical: text.vertical, lines: []) }
+    guard let big = Self.image(p, size, scale: scale) else { return ReadPage(vertical: text.vertical, lines: []) }
     var page = try await PageReader.read(Shot(image: big, window: paper, rect: CGRect(origin: .zero, size: paper), scale: scale / k), text: text)
     if k < 1 {
       for i in page.lines.indices {
@@ -144,7 +166,8 @@ public final class PDFText {
     return page
   }
 
-  private static func image(_ p: PDFPage, _ size: CGSize, scale: CGFloat) -> CGImage? {
+  /// notes: 注釈(線・書き込み)も描くか
+  static func image(_ p: PDFPage, _ size: CGSize, scale: CGFloat, notes: Bool = false) -> CGImage? {
     let w = max(1, Int(size.width * scale)), h = max(1, Int(size.height * scale))
     guard let c = CGContext(
       data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -154,7 +177,7 @@ public final class PDFText {
     c.fill(CGRect(x: 0, y: 0, width: w, height: h))
     c.interpolationQuality = .high
     c.scaleBy(x: scale, y: scale)
-    p.displaysAnnotations = false // 本人やほかの人が書き足した注釈の字を、本文に入れない
+    p.displaysAnnotations = notes // 字を読むときは、本人やほかの人が書き足した注釈の字を入れない
     p.draw(with: .cropBox, to: c)
     return c.makeImage()
   }
