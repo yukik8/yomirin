@@ -81,4 +81,22 @@ struct ReadingAppsTests {
     #expect(pages.count == 1)
     #expect((pages.first?["total_read_ms"] as? NSNumber)?.intValue == 40_000)
   }
+
+  @Test("前の窓を選ぶとき、透明な窓と低い窓を飛ばす(全画面の Kindle は、高さ 32pt の透明な帯を本の窓より手前に持つ)")
+  @MainActor func fullScreen() {
+    func w(_ id: Int, pid: pid_t = 7, height: Double, alpha: Double? = 1, layer: Int = 0) -> [String: Any] {
+      var d: [String: Any] = ["kCGWindowNumber": id, "kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": ["X": 0.0, "Y": 0.0, "Width": 1512.0, "Height": height]]
+      d["kCGWindowAlpha"] = alpha
+      return d
+    }
+    func id(_ list: [[String: Any]]) -> Int? { FrontWindowWatcher.main(of: 7, in: list)?["kCGWindowNumber"] as? Int }
+    let book = w(1, height: 949), other = w(2, height: 600)
+    #expect(id([w(9, height: 32, alpha: 0), book, other]) == 1)
+    #expect(id([w(9, height: 32), book]) == 1)
+    #expect(id([w(9, height: 949, alpha: 0), book]) == 1)
+    #expect(id([w(9, pid: 8, height: 900), w(8, height: 900, layer: 25), book]) == 1)
+    #expect(id([other, book]) == 2) // いちばん手前
+    #expect(id([w(1, height: 400, alpha: nil)]) == 1)
+    #expect(id([w(9, height: 32, alpha: 0)]) == nil && id([]) == nil)
+  }
 }

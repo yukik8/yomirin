@@ -173,6 +173,7 @@ public struct LiveScreen: ScreenSource {
     config.width = max(1, Int(rect.width * scale))
     config.height = max(1, Int(rect.height * scale))
     config.showsCursor = false
+    config.includeChildWindows = false // 全画面の Kindle は上の帯の窓を子に持つ。一緒に撮ると、中身がその分だけ下へずれる
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     return Shot(image: image, window: size, rect: rect, scale: scale)
   }

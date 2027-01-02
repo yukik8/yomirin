@@ -57,11 +57,8 @@ public final class FrontWindowWatcher {
   static func frontWindow() -> Front? {
     guard let running = NSWorkspace.shared.frontmostApplication,
           let app = ReadingApps.app(bundleID: running.bundleIdentifier) else { return nil }
-    // 画面の上の窓は手前から順に並ぶ。前のアプリのいちばん手前のふつうの窓(layer 0)を見る
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    guard let w = list.first(where: {
-      ($0[kCGWindowOwnerPID as String] as? pid_t) == running.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
-    }) else { return nil }
+    guard let w = main(of: running.processIdentifier, in: list) else { return nil }
     return Front(
       app: app,
       bundleID: running.bundleIdentifier,
@@ -69,6 +66,18 @@ public final class FrontWindowWatcher {
       id: w[kCGWindowNumber as String] as? Int ?? 0,
       bounds: bounds(of: w)
     )
+  }
+
+  /// 本が開いている窓とみる、いちばん低い高さ(pt)
+  static let minHeight: CGFloat = 200
+
+  /// 画面の上の窓(手前から順)のうち、そのアプリのいちばん手前のふつうの窓(layer 0)。
+  /// 全画面のアプリは、上の帯だけの透明な窓を本の窓より手前に持つ(Kindle は高さ 32pt)ので、見えない窓と低い窓は飛ばす。
+  static func main(of pid: pid_t, in list: [[String: Any]]) -> [String: Any]? {
+    list.first {
+      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        && ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0 && bounds(of: $0).height >= minHeight
+    }
   }
 
   /// いまの前の窓。窓の題だけで見分け、何も撮らない。
