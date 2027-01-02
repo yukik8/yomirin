@@ -13,8 +13,8 @@ public final class FrontWindowWatcher {
   public var onChange: ((FrontState) -> Void)?
   /// 1 秒ごとの見回りのたびに呼ぶ(計測中の本を確かめ直すきっかけ)。
   public var onPoll: (() -> Void)?
-  /// 見ていた本の窓が消えた(閉じた)。
-  public var onClosed: ((Int) -> Void)?
+  /// 見ていた本の窓が閉じた(窓と、消えた時刻)。
+  public var onClosed: ((Int, Date) -> Void)?
 
   /// 前の窓の見方(よみりんの本の窓は、アプリの側で足す)
   public var live: () -> FrontState = { FrontWindowWatcher.liveFront() }
@@ -23,6 +23,15 @@ public final class FrontWindowWatcher {
   private var observer: NSObjectProtocol?
   private var last: FrontState?
   private var known: Set<Int> = []
+  /// 窓がまだあるか(よみりんの本の窓は、アプリの側で足す)
+  var exists: @MainActor (Int) -> Bool = FrontWindowWatcher.windowExists
+  /// 窓を持つアプリ・そのアプリが動いているか・いま(変えるのはテストだけ)
+  var owner: @MainActor (Int) -> pid_t? = { FrontWindowWatcher.owner(ofWindow: $0)?.processIdentifier }
+  var isRunning: @MainActor (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.isTerminated == false }
+  var now: @MainActor () -> Date = { Date() }
+  private var owners: [Int: pid_t] = [:]
+  /// 見えなくなった窓と、それに気づいた時刻
+  private var missing: [Int: Date] = [:]
 
   public init() {}
 
@@ -57,11 +66,8 @@ public final class FrontWindowWatcher {
   static func frontWindow() -> Front? {
     guard let running = NSWorkspace.shared.frontmostApplication,
           let app = ReadingApps.app(bundleID: running.bundleIdentifier) else { return nil }
-    // 画面の上の窓は手前から順に並ぶ。前のアプリのいちばん手前のふつうの窓(layer 0)を見る
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    guard let w = list.first(where: {
-      ($0[kCGWindowOwnerPID as String] as? pid_t) == running.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
-    }) else { return nil }
+    guard let w = main(of: running.processIdentifier, in: list) else { return nil }
     return Front(
       app: app,
       bundleID: running.bundleIdentifier,
@@ -69,6 +75,18 @@ public final class FrontWindowWatcher {
       id: w[kCGWindowNumber as String] as? Int ?? 0,
       bounds: bounds(of: w)
     )
+  }
+
+  /// 本が開いている窓とみる、いちばん低い高さ(pt)
+  static let minHeight: CGFloat = 200
+
+  /// 画面の上の窓(手前から順)のうち、そのアプリのいちばん手前のふつうの窓(layer 0)。
+  /// 全画面のアプリは、上の帯だけの透明な窓を本の窓より手前に持つ(Kindle は高さ 32pt)ので、見えない窓と低い窓は飛ばす。
+  static func main(of pid: pid_t, in list: [[String: Any]]) -> [String: Any]? {
+    list.first {
+      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        && ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0 && bounds(of: $0).height >= minHeight
+    }
   }
 
   /// いまの前の窓。窓の題だけで見分け、何も撮らない。
@@ -86,6 +104,39 @@ public final class FrontWindowWatcher {
     return !list.isEmpty
   }
 
+  /// その窓を持つアプリ
+  static func owner(ofWindow id: Int) -> NSRunningApplication? {
+    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]] ?? []
+    return (list.first?[kCGWindowOwnerPID as String] as? pid_t).flatMap { NSRunningApplication(processIdentifier: $0) }
+  }
+
+  private func seen(_ id: Int) {
+    missing[id] = nil
+    if owners[id] == nil { owners[id] = owner(id) }
+  }
+
+  /// 見えなくなった窓を、閉じたとみるまでの秒。全画面に替える・戻す間、本の窓は 0.6 秒ほど窓の一覧からも消え、同じ番号で戻る
+  static let grace: TimeInterval = 3
+
+  /// 窓が閉じたなら、消えたのに気づいた時刻。まだあるか、戻るかもしれない間は nil。
+  /// アプリが終わったときと、よみりんの窓(閉じたことは窓が直に知らせる)は、待たない。
+  private func closedAt(_ id: Int) -> Date? {
+    guard !exists(id) else {
+      seen(id)
+      return nil
+    }
+    let t = now(), since = missing[id] ?? t
+    missing[id] = since
+    guard let pid = owners[id], pid != getpid(), isRunning(pid), t.timeIntervalSince(since) < Self.grace else { return since }
+    return nil
+  }
+
+  /// 本の窓がまだあるか(いま見えなくても、戻るかもしれない間は、あるとする)。
+  func isAlive(_ id: Int) -> Bool { closedAt(id) == nil }
+
+  /// その窓が見えなくなったが、戻るのか閉じたのか、まだ分からないか
+  func isAwaited(_ id: Int) -> Bool { closedAt(id) == nil && missing[id] != nil }
+
   /// その窓のいまの位置(画面の座標・左上が原点)。無ければ nil。
   public static func bounds(ofWindow id: Int) -> CGRect? {
     let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]] ?? []
@@ -100,13 +151,21 @@ public final class FrontWindowWatcher {
   /// 見回る(1 秒ごと・前のアプリが替わったとき・よみりんの本の窓が前に来たとき)。
   func poll() {
     let now = live()
-    if let id = now.windowID { known.insert(id) }
-    for id in known where id != now.windowID && !Self.windowExists(id) {
+    let awaited = last?.windowID.map { $0 != now.windowID && isAwaited($0) } ?? false
+    if !awaited, let id = now.windowID {
+      known.insert(id)
+      seen(id)
+    }
+    for id in known where id != now.windowID {
+      guard let at = closedAt(id) else { continue }
       known.remove(id)
-      onClosed?(id)
+      (owners[id], missing[id]) = (nil, nil)
+      onClosed?(id, at)
     }
     // 同じ窓・同じ書名なら知らせない(位置が動いただけは重ねる窓が追う)
-    if !(last?.same(as: now) ?? false) {
+    // 見えなくなった窓を待っている間は、前に出たのが仮の窓でも、ほかのアプリでも知らせない。閉じてすぐほかのアプリへ移ったのを、
+    // 離脱に数えないため。窓が戻ったら、そこで離れたと知らせる
+    if !awaited, !(last?.same(as: now) ?? false) {
       last = now
       onChange?(now)
     }

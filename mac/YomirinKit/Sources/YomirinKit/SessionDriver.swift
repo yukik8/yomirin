@@ -72,6 +72,8 @@ public final class SessionDriver {
   public var onLost: (() -> Void)?
   /// ページがめくりの動きの途中か(途中の絵では帯を読めないことがある)。
   public var isMoving: (() -> Bool)?
+  /// その窓が見えなくなったが、戻るのか閉じたのか、まだ分からないか(FrontWindowWatcher.isAwaited)。
+  public var isAwaited: ((Int) -> Bool)?
   /// 帯を読めた(ページ表示)。
   public var onBands: ((BookBands.Info) -> Void)?
 
@@ -199,9 +201,10 @@ public final class SessionDriver {
     onStop?()
   }
 
-  public func windowClosed(_ id: Int) async {
+  /// at: 閉じた時刻(閉じたと言えるまで待った分を、記録に入れない)
+  public func windowClosed(_ id: Int, at: Date = Date()) async {
     if live?.book.windowID == id { stop() }
-    _ = try? await core("onClosed", [id])
+    _ = try? await core("onClosed", [id, (at.timeIntervalSince1970 * 1000).rounded()])
   }
 
   // MARK: 計測の間
@@ -319,7 +322,12 @@ public final class SessionDriver {
   /// 始めた窓が前にあり、離れたとはまだ言えないか(本を確かめられない間も含む)。
   func isInFront(_ pass: CaptureGate.Pass) -> Bool {
     guard let l = live, l.pass == pass, gate.isOpen(pass), told != .away else { return false }
-    return liveFront().windowID == l.book.windowID
+    return place(of: l) != .away
+  }
+
+  /// 始めた窓が前にあるか(.same)。見えないだけなら .unsure、前に無ければ .away
+  private func place(of l: Live) -> BookVerdict {
+    liveFront().windowID == l.book.windowID ? .same : isAwaited?(l.book.windowID) == true ? .unsure : .away
   }
 
   /// 同じ窓が前にあるまま、本を離れたか(Kindle の本の一覧に戻った)。
@@ -332,14 +340,15 @@ public final class SessionDriver {
     let state = liveFront()
     var v: BookVerdict
     if state.windowID != l.book.windowID {
-      v = .away
+      v = place(of: l)
     } else if case .book(let b) = state {
       v = b.key == l.book.key ? .same : .different
     } else if l.byBands {
       checkedAt = now()
       let info = if let shot { try? await reader.read(l.pass, whole: shot, book: l.book.title) } else { try? await reader.read(l.pass, book: l.book.title) }
       guard live?.pass == l.pass, gate.isOpen(l.pass), n == frontNumber else { return nil }
-      v = liveFront().windowID == l.book.windowID ? (live?.identity.judge(info, at: now()) ?? .unsure) : .away
+      v = place(of: l)
+      if v == .same { v = live?.identity.judge(info, at: now()) ?? .unsure }
       if v == .same, let info { onBands?(info) }
     } else {
       v = .unsure
