@@ -40,15 +40,20 @@ struct TextRecognitionTests {
     #expect(await n.done == 24)
   }
 
-  @Test("頼んだ側が取り消しても、走っている認識が終わるまで次を通さない")
+  @Test("頼んだ側が取り消しても、走っている認識には伝えず、終わるまで次を通さない。頼んだ側には取り消しとして返す")
   func abandoned() async throws {
     let gate = TextRecognition(), n = Count()
     let (finish, end) = AsyncStream<Void>.makeStream()
+    let heard = Count() // 中で取り消しが見えたら数える
     let first = Task {
       try await gate.run {
         await n.start()
-        // 取り消しに応じない認識のかわり
-        await Task.detached { for await _ in finish {} }.value
+        await withTaskCancellationHandler {
+          await Task.detached { for await _ in finish {} }.value
+        } onCancel: {
+          Task { await heard.start() }
+        }
+        if Task.isCancelled { await heard.start() }
         await n.end()
       }
     }
@@ -58,9 +63,11 @@ struct TextRecognitionTests {
     try await Self.until { await gate.queued == 1 }
     #expect(await n.done == 0)
     end.finish()
+    await #expect(throws: CancellationError.self) { try await first.value }
     try await second.value
     #expect(await n.most == 1)
     #expect(await n.done == 2)
+    #expect(await heard.now == 0)
   }
 
   @Test("待っている間に取り消したら、走らせずに抜ける。後ろの順番は進む")

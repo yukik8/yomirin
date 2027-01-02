@@ -14,7 +14,7 @@ test('Vision を使う所は、どれも TextRecognition の口から走らせ�
     if (!/^import Vision/m.test(s)) continue;
     for (const line of s.split('\n').filter((l) => /\.perform\(/.test(l))) {
       seen += 1;
-      assert.match(line, /TextRecognition\.shared\.run \{ try await \w+\.perform\(on: /, `${f}: ${line.trim()}`);
+      assert.match(line, /TextRecognition\.shared\.run \{ \[\w+\] in try await \w+\.perform\(on: /, `${f}: ${line.trim()}`);
     }
   }
   assert.ok(seen >= 2, `Vision を呼ぶ所が見つからない(${seen})`);

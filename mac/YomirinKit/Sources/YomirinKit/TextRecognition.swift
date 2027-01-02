@@ -1,7 +1,8 @@
 // Apple の文字認識(Vision)へ入る、アプリでただ1つの口。1つずつ並べて走らせる。
 // 同時にいくつも走らせると、Vision の中(TextRecognition)でプロセスごと落ちることがある。よみりんのコードを使わない
 // 小さなプログラムでも、3つ以上を同時に走らせると落ちた(SIGSEGV。2つと1つでは落ちていない)。CI の mac も1回落ちた。
-//   - 順番は、頼んだ側が時間切れであきらめても、走っている認識が本当に終わるまで次に渡さない
+//   - 順番は、頼んだ側が時間切れであきらめても、走っている認識が本当に終わるまで次に渡さない。Vision は取り消すと
+//     すぐ返るが、計算は裏で最後まで続く。なので、走り始めた認識には取り消しを伝えず、終わってから取り消しとして返す
 //   - 待っている間に取り消されたら、走らせずに抜ける
 //   - 終わらない認識が1つあっても、ずっと待たせない(limit を過ぎたら次を通す。そのときだけ2つになる)
 
@@ -15,7 +16,7 @@ actor TextRecognition {
 
   init(limit: Duration = .seconds(30)) { self.limit = limit }
 
-  nonisolated func run<T>(_ work: () async throws -> T) async throws -> T {
+  nonisolated func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
     let ticket = try await enter()
     let limit = limit
     let guardian = Task.detached {
@@ -23,14 +24,11 @@ actor TextRecognition {
       await self.leave(ticket)
     }
     defer { guardian.cancel() }
-    do {
-      let r = try await work()
-      await leave(ticket)
-      return r
-    } catch {
-      await leave(ticket)
-      throw error
-    }
+    // 別の Task で走らせると、頼んだ側の取り消しは中へ伝わらない
+    let r = await Task { try await work() }.result
+    await leave(ticket)
+    try Task.checkCancellation() // あきらめた分の続き(切れた列の読み直しなど)へ進ませない
+    return try r.get()
   }
 
   /// 待っている数(テスト用)
