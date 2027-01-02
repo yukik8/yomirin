@@ -394,7 +394,8 @@ class ShareTest {
   @Test fun 共有を断っても_計測は始められ_何も撮らない() {
     app.startActivity(ShareActivity.intent(app))
     ui.wait(Until.findObject(By.text("Cancel")), 12_000).click()
-    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    shareScreenGone()
+    waitFor("読書アプリに戻った") { front() == pages.name }
     start()
     SystemClock.sleep(2_000)
     assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
@@ -405,7 +406,8 @@ class ShareTest {
     shell.capture.shareable = false // Android 14 はこの形(ScreenCapture の初めの値)
     app.startActivity(ShareActivity.intent(app))
     assertNull("共有をたずねた", ui.wait(Until.findObject(By.text(Pattern.compile("A single app|Start now|Cancel"))), 4_000))
-    waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
+    shareScreenGone()
+    waitFor("読書アプリに戻った") { front() == pages.name }
     start()
     SystemClock.sleep(2_000)
     assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
