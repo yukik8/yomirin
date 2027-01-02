@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 開発版だけの、読書アプリの代わり(Targets.kt) -->
+<!-- 開発版だけの、読書アプリの代わり(Targets.kt)と、読み取りを測る画面 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
         <package android:name="com.android.chrome" />
     </queries>
+    <application>
+        <!-- 読み取りを端末で測る画面。adb から始められるように開けてある(読むのは自作の文だけ) -->
+        <activity
+            android:name=".OcrBenchActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
+            android:label="読み取りの試し"
+            android:launchMode="singleTask" />
+    </application>
 </manifest>

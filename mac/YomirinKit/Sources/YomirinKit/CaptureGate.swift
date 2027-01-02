@@ -81,6 +81,8 @@ public final class CaptureGate {
   public struct Pass: Equatable, Sendable {
     let number: Int
     public let windowID: Int
+    /// 撮ってよいか(よみりんの窓で開いた本の計測では、1枚も撮らない)
+    var shoots = true
   }
 
   public enum Refused: Error, Equatable { case closed, noPermission, noWindow }
@@ -96,9 +98,9 @@ public final class CaptureGate {
   }
 
   /// 本人が始めた。前の印はここで通らなくなる。
-  public func open(windowID: Int) -> Pass {
+  public func open(windowID: Int, shoots: Bool = true) -> Pass {
     number += 1
-    let pass = Pass(number: number, windowID: windowID)
+    let pass = Pass(number: number, windowID: windowID, shoots: shoots)
     current = pass
     return pass
   }
@@ -109,7 +111,7 @@ public final class CaptureGate {
 
   /// 撮る。閉じていれば撮らずに投げ、撮っている間に閉じたら絵を捨てて投げる。
   public func shoot(_ pass: Pass, _ area: ShotArea) async throws -> Shot {
-    guard isOpen(pass) else { throw Refused.closed }
+    guard isOpen(pass), pass.shoots else { throw Refused.closed }
     let source = self.source
     let shot = try await within(limit) { [weak self] in
       try await source.shoot(windowID: pass.windowID, area: area) { self?.isOpen(pass) ?? false }

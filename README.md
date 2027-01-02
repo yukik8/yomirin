@@ -41,7 +41,7 @@ extension/            Chrome 拡張(MV3・ビルド不要の ES モジュール)
   src/shared/         画面の土台の見た目(paper.css)
 apps/shared/           アプリ(Mac・Android)の殻が共有する JS: 殻とつなぐ所(app-shell.js)・SQLite の記録の表(sqlite-ports.js)・WebView と JSContext の差し込み口(shell/)・本の上の絵(overlay/)・拡張の記録の取り込み(import.js)
 mac/                  Mac アプリ(Swift・App Sandbox・メニューバー・#74)。Xcode のプロジェクトは project.yml から作る(mac/ で xcodegen)。殻の部品とテストは YomirinKit/(Swift Package)
-android/              Android アプリ(Kotlin・#78)。shell/ は端末に触らない部品とテスト(核は QuickJS で動かす)、app/ は画面・通知・見張りのサービス
+android/              Android アプリ(Kotlin・#78)。shell/ は端末に触らない部品とテスト(核は QuickJS で動かす)、app/ は画面・通知・見張りのサービス、ocr-model/ は本文の字を読むモデル
 tools/apps/           核を JSContext 用に1つのスクリプトにまとめる(bundle.mjs)
 server/               よみりんのサーバ(FastAPI・Vercel)。うんちくの単語の候補・クイズと問いの本文(本人がオンのときだけ)・使われ方の要約(Postgres)を受ける
 docs/                 設計ドキュメント(古い版は docs/archive/)
@@ -58,3 +58,8 @@ docs/                 設計ドキュメント(古い版は docs/archive/)
 ## ストアに出す
 
 zip の作り方・出す前の確認・申請の書き方は [docs/release.md](docs/release.md)。
+
+## 使っているもの
+
+- 本文の字を読むモデル(`android/ocr-model/`・いまは Android の開発版だけ): 国立国会図書館 [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite) の文字列認識モデルを 8 ビットに変えたもの。[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.ja)
+- それを動かす部品: [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.28.0(MIT License)

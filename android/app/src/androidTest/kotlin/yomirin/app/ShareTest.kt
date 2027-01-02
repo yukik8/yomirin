@@ -140,8 +140,14 @@ class ShareTest {
     return answers[0]
   }
 
+  /** 「読む」と同じ順: 前のアプリを読み直してから始める(飛ばすと、始める前の知らせが遅れて届き、離脱に数える)。 */
+  private fun start() = runBlocking {
+    shell.poll()
+    shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) }
+  }
+
   private fun read() {
-    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    start()
     waitFor("最初のページが落ち着く", 16_000) { pages() == 1 }
     SystemClock.sleep(2_200) // 始めてすぐの大きな変化は、描き直しとみなして数えない(PageTracker)
     Log.i("FLOW", "撮った大きさ ${shell.capture.seen} 枠 ${shell.capture.seen?.let { PageFrames.textRect(it, body) }}")
@@ -298,7 +304,7 @@ class ShareTest {
     // Android 14 は、よみりんの画面が録られているかを答えられない。「1つのアプリ」と言えないので、分からないとして断る
     assertEquals(if (Build.VERSION.SDK_INT >= 35) ShareProbe.Kind.WHOLE else ShareProbe.Kind.UNKNOWN, share(whole = true, during))
     assertTrue("手放していない", !shell.sharing.value)
-    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    start()
     SystemClock.sleep(1_500)
     sh("cmd statusbar collapse")
     SystemClock.sleep(1_500)
@@ -362,7 +368,7 @@ class ShareTest {
     app.startActivity(ShareActivity.intent(app))
     ui.wait(Until.findObject(By.text("Cancel")), 12_000).click()
     waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
-    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    start()
     SystemClock.sleep(2_000)
     assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
     assertEquals("active", session()!!.getString("state"))
@@ -373,7 +379,7 @@ class ShareTest {
     app.startActivity(ShareActivity.intent(app))
     assertNull("共有をたずねた", ui.wait(Until.findObject(By.text(Pattern.compile("A single app|Start now|Cancel"))), 4_000))
     waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
-    runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
+    start()
     SystemClock.sleep(2_000)
     assertTrue(!shell.sharing.value && shell.capture.seen == null && pages() == 0)
     assertEquals("active", session()!!.getString("state"))

@@ -126,3 +126,32 @@ test('返事を待つ間に本を離れて戻ったら、出さない', async (t
 });
 // 抽選から 60 秒、出してから 30 秒のめくり: 抽選から数えていると、ここで次のくまが当たる
 test('遅れて出したあと、次のくままでの 45 秒は、出した時から数える', async (t) => assert.deepEqual((await late(t, 1, { after: 1, every: 30_000 })).again, [0]));
+
+test('同じページの字と「最後のページ」を2回受け取っても、1回と数える(殻は、絵が動き始めたときに渡し直す)', async (t) => {
+  t.after(() => mock.timers.reset());
+  const o = await open('s1');
+  for (let k = 0; k < 2; k += 1) {
+    o.send({ type: 'rs_book_end' });
+    o.send(page(100));
+  }
+  o.wait(20_000);
+  o.send(turn);
+  o.send(page(200));
+  o.wait(30_000);
+  o.send(turn);
+  assert.deepEqual(o.pages(), [[100, 20_000], [200, 30_000]]);
+});
+
+test('次のページの絵を待つ間に隠れた合図が来たら、前のページは標本にせず、次のページから続ける', async (t) => {
+  t.after(() => mock.timers.reset());
+  const o = await open('s1');
+  o.send(page(100));
+  o.wait(3_000);
+  o.send({ type: 'rs_visible', on: false });
+  o.wait(8_000);
+  o.send(turn);
+  o.send(page(200));
+  o.wait(20_000);
+  o.send(turn);
+  assert.deepEqual(o.pages(), [[200, 20_000]]);
+});
