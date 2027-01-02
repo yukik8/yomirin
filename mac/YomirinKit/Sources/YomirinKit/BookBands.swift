@@ -386,7 +386,7 @@ public enum BookBands {
     request.recognitionLevel = .accurate
     request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "en-US")]
     request.usesLanguageCorrection = false
-    let observations = try await request.perform(on: image, orientation: nil)
+    let observations = try await TextRecognition.shared.run { [request] in try await request.perform(on: image, orientation: nil) }
     return observations.compactMap { o in
       guard let text = o.topCandidates(1).first?.string else { return nil }
       let b = o.boundingBox // 0〜1・左下が原点

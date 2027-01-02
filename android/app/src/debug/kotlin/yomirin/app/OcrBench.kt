@@ -103,7 +103,14 @@ class DrawnPage(c: Context, text: String, private val sizeDp: Int, private val r
 
 object OcrBench {
   /** [minutes] が 0 なら、スレッド 1・2・4 で [pages] ページずつ。でなければ [threads] で、[everyS] 秒に1ページを続ける。 */
-  class Plan(val sizeDp: Int = 18, val ruby: Boolean = true, val pages: Int = 5, val minutes: Int = 0, val everyS: Int = 30, val threads: Int = 2, /** 比べるモデル(アプリの外部ファイルの所に adb で置いたもの) */ val model: String? = null)
+  class Plan(sizeDp: Int = 18, val ruby: Boolean = true, pages: Int = 5, minutes: Int = 0, everyS: Int = 30, threads: Int = 2, /** 比べるモデル(アプリの外部ファイルの所に adb で置いたもの) */ val model: String? = null) {
+    // 外から来る値なので、限りの中に収める。字の大きさが 0 だと1ページが終わらず、間が 0 だと休まず読み続ける
+    val sizeDp = sizeDp.coerceIn(10, 40)
+    val pages = pages.coerceIn(1, 50)
+    val minutes = minutes.coerceIn(0, 60)
+    val everyS = everyS.coerceIn(5, 600)
+    val threads = threads.coerceIn(1, 8)
+  }
 
   val log = MutableStateFlow("")
   val page = MutableStateFlow<Bitmap?>(null)
