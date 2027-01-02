@@ -143,6 +143,49 @@ test('計測中に落ち、次の起動で残りを閉じるのに失敗して�
   }
 });
 
+test('起動のときに記録できず「終える途中」で残った計測は、書けるようになったら、次に前の窓が替わったときに1回だけ済ませる', async () => {
+  const native = fakeNative();
+  const { sql } = native;
+  let broken = false;
+  native.sql = async (statement, params, mode) => {
+    if (broken && statement.startsWith('INSERT INTO "sessions"')) throw new Error('書けない');
+    return sql(statement, params, mode);
+  };
+  const first = createAppShell(native);
+  await first.ready;
+  await first.fromPage({ type: Msg.COMPLETE_ONBOARDING, answers: [0, 0, 0, 0], text: false, trivia: false, telemetry: false });
+  assert.equal((await first.fromMenu(kokoro)).ok, true);
+  assert.equal(await first.tick(), true);
+
+  broken = true; // ここで落ち、次の起動では記録できない
+  const app = createAppShell(native);
+  await app.ready;
+  await assert.rejects(app.recover());
+  assert.equal((await app.getCurrent()).state, 'ended');
+  const ask = await app.onFront(rashomon);
+  assert.equal(ask?.prompt?.title, '羅生門', 'まだ書けなくても、たずねるのは止めない');
+  assert.equal((await app.db.getAllSessions()).length, 0);
+
+  broken = false;
+  await app.onFront(null);
+  await app.onFront(kokoro);
+  await app.onFront(null);
+  assert.equal(await app.getCurrent(), null);
+  const rows = await app.db.getAllSessions();
+  assert.deepEqual(rows.map((r) => [r.read_ms, r.reason, r.escapes]), [[20_000, 'close', 0]]);
+  assert.equal((await app.db.getAllPages()).find((p) => p.title === 'こころ').total_read_ms, 20_000);
+
+  // いまの計測の途中では走らない(離れて戻っても続く)
+  assert.equal((await app.fromMenu(rashomon)).ok, true);
+  const { session_id: id } = await app.getCurrent();
+  await app.onFront(null);
+  await app.onFront(rashomon);
+  assert.equal((await app.getCurrent()).session_id, id);
+  assert.equal((await app.db.getAllSessions()).length, 1);
+  await app.end();
+  assert.equal((await app.db.getAllSessions()).length, 2);
+});
+
 test('始め損ねた分の片付けまで失敗し、その間に離れて戻っても、捨てる分の離脱・戻りを記録に残さない', async () => {
   const native = fakeNative();
   const { sql, overlay } = native;
