@@ -124,8 +124,9 @@ struct PageGoldenTests {
   }
 
   static func answer(_ a: GrayFrame, _ b: GrayFrame, _ i: BodyInsets) -> String {
-    let pages = [nil, true, false].map { PageFrames.isPage(b, insets: i, vertical: $0, background: PageReader.background(a), last: a) ? "1" : "0" }.joined()
-    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)\(PageFrames.touched(a, b, insets: i) ? " 触" : "")\(PageFrames.isDimmed(b, page: nil, book: PageReader.background(a), insets: i, top: false) == true ? " 暗" : "")"
+    let bg = PageReader.background(a)
+    let pages = [nil, true, false].map { PageFrames.isPage(b, insets: i, vertical: $0, background: bg, last: a) ? "1" : "0" }.joined()
+    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)\(PageFrames.touched(a, b, insets: i) ? " 触" : "")\(PageFrames.isDimmed(b, page: nil, book: bg, insets: i, top: false) == true ? " 暗" : "")"
   }
 
   /// 前のページ a の端と比べて、b が暗く覆われているか(左右の端だけ・上の帯も)と、上の帯の明るさが違うか
