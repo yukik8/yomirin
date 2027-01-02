@@ -8,9 +8,11 @@ import { Msg } from '../core/events.js';
 import { GOALS, DIAGNOSIS, readTextChoice, readTelemetryChoice } from '../core/config.js';
 import { getState } from '../core/db.js';
 import { ports } from '../core/ports.js';
+import { showForApp } from '../shell/for-app.js';
 import { showBear } from '../content/bear.js';
 
 const $ = (id) => document.getElementById(id);
+showForApp();
 
 // 各問 0(軽い)〜2(重い)。並びは PRD の診断項目(SNS利用時間・読書継続・離脱傾向)
 const QUESTIONS = [
@@ -158,7 +160,7 @@ $('finish').addEventListener('click', async () => {
   } else {
     // 黙って戻すと「終わった」と誤解して閉じてしまう。失敗は必ず見せる
     $('finish-error').textContent =
-      `保存できませんでした(${res?.error ?? 'no-response'})。拡張をリロードして、もう一度お試しください。`;
+      `保存できませんでした(${res?.error ?? 'no-response'})。${ports.env.app() === 'extension' ? '拡張をリロードして' : 'よみりんを開き直して'}、もう一度お試しください。`;
     $('finish-error').hidden = false;
     $('finish').disabled = false;
   }

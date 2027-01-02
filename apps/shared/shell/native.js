@@ -1,6 +1,6 @@
 // アプリの WebView(ダッシュボード・オンボーディング・重ねる窓)から殻(Swift・Kotlin)を呼ぶ口(#74)。
 // 殻は文書の読み込みの最初に globalThis.__native = { call(method, ...args) → Promise } と、
-// globalThis.__yomirin = { version, store, userAgent } を置く。ここはその上の薄い包みだけ。
+// globalThis.__yomirin = { version, store, userAgent, app } を置く。ここはその上の薄い包みだけ。
 
 import { sqlitePorts } from '../sqlite-ports.js';
 

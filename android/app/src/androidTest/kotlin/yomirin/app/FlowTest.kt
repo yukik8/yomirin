@@ -397,6 +397,7 @@ class FlowTest {
     app.startActivity(PageActivity.intent(app, PageActivity.ONBOARDING).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     val begin = ui.wait(Until.findObject(By.text("はじめる").pkg(app.packageName)), 15_000)
     assertNotNull(begin)
+    assertNotNull("Android の言葉でない", ui.wait(Until.findObject(By.textContains("Kindle や Google Play ブックス").pkg(app.packageName)), 5_000))
     begin.click()
     assertNotNull("質問が出ない", ui.wait(Until.findObject(By.textContains("ショート動画")), 15_000))
   }

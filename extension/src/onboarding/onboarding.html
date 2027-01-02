@@ -17,7 +17,7 @@
       <section id="step-intro" class="step card rise">
         <span class="eyebrow">はじめに</span>
         <p class="lead">
-          Google Play ブックスで読んでいる間、小さな補助が出ます。<br />
+          <span data-app="extension" hidden>Google Play ブックス</span><span data-app="mac" hidden>Kindle・ブックス・Google Play ブックス</span><span data-app="android" hidden>Kindle や Google Play ブックス</span>で読んでいる間、小さな補助が出ます。<br />
           読めるようになるにつれ、補助は<span class="hl">自動で減っていきます</span>。
         </p>
         <p class="note">
@@ -76,7 +76,12 @@
       <!-- 完了。スコアもθも言い渡さない -->
       <section id="step-done" class="step card" hidden>
         <span class="eyebrow">準備ができました</span>
-        <p class="lead">Play ブックスで本を開いて、ツールバーの拡張アイコンから「読む」を押すと始まります。</p>
+        <p class="lead" data-app="extension" hidden>Play ブックスで本を開いて、ツールバーの拡張アイコンから「読む」を押すと始まります。</p>
+        <p class="lead" data-app="mac" hidden>本を前に出して、メニューバーのよみりんから「読む」を押すと始まります。</p>
+        <p class="lead" data-app="android" hidden>
+          よみりんの画面で、許可を出し、いま読む本を選び、「見張り」を入れます。
+          そのあと Kindle か Google Play ブックスを開くと、「計測しますか?」と通知でたずねます。「はい」を押すと始まります。
+        </p>
         <p class="note">
           本・問い・クイズなどの記録は、この端末の中だけに残ります。
         </p>

@@ -18,6 +18,7 @@ installPorts({
   env: {
     version: () => chrome.runtime.getManifest().version,
     userAgent: () => navigator.userAgent,
+    app: () => 'extension',
   },
   // 画面(ダッシュボード・オンボーディング)からの頼みごと
   ui: {

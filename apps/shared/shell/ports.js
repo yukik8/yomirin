@@ -10,6 +10,7 @@ installPorts({
   env: {
     version: () => env().version ?? '0.0.0',
     userAgent: () => env().userAgent ?? 'yomirin-app',
+    app: () => env().app ?? 'mac', // Android の殻は名乗る。Mac の殻は名乗らない
   },
   ui: {
     // 拡張の Service Worker へのメッセージにあたる。殻が核へ渡し、返事を返す

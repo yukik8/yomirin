@@ -38,7 +38,7 @@
           <span class="lg"><i class="lg-mark mk-quiz"></i>クイズ</span>
           <span class="lg"><i class="lg-mark lg-bookmark"></i>しおり(今の位置)</span>
         </p>
-        <p id="shelf-empty" class="note" hidden>まだ本がありません。Play ブックスで本を開いて読み始めると、ここに並びます。</p>
+        <p id="shelf-empty" class="note" hidden>まだ本がありません。<span data-app="extension" hidden>Play ブックスで</span>本を開いて読み始めると、ここに並びます。</p>
       </section>
 
       <!-- 思い出す(記憶の層・docs/design.md §8): 期日が来たものだけ、最大5件。
@@ -134,7 +134,7 @@
           <input id="start-prompt" type="checkbox" />
           <span>本を開いたら「計測しますか?」とたずねる</span>
         </label>
-        <p class="note">Play ブックスで本を開いたとき、計測していなければ、画面の右下でたずねます。
+        <p class="note"><span data-app="extension" hidden>Play ブックスで本を開いたとき、計測していなければ、画面の右下でたずねます。</span><span data-app="mac" hidden>本の窓を前に出したとき、計測していなければ、窓の右上でたずねます(Kindle は書名が分からないので、メニューバーの「読む」から)。</span><span data-app="android" hidden>「見張り」を入れている間、読書アプリを開いたとき、計測していなければ、通知でたずねます。</span>
           「はい」を押すまで何も測りません。「読む」を押して始めることもできます。</p>
       </section>
 
