@@ -20,9 +20,9 @@ public final class EPUBBook {
   }
 
   public struct Screen: Sendable {
-    public let place: Place
+    public internal(set) var place: Place
     /// 章の中で何枚目か(0 から)・章が何枚か
-    public let index: Int
+    public internal(set) var index: Int
     public let count: Int
     /// 開けない章は、絵も字も nil(白い紙として、先へ進める)
     public let image: CGImage?
@@ -79,6 +79,8 @@ public final class EPUBBook {
   var isIdle: Bool { laid == nil }
   /// 章を組み終えた(テスト用)
   var onLaid: ((EPUBPage) throws -> Void)?
+  /// 頼まれた1枚へ動かした(テスト用)
+  var onMoved: (() throws -> Void)?
   /// XHTML としての文法が壊れていて、ふつうの HTML として開き直す章
   private let loose = Mutex<Set<String>>([])
   private(set) var window: EPUBPage?
@@ -88,6 +90,8 @@ public final class EPUBBook {
     var zoom: CGFloat
   }
   private var laid: (key: Laid, size: CGSize, count: Int, vertical: Bool)?
+  /// 最後に組めた章の枚数。そのあとの1枚だけが作れなかったとき、何枚目だったかを残すため(窓を捨てても覚えておく)
+  private var counted: (key: Laid, count: Int)?
   private var last: Task<Void, Never>?
   /// 絵の広さ1つあたりの画素(picture)
   var density: CGFloat = 1
@@ -148,9 +152,12 @@ public final class EPUBBook {
       AppModel.debug("EPUB: 章を開けない(\(error))")
       // いた所は残す(字の大きさや窓の大きさを替えたときの失敗で、章の頭へ戻さない)
       let place = if case .at(let p) = t { p } else { Place(chapter: c, offset: 0) }
+      // 章は組めて、この1枚だけが作れなかったなら、何枚目かを残す(次へで、章の残りを飛ばさない)
+      let n = counted.flatMap { $0.key == Laid(chapter: c, room: room, zoom: zoom) ? $0.count : nil } ?? 1
+      let i = if case .page(_, let i) = t { min(i ?? .max, n - 1) } else { 0 }
       return Screen(
-        place: place, index: 0, count: 1, image: nil, page: nil, size: room, vertical: rightToLeft ?? false,
-        progress: progress(c, 1), isLast: false, failed: error as? EPUBPage.Refused == .notShown ? .refused : .late
+        place: place, index: i, count: n, image: nil, page: nil, size: room, vertical: rightToLeft ?? false,
+        progress: progress(c, Double(i + 1) / Double(n)), isLast: false, failed: error as? EPUBPage.Refused == .notShown ? .refused : .late
       )
     }
   }
@@ -162,6 +169,7 @@ public final class EPUBBook {
     case .page(_, let i): ["index": min(i ?? .max, l.count - 1), "offset": NSNull(), "before": 0]
     }
     guard let at = try await w.run(Self.moving, wanted.merging(["count": l.count]) { $1 }, within: limits.move) as? [Int], at.count == 3 else { throw EPUBPage.Refused.notShown }
+    try onMoved?()
     var page: ReadPage?
     do {
       let css = CGRect(x: 0, y: 0, width: l.size.width / l.key.zoom, height: l.size.height / l.key.zoom)
@@ -237,6 +245,7 @@ public final class EPUBBook {
     let l = (key: key, size: size, count: max(1, n), vertical: down)
     laid = l
     try onLaid?(w)
+    counted = (key, l.count)
     return l
   }
 
