@@ -25,6 +25,8 @@ public final class PageFlow {
     let layout: Int
     /// 読み終えた画面らしいか(分からなければ nil)
     let dimmed: Bool?
+    /// 見つけたとき、始めた本だと確かめられていたか(最後のページのあとは、確かめられない間も見ている)
+    let sure: Bool
   }
 
   private let driver: SessionDriver
@@ -125,6 +127,7 @@ public final class PageFlow {
     let last = page >= total
     guard last != atLastPage else { return }
     atLastPage = last
+    watcher.atEnd(last)
     if last {
       AppModel.debug("最後のページに着いた")
       send(session, ["type": "rs_book_end"])
@@ -140,7 +143,7 @@ public final class PageFlow {
   func take(_ pass: CaptureGate.Pass, _ events: [PageTracker.Event]) {
     guard let session = driver.sessionID, driver.live?.pass == pass else { return }
     if !events.contains(where: \.isOther) { latest += 1 } // 一覧などを開いただけなら、読みかけのページはいまのページのまま
-    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout, dimmed: watcher.dimmed))
+    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout, dimmed: watcher.dimmed, sure: driver.isHere(pass)))
     guard !draining else { return }
     draining = true
     Task { await drain(generation) }
@@ -183,6 +186,13 @@ public final class PageFlow {
     }
     // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
     guard b.layout == layout else { return }
+    // 確かめられない間に見つけたコマは、一覧だったかもしれない。撮った1枚が前に確かめたページのままなら、一覧が閉じて戻っただけ
+    if !b.sure, watcher.isBack(b.pass, shot) {
+      watcher.forget()
+      latest += 1
+      send(b.session, ["type": "rs_page_gone"])
+      return
+    }
     // ページの表示が進んでいれば、同じ位置に同じ字が残るページへのめくりでも、めくり
     let moved = watcher.confirm(b.pass, b.frame) || Self.advanced(seenPlace, place)
     seenPlace = place

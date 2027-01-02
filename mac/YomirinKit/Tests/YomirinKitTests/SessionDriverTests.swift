@@ -50,8 +50,13 @@ final class FakeScreen: @preconcurrency ScreenSource {
     defer { afterShot?() }
     let rect = area.rect(in: size)
     if let s = area.pxPerPt, let f = scenes.last?.frame { return Shot(image: Self.image(f), window: size, rect: rect, scale: s) }
+    if case .whole = area, paintsWhole, let f = scenes.last?.frame {
+      return Shot(image: Self.image(scenes.count - 1, rect.size, f), window: size, rect: rect, scale: 1)
+    }
     return Shot(image: Self.image(scenes.count - 1, rect.size), window: size, rect: rect, scale: 1)
   }
+  /// 本文を読む1枚にも、見張りのコマと同じ絵を描く(ふだんは何番目の画面かだけを色で描く)
+  var paintsWhole = false
 
   static func image(_ f: GrayFrame) -> CGImage {
     CGImage(
@@ -61,10 +66,15 @@ final class FakeScreen: @preconcurrency ScreenSource {
     )!
   }
 
-  static func image(_ n: Int, _ size: CGSize) -> CGImage {
+  static func image(_ n: Int, _ size: CGSize, _ frame: GrayFrame? = nil) -> CGImage {
     let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.setFillColor(CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [CGFloat(n) / 255, 0, 0, 1])!)
     ctx.fill(CGRect(origin: .zero, size: size))
+    if let frame { // 左の端だけは、何番目の画面かの色を残す
+      ctx.clip(to: CGRect(x: 4, y: 0, width: size.width - 4, height: size.height))
+      ctx.interpolationQuality = .none
+      ctx.draw(image(frame), in: CGRect(origin: .zero, size: size))
+    }
     return ctx.makeImage()!
   }
 

@@ -925,6 +925,56 @@ struct PageFlowTests {
     #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
   }
 
+  @Test("途中のページなら、左右の端が灰色で中が白くても、めくりに数える")
+  func grayEdges() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 5)
+    f.repaint { g in
+      var px = g.pixels
+      for y in 0..<g.height { for x in 0..<g.width where x < 12 || x >= g.width - 12 { px[y * g.width + x] = 125 } }
+      return GrayFrame(width: g.width, height: g.height, pixels: px, scale: 0.5)
+    }
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.turns == 1)
+  }
+
+  @Test("最後のページで、一覧をページと取り違え、確かめの1枚を撮る前に閉じて戻っても、めくりに数えない。次のめくりは数える", arguments: [true, false])
+  func listClosedBeforeCheck(_ back: Bool) async throws {
+    let f = try await FlowRig()
+    f.r.screen.paintsWhole = true
+    try await f.start("作りものの本A")
+    f.show("作りものの本A", page: 23)
+    f.clock += 5
+    await f.steps(3)
+    await f.r.poll()
+    let page = f.r.screen.scenes.last!
+    let before = f.turns
+    f.show("作りものの本A", page: 23, columns: 5) // 一覧: 前後のページも縦書きで並ぶので、ページに見える。表示は読めない
+    f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom = []
+    f.clock += 5
+    await f.r.poll()
+    try #require(!f.r.driver.isHere(f.r.driver.live!.pass))
+    var checks = 0
+    f.r.screen.beforeShot = { area in
+      guard case .whole(let s) = area, s == nil else { return }
+      checks += 1
+      guard checks == 1 else { return }
+      if back { f.r.screen.scenes.append(page) } else { f.show("作りものの本A", page: 22) } // 一覧から前のページへ跳んだ
+    }
+    await f.steps(4)
+    await f.r.poll()
+    await f.steps(6)
+    #expect(checks >= 1)
+    if back { #expect(f.turns == before) } else { #expect(f.turns > before) }
+    let n = f.turns
+    f.show("作りものの本A", page: 21)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.turns == n + 1)
+  }
+
   @Test("離れて戻った直後(2 秒以内)に読み終えた画面へ進んでも・戻ったらもう読み終えた画面でも、読み終えたと伝える", arguments: [true, false])
   func endRightAfterReturn(_ pageFirst: Bool) async throws {
     let f = try await FlowRig()
