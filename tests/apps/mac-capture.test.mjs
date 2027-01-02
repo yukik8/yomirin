@@ -21,6 +21,10 @@ test('本物の画面を撮る前に、許可と、まだ計測中かを確か�
   assert.ok(order.every((n, i) => n > (order[i - 1] ?? 0)), `順が違う: ${order}`);
 });
 
+test('本の窓の子の窓(全画面の Kindle の上の帯)を一緒に撮らない。撮ると、中身が下へずれる', () => {
+  assert.match(swift.find(([f]) => f === 'CaptureGate.swift')[1], /config\.includeChildWindows = false/);
+});
+
 test('撮る入口を開くのは、計測の境(SessionDriver.swift)だけ', () => {
   const users = swift.filter(([, s]) => /gate\.open\(/.test(s)).map(([f]) => f);
   assert.deepEqual(users, ['SessionDriver.swift']);

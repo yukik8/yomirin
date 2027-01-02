@@ -86,7 +86,10 @@ public final class AppModel {
     watcher.live = { [weak self] in self?.liveFront() ?? .none }
     watcher.onChange = { [weak self] state in Task { await self?.driver.frontChanged(state) } }
     watcher.onPoll = { [weak self] in Task { await self?.driver.poll() } }
-    watcher.onClosed = { [weak self] id in Task { await self?.driver.windowClosed(id) } }
+    watcher.onClosed = { [weak self] id, at in Task { await self?.driver.windowClosed(id, at: at) } }
+    // よみりんの本の窓は、閉じたと窓が知らせるまで、ある(全画面に替える間に、窓の一覧から消えても)
+    watcher.exists = { [weak self] id in self?.books.values.contains { $0.window.windowNumber == id } == true || FrontWindowWatcher.windowExists(id) }
+    driver.isAwaited = { [weak self] id in self?.watcher.isAwaited(id) ?? false }
     Task { [weak self] in
       guard let self else { return }
       await self.core.whenReady()
@@ -287,7 +290,7 @@ public final class AppModel {
       Self.debug("鼓動: 最後の操作から \(Int(min(idle, 99_999))) 秒")
       return idle
     case "windowAlive":
-      return FrontWindowWatcher.windowExists(Self.int(args, 0))
+      return watcher.isAlive(Self.int(args, 0))
     case "watchdog":
       setWatchdog(args.first as? Bool ?? false)
       return nil

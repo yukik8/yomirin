@@ -5,7 +5,7 @@
 // 殻から来るもの(アーキテクチャの API):
 //   ① onFront(book)       前の窓が替わった。book は本の窓 { window_id, site, title, key } か null(本でない。題は渡さない)
 //   ⑭ 鼓動の見回り        計測中で本の窓が前のときだけ、殻に「最後の操作からの秒」をたずねる(セッションの外では聞かない)
-//      onClosed(window_id) 本の窓が閉じた
+//      onClosed(window_id, at) 本の窓が閉じた。at は閉じた時刻(ms。無ければいま)
 //      onTurn(window_id, session_id) 本の窓でめくった(殻が撮ったコマで見つけ、始めた本のままだと確かめた・#75)。
 //                          計測中の窓なら、記録してから本の上の絵に知らせる。Android は、始めた本のままかを
 //                          まだ確かめずに渡す(だから、めくりの記録は時間・離脱・θ などに使わない・#79)
@@ -126,13 +126,13 @@ export function createAppShell(native) {
   }
 
   /** 本の窓が閉じた。計測中の窓なら終わる。 */
-  const onClosed = core.serial(async (windowId) => {
+  const onClosed = core.serial(async (windowId, at = Date.now()) => {
     books.delete(windowId);
     if (front === windowId) front = null;
     const s = await core.inner.getCurrent();
     if (!s || s.state === SessionState.ENDED || s.tab_id !== windowId) return;
     live = null;
-    await core.inner.endSession(EndReason.CLOSE);
+    await core.inner.endSession(EndReason.CLOSE, { at });
   });
 
   /**
