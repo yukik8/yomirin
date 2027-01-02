@@ -167,6 +167,7 @@ public final class AppModel {
 
   private func opened(_ w: BookWindowController, _ file: BookFile) {
     books[file] = w
+    var settled = false // 覚えた向きを読んだ(か、本人が選んだ向きを覚えた)
     w.onClose = { [weak self, weak w] in
       self?.books[file] = nil
       guard let id = w?.window.windowNumber else { return }
@@ -175,7 +176,10 @@ public final class AppModel {
     w.onFront = { [weak self, weak w] in
       Task {
         guard let self, let w else { return }
-        if w.book.chosen == nil, let key = w.book.key { w.book.chosen = await self.notes.rightToLeft(key) }
+        if !settled, w.book.key != nil {
+          settled = true
+          await self.notes.settle(w.book)
+        }
         self.watcher.poll()
         self.bookFlow.returned()
       }
@@ -324,6 +328,7 @@ public final class AppModel {
     case "settings":
       // 絵が開いたときの設定と、いまの本文の枠(絵が開く前に撮れた分)
       var r = (try await core.invoke("overlaySettings", [])) as? [String: Any] ?? [:]
+      bookFlow.resend()
       if let text = bookFlow.frame ?? flow.watcher.text { r["text"] = text.dict }
       return r
     case "log":

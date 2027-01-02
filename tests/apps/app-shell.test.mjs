@@ -398,6 +398,7 @@ test('アプリの本は本棚に入り、Web の記事には入らない', asyn
   assert.equal(isBookPage({ url: 'https://example.com/article' }), false);
   assert.equal(isBookPage({ url: 'https://play.google.com/books/reader?id=abc' }), true);
   assert.equal(isBookPage({ url: `file:${'0a'.repeat(32)}` }), true); // よみりんの窓で開いた本
+  assert.equal(isBookPage({ url: 'file:///Users/me/article.html' }), false); // 拡張のごく初期に、手元の HTML を測った記録
   const shelf = await buildBookshelf();
   assert.deepEqual(shelf.map((b) => b.title), ['こころ']);
   assert.equal((await buildLibrary(200)).filter((p) => !isBookPage(p)).length, 0);

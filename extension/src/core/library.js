@@ -16,7 +16,8 @@ import {
 const BOOK_READER = 'https://play.google.com/books/reader';
 // アプリ(#74)の本の鍵の元は「アプリ:書名」(mac/YomirinKit/Sources/YomirinKit/ReadingApps.swift の site と同じ語)。
 // file: は、よみりんの窓で開いた本(#75)で、書名の代わりにファイルの中身のハッシュが付く
-const APP_BOOK = /^(kindle|books|play_books|pdf|file):/;
+// (拡張のごく初期に、手元の HTML を測った file:///… は記事のまま)
+const APP_BOOK = /^(?:(?:kindle|books|play_books|pdf):|file:[0-9a-f]{64}$)/;
 // 残り時間を出すのに要る、ペースの素材(前へ進んだページ数の合計・今の尺度で)の最小値
 const MIN_PACE_PAGES = 3;
 

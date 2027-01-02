@@ -34,7 +34,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
     let size = CGSize(width: min(1000, screen.width * 0.9), height: min(1000, screen.height * 0.9))
     view = BookPageView(frame: CGRect(origin: .zero, size: size))
-    window = Window(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+    window = ClosableWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
     super.init()
     window.title = book.title
     window.contentView = view
@@ -51,10 +51,12 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     view.onResize = { [weak self] in self?.show() }
     view.onMenu = { [weak self] in self?.menu() }
     finding = Task { [weak self, book] in
-      await book.findDirection()
-      await book.findKey()
+      await book.findKey() // 先に作る。向きを調べるのは、重い本では1分を超える
       guard !Task.isCancelled else { return }
       self?.onFront?()
+      await book.findDirection()
+      guard !Task.isCancelled, book.rightToLeft == true else { return }
+      self?.onEvent?(.moved)
     }
     show()
   }
@@ -87,6 +89,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
   public func flip() {
     book.chosen = !(book.rightToLeft ?? false)
     onDirection?()
+    onEvent?(.moved)
   }
 
   /// 「← で進む」。印が付いていれば、いまその向き。
@@ -123,6 +126,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
         try? await Task.sleep(for: Self.patience)
         guard !Task.isCancelled else { return }
         self?.view.image = nil
+        self?.onEvent?(.blank)
       }
     }
     showing = Task { [weak self, pictures = book.pictures, count = book.count] in
@@ -157,17 +161,6 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     finding?.cancel()
     made = [:]
     onClose?()
-  }
-
-  /// メニューバーに常駐するアプリには「閉じる」のメニューが無いので、⌘W をここで受ける。
-  private final class Window: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
-        performClose(nil)
-        return true
-      }
-      return super.performKeyEquivalent(with: event)
-    }
   }
 }
 

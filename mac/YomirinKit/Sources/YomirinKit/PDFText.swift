@@ -52,7 +52,8 @@ public actor PDFText {
 
   /// 右へめくって戻る本(縦書き)か。右開きと書かれていればそれ。無ければ、本の真ん中に近いほうから 20 ページまで縦書きと横書きを数え、
   /// 3つ差がついたところで多いほうにする(前付けと奥付は、縦の本でも横書きが多い)。分からなければ nil。文字認識はしない。
-  public func rightToLeft() -> Bool? {
+  /// 1ページごとに、待っている頼み(いまのページの字)へ番を譲る。
+  public func rightToLeft() async -> Bool? {
     if let c = document.documentRef?.catalog {
       var v: CGPDFDictionaryRef?, name: UnsafePointer<CChar>?
       if CGPDFDictionaryGetDictionary(c, "ViewerPreferences", &v), let v, CGPDFDictionaryGetName(v, "Direction", &name), let name, String(cString: name) == "R2L" { return true }
@@ -62,6 +63,7 @@ public actor PDFText {
       guard !Task.isCancelled else { return nil }
       if let v = pdfPage(i).flatMap(Self.vertical) { lead += v ? 1 : -1 }
       if abs(lead) >= 3 { break }
+      await Task.yield()
     }
     return lead == 0 ? nil : lead > 0
   }

@@ -23,6 +23,16 @@ final class BookNotes {
 
   func rightToLeft(_ key: String) async -> Bool? { await all()[key]?.rtl }
 
+  /// 鍵ができた本の向きをそろえる。鍵ができる前に本人が選んでいればそれを覚え、まだなら前に覚えたものにする。
+  func settle(_ book: PDFBook) async {
+    guard let key = book.key else { return }
+    if let rtl = book.chosen {
+      await set(key, rightToLeft: rtl)
+    } else if let rtl = await rightToLeft(key), book.chosen == nil { // 読んでいる間に選んだら、そちら
+      book.chosen = rtl
+    }
+  }
+
   func set(_ key: String, rightToLeft: Bool) async {
     var notes = await all()
     notes[key] = Note(rtl: rightToLeft, at: Date().timeIntervalSince1970)

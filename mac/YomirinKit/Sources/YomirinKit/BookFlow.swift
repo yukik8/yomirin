@@ -12,6 +12,8 @@ public final class BookFlow {
   enum Event: Equatable {
     /// そのページの絵が出た
     case shown(Int)
+    /// めくった先の絵が来ないので、前のページを外して白い紙にした
+    case blank
     /// 窓の大きさが替わって、紙の場所が替わった
     case moved
     /// 最後のページから、さらに進もうとした
@@ -32,6 +34,8 @@ public final class BookFlow {
   private var draining = false
   /// 絵に渡した、いちばん新しいページ(渡していなければ nil)
   private var given: Int?
+  /// 絵に渡した枠の紙の場所
+  private var framed: CGRect?
   /// そのページの字(窓の大きさが替わったら、場所だけ直して渡し直す)
   private var read: (index: Int, page: ReadPage)?
   private var reading: Task<Void, Never>?
@@ -58,15 +62,24 @@ public final class BookFlow {
     live?.window.onEvent = nil
     live = nil
     queue = []
-    given = nil
+    (given, framed) = (nil, nil)
     read = nil
     reading?.cancel()
     reading = nil
   }
 
-  /// 本の窓が前に戻ってきた。離れている間に替わったページがあれば渡す。
+  /// 本の窓が前に戻ってきた。離れている間に替わったページか、窓の大きさがあれば渡す。
   public func returned() {
-    if let i = live?.window.shown, i != given { take(.shown(i)) }
+    guard let w = live?.window, let i = w.shown else { return }
+    if i != given { take(.shown(i)) } else if w.sheet != framed { take(.moved) }
+  }
+
+  /// 重ねた絵が動き始め、設定をたずねてきた。それまでに送った合図は捨てられていることがあるので、いまのページの分を渡し直す
+  /// (枠は設定の返事に入る。絵は、同じページの字と「最後のページ」を2回受け取っても、1回と数える)。
+  public func resend() {
+    guard let l = live, let given else { return }
+    if given == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end"]) }
+    if let read, read.index == given { sendPage(read.page, l) }
   }
 
   private func take(_ e: Event) {
@@ -104,6 +117,9 @@ public final class BookFlow {
       }
       if i == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end"]) }
       readPage(i, l)
+    case .blank:
+      // 待つ時間を、前のページを読んだ時間に入れない(絵は、離脱を挟んだページと同じく標本にしない。核の離脱には数えない)
+      send(l.session, ["type": "rs_visible", "on": false])
     case .moved:
       guard given != nil else { return }
       sendFrame(l)
@@ -149,6 +165,7 @@ public final class BookFlow {
   }
 
   private func sendFrame(_ l: Live) {
+    framed = l.window.sheet
     if let frame { send(l.session, ["type": "rs_text", "rect": frame.dict]) }
   }
 

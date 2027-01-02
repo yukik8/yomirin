@@ -26,7 +26,7 @@ final class BookRig {
     me = self
     r.driver.onStop = { [weak flow] in flow?.stop() }
     let w = w
-    try await t.until { w.shown == 0 && w.book.key != nil }
+    try await t.until { w.shown == 0 && w.book.key != nil && w.book.rightToLeft != nil }
   }
 
   /// 前に出して、たずねられて「はい」
@@ -83,7 +83,7 @@ struct BookFlowTests {
 
   @Test("めくりと字は、絵が出てから渡す。重いページを通り過ぎたら、そのページは数えない")
   func heavy() async throws {
-    let b = try await BookRig([Self.three[0], Self.three[1], BookWindowTests.heavy(150_000), Self.three[2]])
+    let b = try await BookRig([Self.three[0], Self.three[1], BookWindowTests.heavy(300_000), Self.three[2]])
     try await b.begin()
     b.w.turn(1)
     try await b.settle()
@@ -91,6 +91,10 @@ struct BookFlowTests {
     b.w.turn(1)
     try await Task.sleep(for: .milliseconds(100))
     #expect(b.w.shown == nil && b.r.sent.isEmpty)
+    // 白い紙にしたら、待つ時間を前のページの標本に入れないよう、絵に知らせる。めくりはまだ
+    try await BookWindowTests().until { !b.r.sent.isEmpty || b.w.shown != nil }
+    #expect(b.w.shown == nil && b.w.view.image == nil && b.r.sent == ["rs_visible"])
+    b.r.sent = []
     b.w.turn(1)
     try await b.settle()
     #expect(b.r.sent == ["rs_text", "rs_page_turn", "rs_book_end", "rs_page"] && b.text(2).hasPrefix("三枚目"))
@@ -132,6 +136,41 @@ struct BookFlowTests {
     b.w.window.close()
   }
 
+  @Test("重ねた絵が動き始めたら、いまのページの字と「最後のページ」を渡し直す。めくりは渡さない")
+  func resend() async throws {
+    let b = try await BookRig([Self.three[0]])
+    try await b.begin()
+    #expect(b.r.sent == ["rs_text", "rs_book_end", "rs_page"])
+    b.r.sent = []
+    b.flow.resend()
+    #expect(b.r.sent == ["rs_book_end", "rs_page"] && b.text(1) == b.text(0))
+    await b.r.driver.end()
+    b.r.sent = []
+    b.flow.resend()
+    #expect(b.r.sent.isEmpty)
+    b.w.window.close()
+  }
+
+  @Test("前に無い間に窓の大きさが替わったら、戻ったときに枠と字の場所を渡し直す。替わっていなければ何も渡さない")
+  func awayResize() async throws {
+    let b = try await BookRig(Self.three)
+    try await b.begin()
+    for size in [CGSize(width: 600, height: 700), nil] {
+      await b.r.go(.none)
+      b.r.sent = []
+      if let size { b.w.window.setContentSize(size) }
+      try await b.settle()
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(b.r.sent.isEmpty)
+      await b.r.go(b.w.front)
+      b.flow.returned()
+      try await b.settle()
+      #expect(b.r.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
+    }
+    #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
+    b.w.window.close()
+  }
+
   @Test("窓の大きさを替えたら、枠と字の場所だけ渡し直す。めくりに数えない")
   func resize() async throws {
     let b = try await BookRig(Self.three)
@@ -142,6 +181,22 @@ struct BookFlowTests {
     #expect(b.r.sent == ["rs_text", "rs_page"] && b.text(1) == b.text(0))
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX) && b.frames.last?["right"] as? Double != b.frames[0]["right"] as? Double)
     b.w.window.close()
+  }
+
+  @Test("鍵ができる前に選んだ向きも覚える。次に開いたら、その向きになる")
+  func settle() async throws {
+    let r = try await Rig(), n = BookNotes(r.sql), d = MadePDF.make(Self.three)
+    let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).pdf")
+    try d.write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let a = try await PDFBook.open(url), b = try await PDFBook.open(url)
+    a.chosen = true
+    await n.settle(a) // 鍵がまだ
+    await a.findKey()
+    await n.settle(a)
+    await b.findKey()
+    await n.settle(b)
+    #expect(b.chosen == true)
   }
 
   @Test("選んだめくる向きを本ごとに覚え、全消去で消える")

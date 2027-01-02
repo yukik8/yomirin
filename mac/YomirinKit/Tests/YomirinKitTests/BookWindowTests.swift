@@ -94,6 +94,28 @@ struct BookWindowTests {
     w.window.close()
   }
 
+  @Test("鍵は、向きを調べ終えるのを待たずにできる。調べている間も、いまのページの字を待たせない")
+  func keyFirst() async throws {
+    let b = try await book([Self.down] + (0..<19).map { _ in Self.heavy(20_000) }), w = BookWindowController(b)
+    try await until { b.key != nil }
+    #expect(b.rightToLeft == nil)
+    _ = try await b.text.page(0)
+    #expect(b.rightToLeft == nil)
+    w.window.close()
+  }
+
+  @Test("⌘W で閉じる窓(本の窓・ダッシュボード)")
+  func closable() {
+    let w = ClosableWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    w.isReleasedWhenClosed = false
+    final class Closed: NSObject, NSWindowDelegate { var n = 0; func windowWillClose(_ notification: Notification) { n += 1 } }
+    let c = Closed()
+    w.delegate = c
+    func key(_ s: String, _ m: NSEvent.ModifierFlags) -> Bool { w.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 13)!) }
+    #expect(!key("w", []) && !key("w", [.command, .shift]) && c.n == 0)
+    #expect(key("w", .command) && c.n == 1)
+  }
+
   @Test("本の鍵は中身から作る。名前が違っても同じ本で、中身が違えば別の本")
   func key() async throws {
     let d = MadePDF.make([Self.down]), a = try file(d), c = try file(MadePDF.make([Self.across]))
