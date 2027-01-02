@@ -45,3 +45,20 @@ test('めくりを数えてよい長さ(触れてから)は、読んだ時間に
   const s = Number(/TURN_TOUCH_S = ([\d.]+)/.exec(Object.fromEntries(kotlin)['SessionDriver.kt'])[1]);
   assert.equal(s * 1000, SESSION.pagedActivityWindowMs);
 });
+
+test('字を読む部品は、絵も字も外へ出す手段を持たない。つなぐまで、使うのは開発版の測る画面だけ', () => {
+  const source = Object.fromEntries(kotlin);
+  for (const f of ['PageReader.kt', 'NdlModel.kt']) assert.doesNotMatch(source[f], /\bFile\b|OutputStream|HttpURLConnection|ServerFetch|SqliteDb|println|\bLog\./, f);
+  assert.deepEqual(users(/\bPageReader\b/), ['PageReader.kt']);
+  assert.deepEqual(users(/\bNdlModel\b/), ['NdlModel.kt']);
+  const gradle = readFileSync(new URL('app/build.gradle.kts', root), 'utf8');
+  assert.match(gradle, /debugImplementation\("com\.microsoft\.onnxruntime:onnxruntime-android:1\.28\.0"\)/); // 統計の送信が入る前の版
+  assert.doesNotMatch(gradle, /^\s*implementation\("com\.microsoft/m);
+});
+
+test('字を読む部品(ONNX Runtime)は、取ってきたものの SHA-256 が決めた値と同じときだけ組める', () => {
+  const xml = readFileSync(new URL('gradle/verification-metadata.xml', root), 'utf8');
+  const trust = [...xml.matchAll(/<trust ([^>]*)\/>/g)].map((m) => m[1]);
+  assert.deepEqual(trust, ['group="^(?!com\\.microsoft\\.onnxruntime$).*" regex="true"']); // ほかは確かめない。onnxruntime は外さない
+  assert.match(xml, /onnxruntime-android-1\.28\.0\.aar">\s*<sha256 value="f351a0638696f54b35184290dbc001d66daae17281ad0b548d2c70347d53b8a9"/);
+});
