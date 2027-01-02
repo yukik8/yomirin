@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- ほかの窓を隠す画面を試す -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <application>
         <!-- 重ねる窓の下に置く、別のアプリ(別の UID)の画面 -->
         <activity android:name="yomirin.app.UnderActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout" />
+        <!-- 読書アプリの代わりの、めくれる画面。共有の画面で選べるようにランチャーに出す -->
+        <activity android:name="yomirin.app.PagesActivity" android:exported="true" android:label="めくりの試し" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:configChanges="orientation|screenSize|screenLayout">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>
