@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteProgram
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,6 +121,14 @@ class SqliteDb(private val file: File?, private val onBroken: () -> Unit = {}) :
         if (from.exists()) Files.move(from.toPath(), File(to.path + suffix).toPath()) // 同じ名前があれば失敗する(上書きしない)
       }
       return to
+    }
+
+    /** setAside で残したものを、書き込みの控えごと全部消す。いまの記録には触らない。消せないものがあれば、残りを消してから投げる。 */
+    fun dropAside(file: File) {
+      val name = Regex("${Regex.escape(file.nameWithoutExtension)}-broken-[^.]*\\.${Regex.escape(file.extension)}(-wal|-shm|-journal)?")
+      val found = file.absoluteFile.parentFile?.listFiles { f -> name.matches(f.name) } ?: throw IOException("記録の置き場所を読めない")
+      val failed = found.mapNotNull { f -> runCatching { Files.deleteIfExists(f.toPath()) }.exceptionOrNull() }
+      if (failed.isNotEmpty()) throw IOException("${failed.size} 個を消せない", failed.first())
     }
   }
 }

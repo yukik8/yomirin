@@ -338,6 +338,53 @@ class FlowTest {
     }
   }
 
+  @Test fun データを全部消すと_壊れて残した記録も消え_続けて使える() {
+    page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false)
+    val kept = app.getDatabasePath("yomirin-broken-1.sqlite")
+    val wal = app.getDatabasePath("yomirin-broken-1.sqlite-wal")
+    for (f in listOf(kept, wal)) f.writeText("壊れた記録")
+    page("get_status")
+    assertTrue("消す前に消えた", kept.exists() && wal.exists())
+    assertTrue(page("wipe_all").getBoolean("ok"))
+    assertTrue("残した記録が消えていない", !kept.exists() && !wal.exists())
+    assertTrue("いまの記録のファイルまで消した", app.getDatabasePath("yomirin.sqlite").exists())
+    assertTrue("記録が残っている", page("get_status").getJSONObject("state").isNull("onboarded_at"))
+    assertTrue(page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to false, "text" to false, "trivia" to false).getBoolean("ok"))
+  }
+
+  /** 要約を送っている人が全部消すと、核はサーバの返事を待つ。待つ間に画面を閉じても・アプリが殺されても、残した記録は残らない。 */
+  @Test fun 消す途中で画面を閉じても_壊れて残した記録は残らない() {
+    val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val sent = java.util.Collections.synchronizedList(ArrayList<String>())
+    app.shell.fetchForTest = { req -> // 本物のサーバへは送らない
+      sent += req.getString("method")
+      if (req.getString("method") == "DELETE") { asked.complete(Unit); reply.await() }
+      JSONObject().put("status", 200).put("headers", JSONObject()).put("body", "{}")
+    }
+    try {
+      page("complete_onboarding", "answers" to JSONArray("[2,1,1,0]"), "telemetry" to true, "text" to false, "trivia" to false)
+      page("set_telemetry", "on" to true)
+      waitFor("要約を送った") { "POST" in sent }
+      val kept = app.getDatabasePath("yomirin-broken-1.sqlite").apply { writeText("壊れた記録") }
+      runBlocking {
+        val asking = launch(kotlinx.coroutines.Dispatchers.Default) { app.shell.pageAsks("ui.send", JSONArray().put(JSONObject().put("type", "wipe_all"))) }
+        kotlinx.coroutines.withTimeout(8_000) { asked.await() }
+        val early = !kept.exists()
+        asking.cancel() // 画面を閉じた(PageActivity.onDestroy)
+        asking.join()
+        reply.complete(Unit)
+        waitFor("残した記録が消える", 5_000) { !kept.exists() }
+        assertTrue("返事を待つ間は、まだ残っていた(この間に殺されると残る)", early)
+      }
+      assertTrue("記録が残っている", page("get_status").getJSONObject("state").isNull("onboarded_at"))
+    } finally {
+      reply.complete(Unit)
+      page("set_telemetry", "on" to false)
+      app.shell.fetchForTest = null
+    }
+  }
+
   @Test fun ダッシュボードの描画が落ちても_アプリは落ちない() {
     val page = inst.startActivitySync(PageActivity.intent(app, PageActivity.DASHBOARD).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PageActivity
     assertNotNull(ui.wait(Until.findObject(By.clazz("android.webkit.WebView").pkg(app.packageName)), 15_000))
