@@ -214,6 +214,8 @@ export function createAppShell(native) {
     },
     onWatchdog: () => core.onWatchdog(),
     recover: () => core.recoverSession(),
+    /** 起動のとき: 届かなかった使われ方の要約と、サーバの行を消す頼みを送り直す(拡張の onStartup と同じ)。 */
+    sendLater: () => sendTelemetryLater(),
     getCurrent: () => core.getCurrent(),
     /** 拡張の書き出しを取り込む(計測中は断る。アプリに記録があれば断る)。 */
     importExport: core.serial(async (data) => {

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fakeChrome, fakeFetch, install } from './lib/fake-chrome.mjs';
-import { TELEMETRY, SERVER } from '../../extension/src/core/config.js';
+import { TELEMETRY, SERVER, TM_FORGET_KEY } from '../../extension/src/core/config.js';
 import { sessionCounts } from '../../extension/src/core/telemetry.js';
 import { EventType, turnOf } from '../../extension/src/core/events.js';
 import {
@@ -184,4 +184,37 @@ test('クイズの作ったページ・何ページ前か・ページ番号は�
   assert.equal(turnOf(0), 0);
   assert.equal(turnOf(6), 6);
   for (const bad of [-1, 1.5, '3', null, undefined, NaN, 1e9]) assert.equal(turnOf(bad), null, String(bad));
+});
+
+test('全消去がどこで失敗しても、もう一度押せば、サーバの行を消しにいく(消してほしい ID を無くさない)', async (t) => {
+  const { chrome, net } = setup(t);
+  const local = chrome.storage.local;
+  const ops = ['get', 'set', 'remove'];
+  const real = Object.fromEntries(ops.map((k) => [k, local[k]]));
+  // wipeAll と同じ: 消してほしい ID だけを残して、ほかを消す
+  const wipe = async () => local.remove(Object.keys(await local.get(null)).filter((k) => k !== TM_FORGET_KEY));
+  let failures = 0;
+  for (let at = 0; ; at += 1) {
+    chrome.data.clear();
+    chrome.data.set('telemetry_consent', true);
+    await queueTelemetry(row(1));
+    const id = chrome.data.get('telemetry_id');
+    net.calls.length = 0;
+    let n = 0;
+    for (const k of ops) {
+      local[k] = async (...args) => {
+        if (n++ === at) throw new Error('quota');
+        return real[k](...args);
+      };
+    }
+    const first = await forgetTelemetry(wipe).catch(() => 'failed');
+    Object.assign(local, real);
+    if (n <= at) break; // もう失敗させる所が無い
+    failures += 1;
+    if (first === 'failed') await forgetTelemetry(wipe);
+    await flushTelemetry(); // 次の起動
+    assert.ok(deletes(net).some((c) => c.init.headers['x-rs-telemetry'] === id), `${at} 番目の失敗`);
+    assert.equal(chrome.data.has(TM_FORGET_KEY), false, `${at} 番目の失敗`);
+  }
+  assert.ok(failures >= 6, String(failures));
 });
