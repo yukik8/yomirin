@@ -165,20 +165,38 @@ public enum PageFrames {
     return gone >= 4 && came >= 4
   }
 
-  /// 本の地を半分ほどの暗さにして覆った画面か(Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が重なるので、
-  /// 窓の左右の端で見る。一覧や目次の端は、本と同じ明るさか、ほとんど黒。端まである挿絵と間違えないよう、端が1色のときだけ
-  static func isDimmed(_ f: GrayFrame, book: Int, insets: BodyInsets) -> Bool {
-    let ys = rows(f, insets), edge = max(2, f.width / 50)
-    guard !ys.isEmpty, f.width > edge * 4 else { return false }
-    let dark = { (xs: Range<Int>) -> Bool in
+  /// 窓の端の、いちばん多い明るさと、その割合。左の端・右の端・上の帯(窓の題の下。本文の範囲より上)。
+  static func edges(_ f: GrayFrame, insets: BodyInsets) -> (left: (level: Int, share: Double), right: (level: Int, share: Double), top: (level: Int, share: Double))? {
+    let ys = rows(f, insets), edge = max(2, f.width / 50), band = (ys.lowerBound / 3)..<(ys.lowerBound * 3 / 4)
+    guard !ys.isEmpty, !band.isEmpty, f.width > edge * 4 else { return nil }
+    let most = { (xs: Range<Int>, ys: Range<Int>) -> (level: Int, share: Double) in
       var hist = [Int](repeating: 0, count: 256)
       for y in ys { for x in xs { hist[Int(f.at(x, y))] += 1 } }
-      let most = hist.indices.max { hist[$0] < hist[$1] } ?? 255
-      guard hist[most] * 5 >= ys.count * xs.count * 4 else { return false }
-      let level = Double(most)
-      return (0.35...0.65).contains(level / Double(max(1, book)))
+      let level = hist.indices.max { hist[$0] < hist[$1] } ?? 255
+      return (level, Double(hist[level]) / Double(xs.count * ys.count))
     }
-    return dark(1..<(1 + edge)) && dark((f.width - 1 - edge)..<(f.width - 1))
+    return (most(1..<(1 + edge), ys), most((f.width - 1 - edge)..<(f.width - 1), ys), most(1..<(f.width - 1), band))
+  }
+
+  /// 本のページを半分ほどの暗さにして覆った画面か(Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が重なるので、
+  /// 窓の端で見る。前に確かめたページの端と比べるので、もともと端が灰色のページとは取り違えない(大きさの違うページとは比べず、
+  /// 本の地の明るさと比べる)。端が1色でなければ違う。比べる端が暗くて決められなければ nil。
+  /// top: 上の帯も暗くなっていることまで求める
+  static func isDimmed(_ f: GrayFrame, page: GrayFrame?, book: Int, insets: BodyInsets, top: Bool) -> Bool? {
+    guard let e = edges(f, insets: insets) else { return false }
+    let was = page.flatMap { $0.width == f.width && $0.height == f.height ? edges($0, insets: insets) : nil }
+    var out: Bool? = true
+    for (now, before) in [(e.left, was?.left.level), (e.right, was?.right.level)] + (top ? [(e.top, was?.top.level)] : []) {
+      let before = before ?? book
+      if before < 90 { out = out == false ? false : nil } else if now.share < 0.8 || !(0.35...0.65).contains(Double(now.level) / Double(before)) { out = false }
+    }
+    return out
+  }
+
+  /// 上の帯の明るさが違うか(Kindle の一覧では、書名の帯が暗い道具の帯に替わる)。
+  static func topChanged(_ a: GrayFrame, _ b: GrayFrame, insets: BodyInsets) -> Bool {
+    guard let a = edges(a, insets: insets), let b = edges(b, insets: insets) else { return false }
+    return abs(a.top.level - b.top.level) > backgroundShift
   }
 
   /// 本文の範囲の地の色(いちばん多い明るさ)。
@@ -451,7 +469,7 @@ public struct PageTracker: Sendable {
   /// 最後に見たコマが、本の地を半分ほど暗く覆った画面か(地の暗い本では nil)
   var dimmed: Bool? {
     guard let prev, let background, background >= 128 else { return nil }
-    return PageFrames.isDimmed(prev, book: background, insets: insets)
+    return PageFrames.isDimmed(prev, page: base, book: background, insets: insets, top: false)
   }
 
   /// めくりの動きの途中か(落ち着くのを待っている)
@@ -484,10 +502,12 @@ public struct PageTracker: Sendable {
     forget()
   }
 
-  /// 最後に確かめたページのままか。縮め方の違う絵とも比べるので、字が入れ替わっていないかで見る
-  func isBase(_ frame: GrayFrame) -> Bool {
-    guard let base, base.width == frame.width, base.height == frame.height else { return false }
-    return !PageFrames.replaced(base, frame, insets: insets) && !PageFrames.replaced(frame, base, insets: insets)
+  /// 上の帯の明るさが、前に確かめたページと違うか
+  func looksLikeList(_ frame: GrayFrame) -> Bool { base.map { PageFrames.topChanged($0, frame, insets: insets) } ?? false }
+
+  /// 同じ字が並んでいるか。縮め方の違う絵どうしを比べるので、画素の差ではなく、字が入れ替わっていないかで見る。大きさが違えば true
+  func sameText(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+    !PageFrames.replaced(a, b, insets: insets) && !PageFrames.replaced(b, a, insets: insets)
   }
 
   /// 最後に知らせたページのままか
@@ -581,7 +601,7 @@ public struct PageTracker: Sendable {
     guard isPage(frame) else {
       // 読書アプリの一覧や読み終えた画面に替わった(そこから同じページに戻ったのは数えない)
       guard changed, !PageFrames.samePage(pageFrame, frame, insets: insets) else { return [] }
-      return [.other(sideways: !coveredAtEnd(frame) && PageFrames.isPage(frame, insets: insets, vertical: nil, background: background, last: pageFrame))]
+      return [.other(sideways: !isCovered(frame) && PageFrames.isPage(frame, insets: insets, vertical: nil, background: background, last: pageFrame))]
     }
     var out: [Event] = []
     if var r = PageFrames.textRect(frame, insets: insets) {
@@ -616,13 +636,13 @@ public struct PageTracker: Sendable {
       odd = nil
     }
     // 読み終えた画面に明るい札が大きく重なると、いちばん多い明るさは本と同じになる
-    return !coveredAtEnd(frame) && PageFrames.isPage(frame, insets: insets, vertical: vertical, background: background, last: pageFrame)
+    return !isCovered(frame) && PageFrames.isPage(frame, insets: insets, vertical: vertical, background: background, last: pageFrame)
   }
 
-  /// 最後のページのあとの、本の地を暗く覆った画面か。途中のページでは見ない(両端が灰色のページを落とさない)
-  private func coveredAtEnd(_ frame: GrayFrame) -> Bool {
-    guard atEnd, let background, background >= 128 else { return false }
-    return PageFrames.isDimmed(frame, book: background, insets: insets)
+  /// 本のページを暗く覆った画面か。途中のページでは、上の帯まで暗いときだけ(両端が灰色のページを落とさない)
+  private func isCovered(_ frame: GrayFrame) -> Bool {
+    guard let background, background >= 128 else { return false }
+    return PageFrames.isDimmed(frame, page: base, book: background, insets: insets, top: !atEnd) == true
   }
 }
 
@@ -717,10 +737,11 @@ public final class PageWatcher {
   /// 知らせたページの字を読み取れなかった。もう一度知らせるなら true(回数に上限がある)。
   func retry(_ pass: CaptureGate.Pass) -> Bool { self.pass == pass && tracker?.retry() == true }
 
-  /// この1枚(窓全体)が、最後に確かめたページのままか。
-  func isBack(_ pass: CaptureGate.Pass, _ shot: Shot) -> Bool {
-    guard self.pass == pass, let f = PageFrames.gray(shot.image, scale: shot.scale)?.shrunk(to: Self.pxPerPt) else { return false }
-    return tracker?.isBase(bodySide(f, shot.window.width)) ?? false
+  /// 見つけたコマは一覧で、この1枚(窓全体)を撮ったときには閉じていたか。コマの上の帯が前に確かめたページと違い、1枚とも違う画面のとき。
+  func wasList(_ pass: CaptureGate.Pass, _ shot: Shot, _ frame: GrayFrame?) -> Bool {
+    guard self.pass == pass, let frame, let tracker, tracker.looksLikeList(frame),
+          let f = PageFrames.gray(shot.image, scale: shot.scale)?.shrunk(to: Self.pxPerPt) else { return false }
+    return !tracker.sameText(bodySide(f, shot.window.width), frame)
   }
 
   /// 渡したページは始めた本のものだった。

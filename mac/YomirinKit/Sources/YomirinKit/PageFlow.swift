@@ -25,8 +25,6 @@ public final class PageFlow {
     let layout: Int
     /// 読み終えた画面らしいか(分からなければ nil)
     let dimmed: Bool?
-    /// 見つけたとき、始めた本だと確かめられていたか(最後のページのあとは、確かめられない間も見ている)
-    let sure: Bool
   }
 
   private let driver: SessionDriver
@@ -143,7 +141,7 @@ public final class PageFlow {
   func take(_ pass: CaptureGate.Pass, _ events: [PageTracker.Event]) {
     guard let session = driver.sessionID, driver.live?.pass == pass else { return }
     if !events.contains(where: \.isOther) { latest += 1 } // 一覧などを開いただけなら、読みかけのページはいまのページのまま
-    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout, dimmed: watcher.dimmed, sure: driver.isHere(pass)))
+    queue.append(Batch(pass: pass, session: session, events: events, number: latest, frame: watcher.shown, layout: layout, dimmed: watcher.dimmed))
     guard !draining else { return }
     draining = true
     Task { await drain(generation) }
@@ -186,8 +184,10 @@ public final class PageFlow {
     }
     // 欄の開け閉めで組み直されたコマだった。欄を外したコマで、ページとして出し直される
     guard b.layout == layout else { return }
-    // 確かめられない間に見つけたコマは、一覧だったかもしれない。撮った1枚が前に確かめたページのままなら、一覧が閉じて戻っただけ
-    if !b.sure, watcher.isBack(b.pass, shot) {
+    // 始めた本だと確かめたのは、この1枚。見つけたコマのほうは、もう閉じた一覧だったかもしれない(Kindle で一覧から注釈の欄を開くと、
+    // 欄だけが先に出た途中の画面が 0.1 秒ほど挟まり、幅も読めない)。ページの番号も前のままなら、まだめくりと決めない。
+    // 次に落ち着いたコマを、前に確かめたページと比べて決める。めくってすぐ戻したときは、コマがふつうのページなので、数える
+    if b.events.contains(.turn), let place, place == seenPlace, watcher.wasList(b.pass, shot, b.frame) {
       watcher.forget()
       latest += 1
       send(b.session, ["type": "rs_page_gone"])

@@ -895,7 +895,7 @@ struct PageFlowTests {
   /// 読み終えた画面(本物の Kindle と同じ形): 本のページを半分の暗さで覆い、真ん中に大きな札と横書きの字。窓の左右の端は覆った地のまま
   static func endSheet(_ page: GrayFrame, card: UInt8) -> GrayFrame {
     var px = page.pixels.map { $0 / 2 }
-    for y in 20..<page.height { for x in 14..<(page.width - 14) { px[y * page.width + x] = card } }
+    for y in 48..<page.height { for x in 14..<(page.width - 14) { px[y * page.width + x] = card } }
     for l in 0..<5 { for y in (50 + l * 14)..<(56 + l * 14) { for x in 30..<160 where (x + l) % 4 < 2 { px[y * page.width + x] = card > 128 ? 20 : 240 } } }
     return GrayFrame(width: page.width, height: page.height, pixels: px, scale: 0.5)
   }
@@ -940,10 +940,13 @@ struct PageFlowTests {
     #expect(f.turns == 1)
   }
 
-  @Test("最後のページで、一覧をページと取り違え、確かめの1枚を撮る前に閉じて戻っても、めくりに数えない。次のめくりは数える", arguments: [true, false])
-  func listClosedBeforeCheck(_ back: Bool) async throws {
+  /// 一覧のあとの画面: 元のページに戻った・欄だけが先に出た途中の画面(本文と書名は欄の無い配置のままで、幅は 0 と読む)・別のページへ跳んだ
+  enum AfterList: CaseIterable { case back, paneHalfway, jump }
+
+  @Test("一覧をページと取り違え、確かめの1枚を撮る前に一覧が閉じたら、めくりに数えない。別のページへ跳んだなら数える",
+        arguments: AfterList.allCases, [true, false])
+  func listClosedBeforeCheck(_ after: AfterList, _ noticed: Bool) async throws {
     let f = try await FlowRig()
-    f.r.screen.paintsWhole = true
     try await f.start("作りものの本A")
     f.show("作りものの本A", page: 23)
     f.clock += 5
@@ -951,28 +954,110 @@ struct PageFlowTests {
     await f.r.poll()
     let page = f.r.screen.scenes.last!
     let before = f.turns
-    f.show("作りものの本A", page: 23, columns: 5) // 一覧: 前後のページも縦書きで並ぶので、ページに見える。表示は読めない
+    f.show("作りものの本A", page: 23, columns: 5) // 一覧: 前後のページも縦書きで並ぶので、ページに見える。表示は読めず、上の帯は暗い
+    f.repaint { g in GrayFrame(width: g.width, height: g.height, pixels: [UInt8](repeating: 45, count: g.width * 36) + g.pixels[(g.width * 36)...], scale: 0.5) }
     f.r.screen.scenes[f.r.screen.scenes.count - 1].bottom = []
     f.clock += 5
-    await f.r.poll()
-    try #require(!f.r.driver.isHere(f.r.driver.live!.pass))
+    if noticed { await f.r.poll() } // 見回りが先に「確かめられない」と気づく
+    try #require(f.r.driver.isHere(f.r.driver.live!.pass) != noticed)
     var checks = 0
     f.r.screen.beforeShot = { area in
       guard case .whole(let s) = area, s == nil else { return }
       checks += 1
       guard checks == 1 else { return }
-      if back { f.r.screen.scenes.append(page) } else { f.show("作りものの本A", page: 22) } // 一覧から前のページへ跳んだ
+      switch after {
+      case .back: f.r.screen.scenes.append(page)
+      case .jump: f.show("作りものの本A", page: 15)
+      case .paneHalfway:
+        var half = page
+        let g = page.frame!
+        var px = g.pixels
+        for y in 0..<g.height { for x in (g.width - 46)..<g.width { px[y * g.width + x] = 25 } }
+        half.frame = GrayFrame(width: g.width, height: g.height, pixels: px, scale: 0.5)
+        f.r.screen.scenes.append(half)
+      }
     }
-    await f.steps(4)
+    await f.steps(2)
+    if after == .paneHalfway { f.show("作りものの本A", page: 23, columns: 4, pane: 204) } // 組み直されて、幅も読める
+    await f.steps(3)
     await f.r.poll()
     await f.steps(6)
     #expect(checks >= 1)
-    if back { #expect(f.turns == before) } else { #expect(f.turns > before) }
+    if after == .jump { #expect(f.turns > before) } else { #expect(f.turns == before) } // 跳んだときは、一覧への分も数えることがある(前から)
     let n = f.turns
-    f.show("作りものの本A", page: 21)
+    f.show("作りものの本A", page: 22, columns: after == .paneHalfway ? 4 : 8, pane: after == .paneHalfway ? 204 : 0)
     f.clock += 5
     await f.steps(4)
     #expect(f.turns == n + 1)
+  }
+
+  @Test("めくってすぐ戻し、確かめの1枚を撮るときには元のページでも、2回数える")
+  func turnAndBack() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    let page = f.r.screen.scenes.last!
+    f.show("作りものの本A", page: 2)
+    f.clock += 5
+    var checks = 0
+    f.r.screen.beforeShot = { area in
+      guard case .whole(let s) = area, s == nil else { return }
+      checks += 1
+      if checks == 1 { f.r.screen.scenes.append(page) }
+    }
+    await f.steps(6)
+    #expect(f.turns == 2)
+  }
+
+  @Test("両端が灰色の本: 最後のページから前へ戻っても読み終えたと伝えない。終わりの画面なら伝える", arguments: [95, 125, 160] as [UInt8])
+  func grayBook(_ edge: UInt8) async throws {
+    let f = try await FlowRig()
+    let framed = { (g: GrayFrame) -> GrayFrame in
+      var px = g.pixels
+      for y in 0..<g.height { for x in 0..<g.width where x < 12 || x >= g.width - 12 { px[y * g.width + x] = edge } }
+      return GrayFrame(width: g.width, height: g.height, pixels: px, scale: 0.5)
+    }
+    try await f.start("作りものの本A", paint: framed)
+    for p in [23, 22, 23] {
+      f.show("作りものの本A", page: p)
+      f.repaint(framed)
+      f.clock += 5
+      await f.steps(3)
+      await f.r.poll()
+    }
+    #expect(!f.sent.contains { $0.type == "rs_book_end_screen" })
+    let page = f.r.screen.scenes.last!.frame!
+    f.show("作りものの本A", page: 23)
+    f.repaint { _ in Self.endSheet(page, card: 28) }
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.sent.contains { $0.type == "rs_book_end_screen" })
+  }
+
+  @Test("途中のページで、窓を暗く覆って明るい大きな札が出て消えても、めくりに数えない")
+  func sheetMidway() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    let page = f.r.screen.scenes.last!
+    f.show("作りものの本A", page: 1)
+    f.repaint { _ in Self.endSheet(page.frame!, card: 245) }
+    f.clock += 5
+    await f.steps(4)
+    f.r.screen.scenes.append(page)
+    f.clock += 5
+    await f.steps(4)
+    #expect(f.turns == 0)
+  }
+
+  @Test("同じ番号の画面が続くときも、ふつうのめくりは1回ずつ数える")
+  func samePlaceTurns() async throws {
+    let f = try await FlowRig()
+    try await f.start("作りものの本A")
+    for i in 1...4 {
+      f.show("作りものの本A", page: 2 + i / 2)
+      f.clock += 5
+      await f.steps(3)
+      #expect(f.turns == i)
+    }
   }
 
   @Test("離れて戻った直後(2 秒以内)に読み終えた画面へ進んでも・戻ったらもう読み終えた画面でも、読み終えたと伝える", arguments: [true, false])
