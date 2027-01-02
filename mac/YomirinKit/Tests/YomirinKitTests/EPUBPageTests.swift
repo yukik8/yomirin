@@ -109,7 +109,7 @@ final class NameEar: Sendable {
   func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
 }
 
-/// つなごうとしている跡のある口の番号(ports のうち)
+/// つなごうとしている跡のある口の番号(ports のうち)。相手の側の列だけを見る(ほかのアプリが、たまたま同じ番号で待ち受けていることがある)
 func reaching(_ ports: [Int]) -> Set<Int> {
   let p = Process(), out = Pipe()
   p.executableURL = URL(filePath: "/usr/sbin/netstat")
@@ -118,8 +118,11 @@ func reaching(_ ports: [Int]) -> Set<Int> {
   try? p.run()
   let d = out.fileHandleForReading.readDataToEndOfFile()
   p.waitUntilExit()
-  let all = String(decoding: d, as: UTF8.self)
-  return Set(ports.filter { all.contains(".\($0) ") })
+  let far = String(decoding: d, as: UTF8.self).split(separator: "\n").compactMap { l in
+    let c = l.split(separator: " ")
+    return c.count > 4 && c[0].hasPrefix("tcp") ? c[4].split(separator: ".").last.flatMap { Int($0) } : nil
+  }
+  return Set(ports).intersection(far)
 }
 
 /// 閉じた窓。CI が混むと、開くだけで 20 秒を超えることがあるので、待つ上限だけを長くする

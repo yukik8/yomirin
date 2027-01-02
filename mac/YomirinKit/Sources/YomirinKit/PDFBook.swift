@@ -3,7 +3,6 @@
 // 重いページや壊れたページでも、画面の列は止まらない。本は写さず、書き込まない。
 
 import CoreGraphics
-import CryptoKit
 import Foundation
 import PDFKit
 
@@ -72,24 +71,24 @@ final class PagePictures {
 }
 
 @MainActor
-public final class PDFBook {
+public final class PDFBook: WindowBook {
   public let title: String
   public let count: Int
   /// いまのページ(0 から)
   public private(set) var index = 0
-  /// 右へめくって戻る本か(まだ分からなければ nil)。本人が選んでいれば、それ
   public var rightToLeft: Bool? { chosen ?? found }
-  /// 本人が選んだ向き
   public var chosen: Bool?
   private var found: Bool?
-  /// 本の鍵の元(「file:」+ 中身の SHA-256)。できるまで nil で、その間は計測を始められない
   public private(set) var key: String?
   let text: PDFText
   let pictures: PagePictures
   private let data: Data
+  /// 作った絵(いまのページと、その前後。fit の大きさのものだけ)
+  private(set) var made: [Int: PDFPictures.Picture] = [:]
+  private var fit: Fit?
 
   private init(title: String, data: Data, text: PDFText, pictures: [PDFPictures]) {
-    self.title = title
+    self.title = BookTitle.clean(title)
     self.data = data
     self.text = text
     self.pictures = PagePictures(pictures)
@@ -108,17 +107,13 @@ public final class PDFBook {
     return (data, try PDFText(data: data), try (0..<2).map { _ in try PDFPictures(data: data) })
   }
 
-  /// めくる向きを調べる(開いたあとに1回)。
   func findDirection() async { found = await text.rightToLeft() ?? false }
+  func findKey() async { key = await BookKey.make(data) }
 
-  /// 本の鍵を作る(開いたあとに1回。数百 MB で 0.2〜0.4 秒)。
-  func findKey() async { key = await Self.hash(data) }
+  var position: BookPosition? { .page(index + 1, of: count) }
+  var isFirst: Bool { index == 0 }
+  var here: Int? { index }
 
-  @concurrent private static func hash(_ d: Data) async -> String {
-    "\(ReadingApps.own):" + SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
-  }
-
-  /// 進む(戻る)。動けなければ false。
   @discardableResult
   public func turn(_ step: Int) -> Bool {
     let to = index + step
@@ -127,10 +122,34 @@ public final class PDFBook {
     return true
   }
 
-  /// 左(右)の端を押した・← (→)を押したときに、進むなら 1、戻るなら -1。
-  /// 向きがまだ分からない間は、最初のページではどちらも進む(戻る先が無い)。
-  func step(left: Bool) -> Int {
-    guard let rightToLeft else { return left && index > 0 ? -1 : 1 }
-    return left == rightToLeft ? 1 : -1
+  func ready(_ fit: Fit) -> Leaf? {
+    if fit != self.fit { (made, self.fit) = ([:], fit) }
+    made = made.filter { abs($0.key - index) <= 1 }
+    return made[index].map { leaf(index, $0) }
   }
+
+  func make(_ fit: Fit) async -> Leaf? {
+    let i = index
+    if let l = ready(fit) { return l }
+    let p = await pictures.picture(i, in: fit.box, scale: fit.scale)
+    guard !Task.isCancelled else { return nil }
+    made[i] = p
+    return leaf(i, p)
+  }
+
+  func prepare(_ fit: Fit) async {
+    for k in [index + 1, index - 1] where (0..<count).contains(k) && made[k] == nil {
+      let p = await pictures.picture(k, in: fit.box, scale: fit.scale)
+      guard !Task.isCancelled else { return }
+      made[k] = p
+    }
+  }
+
+  func read(_ leaf: Leaf) async throws -> ReadPage? {
+    guard let p = try await text.page(leaf.id) else { return nil }
+    if p.source == .image { AppModel.debug("字の無いページを、絵から読んだ") }
+    return p.page
+  }
+
+  private func leaf(_ i: Int, _ p: PDFPictures.Picture?) -> Leaf { Leaf(id: i, image: p?.image, size: p?.page, isLast: i == count - 1) }
 }
