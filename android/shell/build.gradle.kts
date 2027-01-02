@@ -27,6 +27,8 @@ dependencies {
   // 核を動かす QuickJS(選んだ理由と数字は docs/design.md)
   implementation("io.github.dokar3:quickjs-kt:1.1.4")
   api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+  compileOnly("com.microsoft.onnxruntime:onnxruntime:1.28.0") // 本文の字を読む(NdlModel)。Android では onnxruntime-android(app の build.gradle.kts)
+  testImplementation("com.microsoft.onnxruntime:onnxruntime:1.28.0")
   compileOnly(files(oldest)) // org.json も、端末に入っているものを使う
   testImplementation("org.json:json:20250517")
   testImplementation("junit:junit:4.13.2")
@@ -39,6 +41,7 @@ tasks.test {
   systemProperty("yomirin.web", rootProject.layout.buildDirectory.dir("web-assets/web").get().asFile.path)
   // Mac と同じ答えかを照らす表(Mac のテストも読む)
   rootProject.file("../tests/fixtures").let { inputs.dir(it); systemProperty("yomirin.fixtures", it.path) }
+  rootProject.file("ocr-model/files").let { inputs.dir(it); systemProperty("yomirin.ocr", it.path) }
   maxHeapSize = "512m"
   testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

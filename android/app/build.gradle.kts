@@ -19,13 +19,19 @@ android {
   }
   buildFeatures { buildConfig = true }
   buildTypes {
-    debug { applicationIdSuffix = ".debug" } // 開発版の記録を、ふだん使う版の記録と混ぜない
+    debug {
+      applicationIdSuffix = ".debug" // 開発版の記録を、ふだん使う版の記録と混ぜない
+      ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // 字を読む部品が大きいので、使う分だけ入れる
+    }
     release { isMinifyEnabled = false }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+  // 本文の字を読むモデル(ocr-model/)。出す版には、計測につなぐまで入れない
+  sourceSets.getByName("debug").assets.srcDir("../ocr-model/files")
+  androidResources { noCompress += "onnx" } // 広げて写さずに、そのまま開く
   lint {
     warningsAsErrors = false
     abortOnError = true
@@ -52,6 +58,7 @@ androidComponents.onVariants { v ->
 dependencies {
   implementation(project(":shell"))
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+  debugImplementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0") // 統計の送信が入る前の版。上げるときは中身を見直す
   androidTestImplementation("androidx.test:runner:1.6.2")
   androidTestImplementation("androidx.test.ext:junit:1.2.1")
   androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")

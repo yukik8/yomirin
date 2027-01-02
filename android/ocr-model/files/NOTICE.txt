@@ -1,0 +1,10 @@
+本文の字を読むモデル
+  国立国会図書館 NDLOCR-Lite の文字列認識モデル(parseq-ndl-24x256-30)
+  https://github.com/ndl-lab/ndlocr-lite
+  クリエイティブ・コモンズ 表示 4.0 国際(CC BY 4.0)
+  https://creativecommons.org/licenses/by/4.0/deed.ja
+  変えた所: 行列の掛け算の重みを 8 ビットにした。字の表を別のファイルに取り出した
+
+モデルを動かす部品
+  ONNX Runtime 1.28.0(Microsoft Corporation・MIT License)
+  https://github.com/microsoft/onnxruntime
