@@ -19,6 +19,11 @@ public struct BookIdentity: Sendable {
   /// 始めた本と違う(かもしれない)書名が見えた。次の鼓動の 20 秒に、別の本の時間が混じっているかもしれない
   private var doubted = false
   private var notBook = 0
+  /// 本の形でない画面が続き始めた時刻。見回りとめくりの確かめが続けて走ると、同じ画面を一瞬に何度も読むので、回数だけでは決めない
+  private var notBookSince: Date?
+  static let leaveAfter: TimeInterval = 1.5
+  /// この長さより短ければ、画面が替わる途中の1枚かもしれない(一覧から目次を閉じて検索を開くまでなど)
+  static let glitch: TimeInterval = 0.8
   /// 始めた本の中で、本文でない画面(ページの一覧・目次・検索)を開いている。離れてはいないが、本文は見えていない
   private(set) var aside = false
   /// 最後に見えたのが、始めた本(その一覧・検索も含む)か
@@ -32,22 +37,25 @@ public struct BookIdentity: Sendable {
   public init(title: String) { self.title = title }
 
   /// 帯を読んだ結果を入れる。nil は撮れなかった(離れた証拠にはならない)。
-  public mutating func judge(_ info: BookBands.Info?) -> BookVerdict {
+  public mutating func judge(_ info: BookBands.Info?, at now: Date) -> BookVerdict {
     guard let info else { return .unsure }
     // 始めた本の中で、本文でない画面を開いている。読んではいないので、数えずに待つ。検索の画面には書名が出ないので、
     // 直前まで始めた本(かその一覧)だったときだけ、その本の検索とみる
     aside = Self.isOverview(of: title, info) || (info.isSearch && inBook)
     if aside {
-      (notBook, inBook) = (0, true)
+      (notBook, notBookSince, inBook) = (0, nil, true)
       return .unsure
     }
     guard info.isBook else {
       notBook += 1
-      let left = notBook >= Self.readsToLeave
-      if left || !info.isBlank { inBook = false } // 画面が替わる途中の、何も読めない1枚では決めない
+      let lasted = now.timeIntervalSince(notBookSince ?? now)
+      notBookSince = notBookSince ?? now
+      let left = notBook >= Self.readsToLeave && lasted >= Self.leaveAfter
+      // 画面が替わる途中の、何も読めない・何とも読めない1枚では決めない
+      if left || (!info.isBlank && lasted >= Self.glitch) { inBook = false }
       return left ? .away : .unsure
     }
-    notBook = 0
+    (notBook, notBookSince) = (0, nil)
     guard let t = info.title else { return .unsure }
     if Self.sameBook(title, t) {
       (mismatch, inBook) = (0, true)
