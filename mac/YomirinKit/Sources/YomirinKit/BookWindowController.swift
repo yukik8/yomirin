@@ -145,7 +145,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     let same = shown == l.id, again = same && leaf?.form == l.form, moved = placed != sheet
     (leaf, placed) = (l, sheet)
     if !again { speak(l) }
-    if !same { onEvent?(.shown(l.id)) } else if moved { onEvent?(.moved) }
+    if !same { onEvent?(.shown(l.id)) } else if moved || !again { onEvent?(.moved) }
   }
 
   /// 絵だけの窓なので、読み上げ(VoiceOver)には、いまの1枚の字を渡す。字を取るのに時間のかかる本もあるので、使っているときだけ。

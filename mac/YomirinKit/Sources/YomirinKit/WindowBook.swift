@@ -77,6 +77,26 @@ extension WindowBook {
   }
 }
 
+enum BookTitle {
+  /// 窓の題や「計測しますか?」に出せる形にする: 200 字まで。制御文字と、字の向きを替える文字(まわりの字まで並びが変わる)は除く
+  static func clean(_ title: String) -> String {
+    var out = String.UnicodeScalarView()
+    for c in title.unicodeScalars {
+      switch c.value {
+      case 0x61C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: continue
+      default: break
+      }
+      switch c.properties.generalCategory {
+      case .lineSeparator, .paragraphSeparator: out.append(" ")
+      case .control: if c.properties.isWhitespace, c.value != 0x85 { out.append(" ") }
+      default: out.append(c)
+      }
+      if out.count >= 200 { break }
+    }
+    return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+}
+
 enum BookKey {
   /// 中身から作る鍵(画面の列の外で。数百 MB で 0.2〜0.4 秒)
   @concurrent static func make(_ d: Data) async -> String {

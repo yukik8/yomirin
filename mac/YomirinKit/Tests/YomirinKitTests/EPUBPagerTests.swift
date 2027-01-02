@@ -10,7 +10,11 @@ struct EPUBPagerTests {
   let t = BookWindowTests()
 
   func pager(_ bodies: [String], _ css: String = "", direction: String = "") throws -> EPUBPager {
-    EPUBPager(try EPUBBookTests().book(bodies, css, direction: direction), title: "ファイルの名前", data: Data(bodies.joined().utf8))
+    try made(bodies, css, direction: direction).pager
+  }
+  func made(_ bodies: [String], _ css: String = "", direction: String = "", title: String = "雨の駅") throws -> (pager: EPUBPager, book: EPUBBook) {
+    let b = try EPUBBookTests().book(bodies, css, direction: direction, title: title)
+    return (EPUBPager(b, title: "ファイルの名前", data: Data(bodies.joined().utf8)), b)
   }
   static let three = [EPUBBookTests.body(14), "<p>短い章。</p>", EPUBBookTests.body(9, "号")]
 
@@ -140,6 +144,137 @@ struct EPUBPagerTests {
     try await t.until { b.w.view.note == nil && b.w.view.spoken == nil }
     try await b.settle()
     #expect(!b.pages.indices.map { b.text($0) }.joined().contains("開けません") && b.text(b.pages.count - 1) == "後。")
+  }
+
+  @Test("扉が横書きの本は、始めの2枚のうちに縦書きの字が出れば ← で進む。横書きの本の途中に縦書きの1枚があっても、向きは替えない")
+  func directionKept() async throws {
+    let css = "body:has(div) { writing-mode: vertical-rl }", down = "<div><p>縦の字。</p></div>"
+    for (n, want) in [(1, true), (2, true), (3, false), (5, false)] {
+      let p = try pager((0..<n).map { "<p>横\($0)。</p>" } + [down, "<p>あと。</p>"], css)
+      repeat {
+        _ = await p.make(Self.fit)
+        await p.prepare(Self.fit)
+      } while p.turn(1)
+      #expect(p.rightToLeft == want, "\(n)")
+    }
+  }
+
+  @Test("長すぎる題は切り、制御文字と字の向きを替える文字を除く")
+  func titles() async throws {
+    #expect(try made(["<p>字。</p>"], title: String(repeating: "長", count: 300_000)).pager.title == String(repeating: "長", count: 200))
+    #expect(try made(["<p>字。</p>"], title: "雨の\u{202E}駅\u{2066}と\u{200F}傘\u{85}").pager.title == "雨の駅と傘")
+    #expect(try made(["<p>字。</p>"], title: "\u{202E}").pager.title == "ファイルの名前")
+    #expect(BookTitle.clean("が👩‍👧\n二\u{7}行 ") == "が👩‍👧 二行")
+  }
+
+  // MARK: 時間切れ
+
+  /// 次に章を組む n 回を、時間切れにする
+  func stall(_ b: EPUBBook, _ n: Int) -> () -> Int {
+    var left = n
+    b.onLaid = { _ in if left > 0 { left -= 1; throw TimedOut() } }
+    return { left }
+  }
+  static let small = Fit(box: CGSize(width: 420, height: 500), scale: 1)
+
+  @Test("大きさを替えたときの組み直しが時間切れになっても、いた所を無くさず、本の終わりにもしない。大きさを戻すか、次へを押せば、いた所の字が出る", arguments: [false, true], [false, true])
+  func lateResize(_ more: Bool, _ press: Bool) async throws {
+    let bodies = [Self.body] + (more ? ["<p>次の章。</p>"] : [])
+    let (p, b) = try made(bodies)
+    _ = await p.make(Self.fit)
+    #expect(p.turn(1))
+    let a = try #require(await p.make(Self.fit)), was = try await text(p, a), at = p.position
+    let left = stall(b, 1)
+    let blank = try #require(await p.make(Self.small)), nothing = try await text(p, blank)
+    #expect(left() == 0 && blank.image == nil && blank.note != nil && blank.id == a.id && blank.form != a.form && !blank.isLast && nothing == "" && p.position == at && p.here == a.id)
+    #expect(p.ready(Self.small)?.note != nil) // 押すまでは、作り直さない
+    let to = press ? Self.small : Self.fit
+    if press { #expect(p.turn(1)) }
+    let c = try #require(await p.make(to)), now = try await text(p, c)
+    #expect(c.id == a.id && c.form != blank.form && c.note == nil && now.contains(was.prefix(6)))
+    // そのあとのめくりは、いつもどおり
+    #expect(p.turn(1))
+    let d = try #require(await p.make(to))
+    #expect(d.id != a.id && d.note == nil)
+  }
+  static let body = EPUBBookTests.body(14)
+
+  @Test("めくった先が時間切れになったら、次へでもう1度作る(字を飛ばさない)。続けて駄目なら、その章は開けないとみて先へ進む。戻れば、元の1枚")
+  func lateTurn() async throws {
+    let bodies = ["<p>前。</p>", Self.body, "<p>後。</p>"]
+    for how in 0...2 {
+      let (p, b) = try made(bodies), a = try #require(await p.make(Self.fit))
+      let left = stall(b, how == 2 ? 2 : 1)
+      #expect(p.turn(1))
+      let blank = try #require(await p.make(Self.fit))
+      #expect(blank.note != nil && blank.id != a.id && !blank.isLast && p.here == blank.id)
+      #expect(p.turn(how == 0 ? -1 : 1))
+      let c = try #require(await p.make(Self.fit)), now = try await text(p, c)
+      switch how {
+      case 0: #expect(c.id == a.id && now == "前。")
+      case 1: #expect(c.id == blank.id && c.form != blank.form && now.hasPrefix("雨の駅0番。"))
+      default:
+        #expect(c.note != nil && left() == 0 && p.turn(1))
+        let d = try #require(await p.make(Self.fit)), last = try await text(p, d)
+        #expect(last == "後。" && d.isLast)
+        #expect(p.turn(-1)) // 戻ったら、もう1度作る
+        let e = try #require(await p.make(Self.fit)), again = try await text(p, e)
+        #expect(e.note == nil && again.contains("13番。"))
+      }
+    }
+  }
+
+  @Test("始めの1枚が時間切れでも、次へでもう1度作れる")
+  func lateFirst() async throws {
+    let (p, b) = try made([Self.body])
+    _ = stall(b, 1)
+    let blank = try #require(await p.make(Self.fit))
+    #expect(blank.note != nil && !blank.isLast && p.turn(1))
+    let c = try #require(await p.make(Self.fit)), now = try await text(p, c)
+    #expect(c.id == blank.id && now.hasPrefix("雨の駅0番。"))
+  }
+
+  @Test("先読みの時間切れは覚えない。めくったら作り直す。中身を断った章は、先読みの1度だけ")
+  func latePrepare() async throws {
+    let (p, b) = try made(["<p>前。</p>", "<p>次。</p>"])
+    _ = await p.make(Self.fit)
+    let left = stall(b, 1)
+    await p.prepare(Self.fit)
+    #expect(left() == 0 && p.turn(1) && p.ready(Self.fit) == nil)
+    let c = try #require(await p.make(Self.fit)), now = try await text(p, c)
+    #expect(now == "次。" && c.isLast)
+    let q = try pager(["<p>前。</p>", "壊"])
+    _ = await q.make(Self.fit)
+    await q.prepare(Self.fit)
+    #expect(q.turn(1) && q.ready(Self.fit)?.note != nil && q.ready(Self.fit)?.isLast == false && !q.turn(1))
+  }
+
+  @Test("計測: 途中で時間切れになっても、開けない章で終わっても、「読み終えた」を出さない。出し直しはめくりに数えない", arguments: [false, true])
+  func flowLate(_ refused: Bool) async throws {
+    let (p, book) = try made(refused ? [Self.body, "壊"] : [Self.body]), b = try await BookRig(p)
+    try await b.begin()
+    b.w.turn(1)
+    try await b.settle()
+    if refused {
+      for _ in 0..<20 where b.w.leaf?.note == nil { b.w.turn(1); try await b.settle() }
+      #expect(b.w.leaf?.note != nil)
+      b.w.turn(1)
+      b.w.turn(1)
+    } else {
+      let left = stall(book, 1), n = try b.turns(), had = b.pages.count
+      b.w.window.setContentSize(CGSize(width: 620, height: 640))
+      try await t.until { b.w.leaf?.note != nil }
+      try await b.settle()
+      #expect(left() == 0)
+      b.w.turn(1)
+      try await t.until { b.w.leaf?.note == nil }
+      try await t.until { b.pages.count == had + 1 }
+      #expect(try b.turns() == n && b.w.view.note == nil)
+    }
+    try await b.settle()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!b.r.sent.contains { $0.hasPrefix("rs_book_end") })
+    b.w.window.close()
   }
 
   @Test("ファイルから開く。鍵は中身から作る。鍵のかかった本・読めないファイルは断る")

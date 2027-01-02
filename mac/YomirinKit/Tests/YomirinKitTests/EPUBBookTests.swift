@@ -12,8 +12,8 @@ struct EPUBBookTests {
   static func body(_ n: Int, _ word: String = "番") -> String { "<h1>雨の駅</h1>" + (0..<n).map { "<p>\($0)\(word)。\(EPUBTextTests.story[0])</p>" }.joined() }
 
   /// 本文が「壊」だけの章は、束の中で壊れていて開けない
-  func book(_ bodies: [String], _ css: String = "", direction: String = "", more: [MadeZip.Part] = [], limit: Duration = .seconds(300)) throws -> EPUBBook {
-    EPUBBook(try MadeEPUB.file(parts(bodies, css, direction: direction, more: more)), limits: .init(open: limit, move: .seconds(300), read: .seconds(300), draw: .seconds(300)))
+  func book(_ bodies: [String], _ css: String = "", direction: String = "", more: [MadeZip.Part] = [], title: String = "雨の駅", limit: Duration = .seconds(300)) throws -> EPUBBook {
+    EPUBBook(try MadeEPUB.file(parts(bodies, css, direction: direction, more: more, title: title)), limits: .init(open: limit, move: .seconds(300), read: .seconds(300), draw: .seconds(300)))
   }
 
   func parts(_ bodies: [String], _ css: String, direction: String, more: [MadeZip.Part], title: String = "雨の駅") -> [MadeZip.Part] {
@@ -245,7 +245,7 @@ struct EPUBBookTests {
     let parts = MadeEPUB.parts().map { $0.name == "OEBPS/text/一.xhtml" ? MadeZip.Part(name: $0.name, data: sjis) : $0 }, old = try await all(EPUBBook(try MadeEPUB.file(parts)))
     #expect(text(old) == "雨の駅。鈴が鳴る。", "\(text(old))")
     let slow = try book(["<p>前。</p>"], limit: .milliseconds(1)), one = try await slow.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 1)
-    #expect(one.image == nil && one.page == nil && one.count == 1 && one.isLast)
+    #expect(one.image == nil && one.page == nil && one.count == 1 && !one.isLast && one.failed == .late)
   }
 
   @Test("続けて頼んでも1枚ずつ作る。取り消した分は作らず、次を待たせない")

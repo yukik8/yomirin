@@ -88,7 +88,7 @@ public final class PDFBook: WindowBook {
   private var fit: Fit?
 
   private init(title: String, data: Data, text: PDFText, pictures: [PDFPictures]) {
-    self.title = title
+    self.title = BookTitle.clean(title)
     self.data = data
     self.text = text
     self.pictures = PagePictures(pictures)

@@ -33,8 +33,17 @@ public final class EPUBBook {
     public let vertical: Bool
     /// 本のどこまで読んだか(0〜1。章の大きさから見積もる)
     public let progress: Double
-    /// 本の終わりの画面か
+    /// 本の終わりの画面か(開けなかった章は、読んでいないので、終わりとしない)
     public let isLast: Bool
+    var failed: Failed?
+  }
+
+  /// 開けなかった理由
+  enum Failed {
+    /// 中身を断った(束に無い・壊れている)。もう1度頼んでも同じ
+    case refused
+    /// 時間切れか、WebKit の失敗。もう1度頼めば開けるかもしれない
+    case late
   }
 
   public enum Target: Hashable, Sendable {
@@ -100,7 +109,7 @@ public final class EPUBBook {
 
   /// s の次(前)の画面。本の端なら nil。
   public func target(after s: Screen) -> Target? {
-    s.index + 1 < s.count ? .page(chapter: s.place.chapter, index: s.index + 1) : s.isLast ? nil : .page(chapter: s.place.chapter + 1, index: 0)
+    s.index + 1 < s.count ? .page(chapter: s.place.chapter, index: s.index + 1) : isLast(chapter: s.place.chapter) ? nil : .page(chapter: s.place.chapter + 1, index: 0)
   }
   public func target(before s: Screen) -> Target? {
     s.index > 0 ? .page(chapter: s.place.chapter, index: s.index - 1) : s.place.chapter > 0 ? .page(chapter: s.place.chapter - 1, index: nil) : nil
@@ -137,7 +146,12 @@ public final class EPUBBook {
         return try await make(t, room, scale, again: true)
       }
       AppModel.debug("EPUB: 章を開けない(\(error))")
-      return Screen(place: Place(chapter: c, offset: 0), index: 0, count: 1, image: nil, page: nil, size: room, vertical: rightToLeft ?? false, progress: progress(c, 1), isLast: c == file.chapters.count - 1)
+      // いた所は残す(字の大きさや窓の大きさを替えたときの失敗で、章の頭へ戻さない)
+      let place = if case .at(let p) = t { p } else { Place(chapter: c, offset: 0) }
+      return Screen(
+        place: place, index: 0, count: 1, image: nil, page: nil, size: room, vertical: rightToLeft ?? false,
+        progress: progress(c, 1), isLast: false, failed: error as? EPUBPage.Refused == .notShown ? .refused : .late
+      )
     }
   }
 
