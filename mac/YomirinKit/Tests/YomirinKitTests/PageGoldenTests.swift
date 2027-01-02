@@ -18,6 +18,7 @@ struct PageGoldenTests {
     var insets: [[Double]]
     var images: [String: Image]
     var pairs: [[String]]
+    var covers: [[String]]
     var runs: [Run]
     var bands: [[[Int]]]
   }
@@ -35,6 +36,7 @@ struct PageGoldenTests {
   struct Answers: Codable, Equatable {
     var images: [String: [String]]
     var pairs: [String]
+    var covers: [String]
     var runs: [[String]]
     var bands: [String]
   }
@@ -123,7 +125,13 @@ struct PageGoldenTests {
 
   static func answer(_ a: GrayFrame, _ b: GrayFrame, _ i: BodyInsets) -> String {
     let pages = [nil, true, false].map { PageFrames.isPage(b, insets: i, vertical: $0, background: PageReader.background(a), last: a) ? "1" : "0" }.joined()
-    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)\(PageFrames.touched(a, b, insets: i) ? " 触" : "")\(PageFrames.isDimmed(b, book: PageReader.background(a), insets: i) ? " 暗" : "")"
+    return "\(n(PageFrames.change(a, b, insets: i) * 1000)) \(PageFrames.replaced(a, b, insets: i) ? "替" : "-") \(PageFrames.samePage(a, b, insets: i) ? "同" : "-") \(pages)\(PageFrames.touched(a, b, insets: i) ? " 触" : "")\(PageFrames.isDimmed(b, page: nil, book: PageReader.background(a), insets: i, top: false) == true ? " 暗" : "")"
+  }
+
+  /// 前のページ a の端と比べて、b が暗く覆われているか(左右の端だけ・上の帯も)と、上の帯の明るさが違うか
+  static func covers(_ a: GrayFrame, _ b: GrayFrame, _ i: BodyInsets) -> String {
+    let d = [false, true].map { PageFrames.isDimmed(b, page: a, book: PageReader.background(a), insets: i, top: $0).map { $0 ? "暗" : "明" } ?? "-" }
+    return "左右 \(d[0]) 上も \(d[1]) 帯 \(PageFrames.topChanged(a, b, insets: i) ? "違" : "同")"
   }
 
   static func answer(_ r: Cases.Run, _ frames: [String: GrayFrame]) -> [String] {
@@ -134,7 +142,7 @@ struct PageGoldenTests {
         let at = Date(timeIntervalSinceReferenceDate: Double(l[0].int) / 1000)
         got = t.feed(l[1].text.map { frames[$0]! }, at: at).map(show).joined(separator: ", ")
       } else {
-        switch s.text ?? "" {
+        switch s.text {
         case "lost": t.lost()
         case "hold": t.hold()
         case "forget": t.forget()
@@ -142,6 +150,10 @@ struct PageGoldenTests {
         case "redecide": t.redecide()
         case "placeAdvanced": t.placeAdvanced()
         case "dimmed": got = t.dimmed.map { $0 ? "暗" : "明" } ?? "-"
+        case "atEnd": t.atEnd = true
+        case "notAtEnd": t.atEnd = false
+        case let w? where w.hasPrefix("wasList "): // 「wasList 番号(same・moved) 撮った直後(still・gone)」
+          got = t.wasList(t.pageFrame, samePlace: w.contains(" same"), still: w.hasSuffix(" still")) ? "一覧" : "めくり"
         case "readAgain": t.readAgain()
         case "retry": got = t.retry() ? "もう一度" : "やめる"
         default: Issue.record("知らない手")
@@ -171,6 +183,7 @@ struct PageGoldenTests {
     return Answers(
       images: Dictionary(uniqueKeysWithValues: zip(names, drawn.map(\.1))),
       pairs: await each(c.pairs) { "\($0[0]) → \($0[1]): " + answer(frames[$0[0]]!, frames[$0[1]]!, insets[0]) },
+      covers: await each(c.covers) { "\($0[0]) → \($0[1]): " + covers(frames[$0[0]]!, frames[$0[1]]!, insets[0]) },
       runs: await each(c.runs) { answer($0, frames) },
       bands: c.bands.map { show(PageReader.columns($0.map { $0[0]..<$0[1] })) }
     )
@@ -188,6 +201,7 @@ struct PageGoldenTests {
     let want = try JSONDecoder().decode(Answers.self, from: Data(contentsOf: file))
     for k in Set(got.images.keys).union(want.images.keys).sorted() { #expect(got.images[k] == want.images[k], "絵 \(k)") }
     #expect(got.pairs == want.pairs)
+    #expect(got.covers == want.covers)
     #expect(got.bands == want.bands)
     #expect(got.runs.count == want.runs.count)
     for (i, (a, b)) in zip(got.runs, want.runs).enumerated() { #expect(a == b, "流れ \(i)") }

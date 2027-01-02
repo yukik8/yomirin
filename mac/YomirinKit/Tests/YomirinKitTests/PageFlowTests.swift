@@ -991,6 +991,24 @@ struct PageFlowTests {
     #expect(f.turns == n + 1)
   }
 
+  @Test("題の下の帯の明るさがページごとに違い、番号の同じ画面が続く本: 窓の大きさ(奇数・偶数)と絵の縮め方によらず、1回数えて1回だけ撮る",
+        arguments: [CGSize(width: 400, height: 300), CGSize(width: 401, height: 301), CGSize(width: 401, height: 300), CGSize(width: 400, height: 301)], [0, 0.25, 0.5, 1] as [CGFloat])
+  func bandedPages(_ size: CGSize, _ shift: CGFloat) async throws {
+    let f = try await FlowRig()
+    f.r.screen.size = size
+    f.r.screen.shift = shift
+    try await f.start("作りものの本A")
+    for i in 1...2 {
+      f.show("作りものの本A", page: 1)
+      if i == 1 { f.repaint { g in GrayFrame(width: g.width, height: g.height, pixels: [UInt8](repeating: 45, count: g.width * 36) + g.pixels[(g.width * 36)...], scale: 0.5) } }
+      let before = f.r.screen.shots.count
+      f.clock += 5
+      await f.steps(8)
+      #expect(f.turns == i && f.texts.count == i + 1)
+      #expect(f.r.screen.shots[before...].count { if case .whole(let s) = $0 { s == nil } else { false } } == 1)
+    }
+  }
+
   @Test("めくってすぐ戻し、確かめの1枚を撮るときには元のページでも、2回数える")
   func turnAndBack() async throws {
     let f = try await FlowRig()

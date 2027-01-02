@@ -29,24 +29,6 @@ public struct GrayFrame: Equatable, Sendable {
     return GrayFrame(width: w, height: height, pixels: (0..<height).flatMap { pixels[($0 * width)..<($0 * width + w)] }, scale: scale)
   }
 
-  /// 1pt を s px に縮める(細かさが s の整数倍の絵だけ。n × n 画素の平均)。
-  func shrunk(to s: CGFloat) -> GrayFrame? {
-    let n = Int((scale / s).rounded())
-    guard n >= 1, abs(scale / s - CGFloat(n)) < 0.01, width >= n, height >= n else { return nil }
-    let w = width / n, h = height / n
-    var out = [UInt8](repeating: 0, count: w * h)
-    pixels.withUnsafeBufferPointer { p in
-      for y in 0..<h {
-        for x in 0..<w {
-          var sum = 0
-          for dy in 0..<n { for dx in 0..<n { sum += Int(p[(y * n + dy) * width + x * n + dx]) } }
-          out[y * w + x] = UInt8(sum / (n * n))
-        }
-      }
-    }
-    return GrayFrame(width: w, height: h, pixels: out, scale: s)
-  }
-
   @inline(__always) func at(_ x: Int, _ y: Int) -> UInt8 { pixels[y * width + x] }
 }
 
@@ -180,7 +162,8 @@ public enum PageFrames {
 
   /// 本のページを半分ほどの暗さにして覆った画面か(Kindle の読み終えた画面。白い地 255 が 128)。真ん中には大きな札が重なるので、
   /// 窓の端で見る。前に確かめたページの端と比べるので、もともと端が灰色のページとは取り違えない(大きさの違うページとは比べず、
-  /// 本の地の明るさと比べる)。端が1色でなければ違う。比べる端が暗くて決められなければ nil。
+  /// 本の地の明るさと比べる)。端が1色でなければ違う。前の端がもともと暗ければ、覆われたかは決められないので nil(覆えば必ず暗くなる
+  /// ので、はっきり暗くなっていなければ違う)。
   /// top: 上の帯も暗くなっていることまで求める
   static func isDimmed(_ f: GrayFrame, page: GrayFrame?, book: Int, insets: BodyInsets, top: Bool) -> Bool? {
     guard let e = edges(f, insets: insets) else { return false }
@@ -188,7 +171,9 @@ public enum PageFrames {
     var out: Bool? = true
     for (now, before) in [(e.left, was?.left.level), (e.right, was?.right.level)] + (top ? [(e.top, was?.top.level)] : []) {
       let before = before ?? book
-      if before < 90 { out = out == false ? false : nil } else if now.share < 0.8 || !(0.35...0.65).contains(Double(now.level) / Double(before)) { out = false }
+      if before < 90 {
+        if Double(now.level) > Double(before) * 0.65 + 2 { out = false } else if out == true { out = nil }
+      } else if now.share < 0.8 || !(0.35...0.65).contains(Double(now.level) / Double(before)) { out = false }
     }
     return out
   }
@@ -502,16 +487,17 @@ public struct PageTracker: Sendable {
     forget()
   }
 
-  /// 上の帯の明るさが、前に確かめたページと違うか
-  func looksLikeList(_ frame: GrayFrame) -> Bool { base.map { PageFrames.topChanged($0, frame, insets: insets) } ?? false }
-
-  /// 同じ字が並んでいるか。縮め方の違う絵どうしを比べるので、画素の差ではなく、字が入れ替わっていないかで見る。大きさが違えば true
-  func sameText(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
-    !PageFrames.replaced(a, b, insets: insets) && !PageFrames.replaced(b, a, insets: insets)
+  /// めくりと見つけたコマは一覧で、確かめる1枚を撮ったときにはもう閉じていたか: ページの番号が前のまま(samePlace)・コマの上の帯の
+  /// 明るさが前に確かめたページと違う・撮った直後にはもうそのコマでない(!still)、の3つがそろったとき。
+  /// そうなら forget し、次に落ち着いたコマを、前に確かめたページと比べて決める
+  func wasList(_ frame: GrayFrame?, samePlace: Bool, still: Bool) -> Bool {
+    guard samePlace, !still, let base, let frame else { return false }
+    return PageFrames.topChanged(base, frame, insets: insets)
   }
 
   /// 最後に知らせたページのままか
-  func shows(_ frame: GrayFrame) -> Bool { PageFrames.samePage(pageFrame, frame, insets: insets) }
+  func shows(_ frame: GrayFrame) -> Bool { same(pageFrame, frame) }
+  func same(_ a: GrayFrame?, _ b: GrayFrame) -> Bool { PageFrames.samePage(a, b, insets: insets) }
 
   /// 知らせたページを読めなかった(撮る間に表示が動いた)。同じページが落ち着いていたら、もう一度出す(めくりではない)
   mutating func readAgain() { again = true }
@@ -721,11 +707,11 @@ public final class PageWatcher {
     tracker?.forget()
   }
 
-  /// いま見えているのが、最後に知らせたページのままか(同じ大きさのコマを1枚撮って比べる)。
-  func stillShowing(_ pass: CaptureGate.Pass) async -> Bool {
+  /// いま見えているのが、見つけたコマのままか(同じ大きさのコマを1枚撮って比べる)。
+  func stillShowing(_ pass: CaptureGate.Pass, _ seen: GrayFrame?) async -> Bool {
     guard let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt)), self.pass == pass,
           let f = frame(shot) else { return false }
-    return tracker?.shows(f) ?? false
+    return tracker?.same(seen, f) ?? false
   }
 
   /// 知らせたページの字を読めなかった。まだそのページなら、落ち着いたときにもう一度知らせる。
@@ -737,11 +723,9 @@ public final class PageWatcher {
   /// 知らせたページの字を読み取れなかった。もう一度知らせるなら true(回数に上限がある)。
   func retry(_ pass: CaptureGate.Pass) -> Bool { self.pass == pass && tracker?.retry() == true }
 
-  /// 見つけたコマは一覧で、この1枚(窓全体)を撮ったときには閉じていたか。コマの上の帯が前に確かめたページと違い、1枚とも違う画面のとき。
-  func wasList(_ pass: CaptureGate.Pass, _ shot: Shot, _ frame: GrayFrame?) -> Bool {
-    guard self.pass == pass, let frame, let tracker, tracker.looksLikeList(frame),
-          let f = PageFrames.gray(shot.image, scale: shot.scale)?.shrunk(to: Self.pxPerPt) else { return false }
-    return !tracker.sameText(bodySide(f, shot.window.width), frame)
+  /// 見つけたコマは、もう閉じた一覧だったか(PageTracker.wasList)。
+  func wasList(_ pass: CaptureGate.Pass, _ frame: GrayFrame?, samePlace: Bool, still: Bool) -> Bool {
+    self.pass == pass && tracker?.wasList(frame, samePlace: samePlace, still: still) == true
   }
 
   /// 渡したページは始めた本のものだった。
