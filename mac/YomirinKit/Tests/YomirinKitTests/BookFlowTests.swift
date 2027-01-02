@@ -164,10 +164,48 @@ struct BookFlowTests {
       #expect(b.r.sent.isEmpty)
       await b.r.go(b.w.front)
       b.flow.returned()
+      b.w.onEvent?(.moved) // 窓の大きさの知らせが遅れて届いて、重なることがある
       try await b.settle()
       #expect(b.r.sent == (size == nil ? [] : ["rs_text", "rs_page"]))
     }
     #expect(b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
+    b.w.window.close()
+  }
+
+  @Test("窓の大きさを替えてすぐ、めくって戻っても、枠は新しい場所になる。めくりに数えない")
+  func resizeAndBack() async throws {
+    let b = try await BookRig(Self.three)
+    try await b.begin()
+    b.r.sent = []
+    b.w.window.setContentSize(CGSize(width: 600, height: 700))
+    b.w.turn(1)
+    b.w.turn(-1)
+    try await BookWindowTests().until { !b.r.sent.isEmpty && b.w.shown == 0 && b.flow.idle }
+    #expect(b.r.sent == ["rs_text", "rs_page"] && b.frames.last?["right"] as? Double == Double(b.w.sheet.maxX))
+    b.w.window.close()
+  }
+
+  @Test("絵を待つ間に始めたら、そのページは標本にしない(絵が動き始めたときも伝え直す)。次のページからは、する")
+  func startWaiting() async throws {
+    let b = try await BookRig([Self.three[0], BookWindowTests.heavy(300_000), Self.three[1]])
+    b.w.turn(1)
+    try await BookWindowTests().until { b.w.view.image == nil || b.w.shown == 1 }
+    #expect(b.w.shown == nil)
+    await b.r.go(b.w.front)
+    guard case .book(let f) = b.w.front else { return #expect(Bool(false)) }
+    #expect(await b.r.driver.answeredYes(f) == .started)
+    b.r.sent = []
+    b.flow.start(b.w)
+    try await BookWindowTests().until { b.w.shown == 1 && !b.r.sent.isEmpty }
+    #expect(b.r.sent == ["rs_text", "rs_visible"]) // 字はまだ(線だらけのページなので、読むのが遅い)
+    b.r.sent = []
+    b.flow.resend()
+    #expect(b.r.sent.first == "rs_visible")
+    b.w.turn(1)
+    try await BookWindowTests().until { b.r.sent.contains("rs_page_turn") }
+    b.r.sent = []
+    b.flow.resend()
+    #expect(!b.r.sent.contains("rs_visible"))
     b.w.window.close()
   }
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import Synchronization
 import Testing
 import WebKit
@@ -108,8 +109,8 @@ final class NameEar: Sendable {
   func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
 }
 
-/// その番号の口へ、つなごうとしている跡があるか
-func reaching(_ port: Int) -> Bool {
+/// つなごうとしている跡のある口の番号(ports のうち)
+func reaching(_ ports: [Int]) -> Set<Int> {
   let p = Process(), out = Pipe()
   p.executableURL = URL(filePath: "/usr/sbin/netstat")
   p.arguments = ["-anW", "-p", "tcp"]
@@ -117,7 +118,8 @@ func reaching(_ port: Int) -> Bool {
   try? p.run()
   let d = out.fileHandleForReading.readDataToEndOfFile()
   p.waitUntilExit()
-  return String(decoding: d, as: UTF8.self).contains(".\(port) ")
+  let all = String(decoding: d, as: UTF8.self)
+  return Set(ports.filter { all.contains(".\($0) ") })
 }
 
 /// 閉じた窓。CI が混むと、開くだけで 20 秒を超えることがあるので、待つ上限だけを長くする
@@ -456,24 +458,20 @@ struct EPUBPageTests {
     let s = try LocalServer()
     let port = try await s.start()
     defer { s.stop() }
-    // 1つの束に、書き方ごとのページを入れる
-    let books = Self.near.map { host in var h = Hostile(port); h.out = "http://\(host):\(port)"; return h }
-    let find: EPUBPage.Source = { path in
-      guard let k = path.split(separator: "/").first.flatMap({ Int($0) }), books.indices.contains(k) else { return nil }
-      return books[k].find(path.split(separator: "/").dropFirst().joined(separator: "/"))
-    }
-    let e = try await opened(find), w = framed(e.view)
-    for k in books.indices {
+    let e = try await opened(books(Self.near.map { "http://\($0):\(port)" })), w = framed(e.view)
+    for k in Self.near.indices {
       for p in ["refresh", "base", "media", "all"] {
         try await e.show("\(k)/text/\(p).xhtml")
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
       }
       for js in ["document.getElementById('link').click()", "document.getElementById('form').submit()", "location.href = document.getElementById('link').href"] { _ = try? await e.run(js) }
-      try await Task.sleep(for: .milliseconds(300))
+      try await Task.sleep(for: .milliseconds(200))
       #expect(s.connections == 0, "\(Self.near[k])")
     }
     withExtendedLifetime(w) {}
-    for h in books { // 中継だけの窓では届く(上の 0 が、書き方のせいでない証拠)
+    for host in Self.near { // 中継だけの窓では届く(上の 0 が、書き方のせいでない証拠)
+      var h = Hostile(port)
+      h.out = "http://\(host):\(port)"
       let before = s.connections, o = OpenPage(h, store: EPUBPage.sealed())
       o.load("text/all.xhtml")
       for _ in 0..<1200 where s.connections == before { try await Task.sleep(for: .milliseconds(100)) }
@@ -481,33 +479,62 @@ struct EPUBPageTests {
     }
   }
 
-  @Test("となりの機器あての番号(169.254.…・fe80::…)も中継を通らない。閉じた窓では、つなごうともしない", arguments: 0..<5)
-  func linkLocal(_ k: Int) async throws {
-    // 一度つながらなかった番号は、しばらく試されずに断られるので、毎回違う番号にする
-    let a = Int.random(in: 2...250), b = Int.random(in: 2...250), hex = String(format: "%02x%02x", a, b)
-    let host = ["169.254.\(a).\(b)", "\(0xa9fe_0000 + a << 8 + b)", "0xa9fe\(hex)", "[::ffff:169.254.\(a).\(b)]", "[fe80::\(hex):1]"][k]
-    var h = Hostile(1)
-    for closed in [true, false] {
-      let port = Int.random(in: 20_000...60_000)
-      h.out = "http://\(host):\(port)"
-      var seen = false
-      if closed {
-        let e = try await opened(h.find), w = framed(e.view)
-        for p in ["refresh", "media", "all"] {
-          try await e.show("text/\(p).xhtml")
-          for _ in 0..<6 { seen = reaching(port) || seen; try await Task.sleep(for: .milliseconds(60)) }
-        }
-        _ = try? await e.run("document.getElementById('link').click()")
-        for _ in 0..<6 { seen = reaching(port) || seen; try await Task.sleep(for: .milliseconds(60)) }
-        #expect(!seen, "\(host)")
-        withExtendedLifetime(w) {}
-      } else {
-        let o = OpenPage(h, store: EPUBPage.sealed())
-        o.load("text/all.xhtml")
-        for _ in 0..<300 where !seen { seen = reaching(port); try await Task.sleep(for: .milliseconds(60)) }
-        #expect(seen, "\(host)")
-      }
+  /// 番号 → ページの束。道の先頭の数字で分ける
+  func books(_ out: [String]) -> EPUBPage.Source {
+    let all = out.map { o in var h = Hostile(1); h.out = o; return h }
+    return { path in
+      let parts = path.split(separator: "/")
+      guard let k = parts.first.flatMap({ Int($0) }), all.indices.contains(k) else { return nil }
+      return all[k].find(parts.dropFirst().joined(separator: "/"))
     }
+  }
+
+  @Test("となりの機器あての番号(169.254.…・fe80::…)も中継を通らない。閉じた窓では、つなごうともしない")
+  func linkLocal() async throws {
+    // 一度つながらなかった番号は、しばらく試されずに断られるので、毎回違う番号にする
+    func hosts() -> [String] {
+      let n = (0..<5).map { _ in (Int.random(in: 2...250), Int.random(in: 2...250)) }, hex = n.map { String(format: "%02x%02x", $0.0, $0.1) }
+      return ["169.254.\(n[0].0).\(n[0].1)", "\(0xa9fe_0000 + n[1].0 << 8 + n[1].1)", "0xa9fe\(hex[2])", "[::ffff:169.254.\(n[3].0).\(n[3].1)]", "[fe80::\(hex[4]):1]"]
+    }
+    let ports = Array(Set((0..<40).map { _ in Int.random(in: 20_000...60_000) }).prefix(11))
+    /// ports の口に跡が出るまで見る
+    func watch(_ ports: [Int], _ times: Int) async -> Set<Int> {
+      var seen: Set<Int> = []
+      for _ in 0..<times where seen.count < ports.count && !Task.isCancelled { seen.formUnion(reaching(ports)); try? await Task.sleep(for: .milliseconds(50)) }
+      return seen
+    }
+    // 閉じた窓: 5つの番号を続けて開き、その間ずっと見張る
+    let mine = Array(ports[0..<5]), e = try await opened(books(zip(hosts(), mine).map { "http://\($0):\($1)" })), w = framed(e.view)
+    let guardian = Task { await watch(mine + [0], 400) } // 0 は出ないので、終わりまで見続ける
+    for k in 0..<5 {
+      for p in ["refresh", "media", "all"] {
+        try await e.show("\(k)/text/\(p).xhtml")
+        try await Task.sleep(for: .milliseconds(150))
+      }
+      _ = try? await e.run("document.getElementById('link').click()")
+      try await Task.sleep(for: .milliseconds(150))
+    }
+    guardian.cancel()
+    let seen = await guardian.value.union(reaching(mine))
+    #expect(seen == [], "\(seen.map { mine.firstIndex(of: $0) ?? -1 })")
+    withExtendedLifetime(w) {}
+
+    // 中継だけの窓では出る(上の 0 が、番号のせいでない証拠)
+    let theirs = Array(ports[5..<10]), open = zip(hosts(), theirs).map { host, port in var h = Hostile(1); h.out = "http://\(host):\(port)"; let o = OpenPage(h, store: EPUBPage.sealed()); o.load("text/all.xhtml"); return o }
+    var out = await watch(Array(theirs[0..<4]), 400)
+    #expect(out == Set(theirs[0..<4]), "169.254 の形は、どの機械でも出る")
+    // fe80:: へ出る口の無い機械(仮の機械など)がある。WebKit を通さない素の接続でも跡が出ないときだけ、飛ばす
+    let plain = NWConnection(host: NWEndpoint.Host(String(hosts()[4].dropFirst().dropLast())), port: NWEndpoint.Port(rawValue: UInt16(ports[10]))!, using: .tcp)
+    plain.start(queue: .global())
+    let can = await watch([ports[10]], 60) != []
+    plain.cancel()
+    if can {
+      out = await watch([theirs[4]], 200)
+      #expect(out == [theirs[4]], "fe80:: の形")
+    } else {
+      print("この機械では、素の接続でも fe80:: へ出ないので、fe80:: が中継を通らないことの確かめを飛ばす")
+    }
+    withExtendedLifetime(open) {}
   }
 
   @Test("名前も引かない。dns-prefetch は CSP でも中継でも止まらず、止める決まりだけが止めている")
