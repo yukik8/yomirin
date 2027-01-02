@@ -15,7 +15,7 @@ import Vision
 public struct ReadLine: Equatable, Sendable {
   public var text: String
   public var box: CGRect
-  /// 横書きの段落の番号(文書読み取りの段落)。縦書きは nil(段落は字下げで分ける・本の上の絵で)
+  /// 段落の番号(横書きは文書読み取りの段落、EPUB は組まれた段落)。撮った縦書きと PDF の縦書きは nil(段落は字下げで分ける・本の上の絵で)
   public var paragraph: Int?
 
   public init(text: String, box: CGRect, paragraph: Int? = nil) {
