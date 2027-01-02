@@ -64,7 +64,7 @@ class WatchService : Service() {
       READ -> begin { it.read() }
       NO -> ui.launch { shell.run { it.answeredNo() } }
       END -> ui.launch { shell.end()?.let(::say) }
-      SHARE -> intent.getParcelableExtra(DATA, Intent::class.java)?.let(::shared)
+      SHARE -> intent.getParcelableExtra(DATA, Intent::class.java)?.let { ui.launch { shared(it) } }
     }
     return START_STICKY
   }
@@ -75,8 +75,11 @@ class WatchService : Service() {
     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or if (sharing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0,
   )
 
-  /** 本人が画面の共有を許した。始められなければ、共有なしのまま(計測はできる)。 */
-  private fun shared(data: Intent) {
+  /**
+   * 本人が画面の共有を許した。始められなければ、共有なしのまま(計測はできる)。前の共有の片付けを待ってから種類を付ける。待たないと、
+   * 前の共有が終わった知らせ(上の sharing)があとから届き、付けた種類を外してしまう。
+   */
+  private suspend fun shared(data: Intent) {
     shell.capture.replacing()
     try {
       foreground(sharing = true)
