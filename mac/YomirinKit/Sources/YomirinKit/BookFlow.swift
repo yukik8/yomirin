@@ -34,8 +34,12 @@ public final class BookFlow {
   private var draining = false
   /// 絵に渡した、いちばん新しいページ(渡していなければ nil)
   private var given: Int?
-  /// 絵に渡した枠の紙の場所
-  private var framed: CGRect?
+  /// 絵に渡した枠
+  private var framed: TextRect?
+  /// 始めたときに、まだページの絵が出ていなかった
+  private var waited = false
+  /// 始めのページを標本にしないと、絵に伝えた(待った時間が、読んだ時間に入るため)
+  private var skipping = false
   /// そのページの字(窓の大きさが替わったら、場所だけ直して渡し直す)
   private var read: (index: Int, page: ReadPage)?
   private var reading: Task<Void, Never>?
@@ -54,7 +58,7 @@ public final class BookFlow {
     guard let pass = driver.live?.pass, let session = driver.sessionID else { return }
     live = Live(pass: pass, session: session, window: window)
     window.onEvent = { [weak self] in self?.take($0) }
-    if let i = window.shown { take(.shown(i)) }
+    if let i = window.shown { take(.shown(i)) } else { waited = true }
   }
 
   /// 終わった。待っている分は捨てる。
@@ -62,7 +66,7 @@ public final class BookFlow {
     live?.window.onEvent = nil
     live = nil
     queue = []
-    (given, framed) = (nil, nil)
+    (given, framed, waited, skipping) = (nil, nil, false, false)
     read = nil
     reading?.cancel()
     reading = nil
@@ -71,13 +75,14 @@ public final class BookFlow {
   /// 本の窓が前に戻ってきた。離れている間に替わったページか、窓の大きさがあれば渡す。
   public func returned() {
     guard let w = live?.window, let i = w.shown else { return }
-    if i != given { take(.shown(i)) } else if w.sheet != framed { take(.moved) }
+    if i != given { take(.shown(i)) } else if frame != framed { take(.moved) }
   }
 
   /// 重ねた絵が動き始め、設定をたずねてきた。それまでに送った合図は捨てられていることがあるので、いまのページの分を渡し直す
   /// (枠は設定の返事に入る。絵は、同じページの字と「最後のページ」を2回受け取っても、1回と数える)。
   public func resend() {
     guard let l = live, let given else { return }
+    if skipping { send(l.session, ["type": "rs_visible", "on": false]) }
     if given == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end"]) }
     if let read, read.index == given { sendPage(read.page, l) }
   }
@@ -105,11 +110,15 @@ public final class BookFlow {
     }
     switch e {
     case .shown(let i):
-      guard i != given, i == l.window.shown else { return } // もう次のページに替わった
+      guard i == l.window.shown else { return } // もう次のページに替わった
+      guard i != given else { return move(l) } // 絵を待つ間に、元のページへ戻った
       let turned = given != nil
       given = i
+      skipping = waited && !turned
+      waited = false
       drop()
       sendFrame(l)
+      if skipping { send(l.session, ["type": "rs_visible", "on": false]) }
       if turned {
         AppModel.debug("めくり")
         _ = try? await core("onTurn", [l.pass.windowID, l.session])
@@ -121,12 +130,17 @@ public final class BookFlow {
       // 待つ時間を、前のページを読んだ時間に入れない(絵は、離脱を挟んだページと同じく標本にしない。核の離脱には数えない)
       send(l.session, ["type": "rs_visible", "on": false])
     case .moved:
-      guard given != nil else { return }
-      sendFrame(l)
-      if let read, read.index == given { sendPage(read.page, l) }
+      if given != nil { move(l) }
     case .past:
       if given == l.window.book.count - 1 { send(l.session, ["type": "rs_book_end_screen"]) }
     }
+  }
+
+  /// 紙の場所が替わっていれば、枠と字の場所だけを渡し直す(同じ知らせが重なって来ても1回)。
+  private func move(_ l: Live) {
+    guard frame != framed else { return }
+    sendFrame(l)
+    if let read, read.index == given { sendPage(read.page, l) }
   }
 
   /// 始めた本の窓が前にあるか。nil は、確かめる間に前の窓の知らせが重なった印なので、もう一度見る。
@@ -165,7 +179,7 @@ public final class BookFlow {
   }
 
   private func sendFrame(_ l: Live) {
-    framed = l.window.sheet
+    framed = frame
     if let frame { send(l.session, ["type": "rs_text", "rect": frame.dict]) }
   }
 

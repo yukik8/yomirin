@@ -157,7 +157,7 @@ public final class EPUBPage: NSObject {
   }
 
   /// 使い捨ての保存場所。通信は全部、だれも聞いていない中継へ向ける(名前を引くのも中継の仕事なので、引かれない)。
-  /// この Mac の中(127.0.0.1)あてだけは、中継を通らない
+  /// この Mac の中(127.0.0.1)と、となりの機器(169.254.…・fe80::…)あてだけは、中継を通らない。そこは手前の守り(止める決まり・CSP・移動の断り)だけで止める
   static func sealed(port: UInt16 = 1) -> WKWebsiteDataStore {
     let store = WKWebsiteDataStore.nonPersistent()
     var wall = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))
@@ -168,6 +168,7 @@ public final class EPUBPage: NSObject {
 
   static let noLinks = "for (const t of ['click', 'auxclick']) addEventListener(t, e => e.preventDefault(), true)"
 
+  /// 止める決まり。先につなぐだけ・名前を引くだけの頼み(preconnect・dns-prefetch)は CSP では止まらず、この1枚だけが止めている
   static let rules = """
     [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
      {"trigger": {"url-filter": "^\(scheme)://"}, "action": {"type": "ignore-previous-rules"}},
