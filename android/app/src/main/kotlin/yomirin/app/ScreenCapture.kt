@@ -40,7 +40,7 @@ class ScreenCapture(
   private val onEvents: (session: String, List<PageTracker.Event>) -> Unit,
   /** 共有を持っているかが替わった。 */
   private val onSharing: (Boolean) -> Unit,
-  /** 共有のしかたが分かった。APP でなければ、もう手放してある(計測は始められるし、続く)。 */
+  /** 共有のしかたが分かった。APP でなければ、もう手放してある(計測は始められるし、続く)。APP のあとで、もう1度 OTHER を呼ぶことがある。 */
   private val onChecked: (ShareProbe.Kind) -> Unit,
 ) {
   private val eyes = Handler(HandlerThread("yomirin-eyes").apply { start() }.looper)
@@ -76,6 +76,9 @@ class ScreenCapture(
   /** 全体の共有でも撮るか(テスト用。離れた先の画面が届く形で、撮らないことを確かめる)。 */
   @Volatile internal var takesWholeForTest = false
 
+  /** 共有のしかたを決めるのを待たせる(テスト用。確かめている間に起きることを、間合いに左右されずに試す)。 */
+  @Volatile internal var holdForTest = false
+
   /** 縮める1行ごとに呼ぶ(テスト用。遅い端末の代わりに待たせる)。 */
   @Volatile internal var onRowForTest: (() -> Unit)? = null
 
@@ -85,10 +88,23 @@ class ScreenCapture(
   @Volatile internal var seen: GrayFrame? = null
     private set
 
+  /**
+   * 本人がもう1度許した。新しい共有を始める**前に**、いまの共有を手放す(WatchService が呼ぶ)。始めると端末が前の共有を止め、
+   * その知らせ(onStop)が granted より先に届いて、「共有が終わった」と知らせてしまうため。
+   */
+  fun replacing() {
+    eyes.post { drop(next = true) }
+  }
+
+  /** 新しい共有を始められなかった。replacing で知らせなかった「終わった」を知らせる。 */
+  fun notReplaced() {
+    eyes.post { if (share == null) onSharing(false) }
+  }
+
   /** 本人が共有を許した(WatchService が、前面サービスを「画面の共有」の種類にしてから呼ぶ)。 */
   fun granted(projection: MediaProjection) {
     eyes.post {
-      drop()
+      drop(next = true)
       val s = Share(projection, ShareProbe(SystemClock.elapsedRealtime()))
       share = s
       projection.registerCallback(object : MediaProjection.Callback() {
@@ -123,6 +139,11 @@ class ScreenCapture(
   fun covered(on: Boolean) {
     covered = on
     eyes.post { share?.probe?.covered(on) }
+  }
+
+  /** 確かめている間に、本人がほかへ行った。確かめようが無いので、知らせずに手放す(計測は始められる)。 */
+  fun left() {
+    eyes.post { if (share?.probe?.answer == null) drop() }
   }
 
   @Volatile private var covered = false
@@ -202,6 +223,10 @@ class ScreenCapture(
    */
   private fun check(s: Share) {
     if (share !== s) return
+    if (holdForTest) {
+      eyes.postDelayed({ check(s) }, CHECK_MS)
+      return
+    }
     s.probe.covered(covered)
     if (covered) ask(s)
     s.probe.step(SystemClock.elapsedRealtime())
@@ -228,7 +253,7 @@ class ScreenCapture(
     if (Build.VERSION.SDK_INT < 35 || state != WindowManager.SCREEN_RECORDING_STATE_VISIBLE) return
     val before = s.probe.answer
     s.probe.recorded(true)
-    if (before == ShareProbe.Kind.APP) answered(s, ShareProbe.Kind.WHOLE) // まだ決まっていなければ、次の check が答える
+    if (before == ShareProbe.Kind.APP) other() // よみりんの画面が写る共有だった。まだ決まっていなければ、次の check が答える
   }
 
   private fun answered(s: Share, kind: ShareProbe.Kind) {
@@ -241,6 +266,13 @@ class ScreenCapture(
       drop()
     }
     onChecked(kind)
+  }
+
+  /** 1つのアプリの共有だが、始めた読書アプリではなかった。 */
+  private fun other() {
+    Log.i(TAG, "共有: ほかのアプリ")
+    drop()
+    onChecked(ShareProbe.Kind.OTHER)
   }
 
   private fun resized(s: Share, w: Int, h: Int) {
@@ -265,6 +297,10 @@ class ScreenCapture(
     val pass = gate.pass
     ticking = s != null && pass != null
     if (s == null || pass == null) return
+    if (gate.wrong(holding = s.last != null)) {
+      ticking = false
+      return other()
+    }
     if (gate.shooting && here) {
       if (s.fresh) s.frame = s.last?.let(::shrink)
       s.fresh = false
@@ -294,8 +330,11 @@ class ScreenCapture(
     seen = null
   }
 
-  /** 共有を手放す。計測は続いていてもよい(時間と離脱だけになる)。 */
-  private fun drop() {
+  /**
+   * 共有を手放す。計測は続いていてもよい(時間と離脱だけになる)。[next]: すぐ次の共有に替える。このときは「共有が終わった」と
+   * 知らせない。知らせは遅れて届くので、次の共有のために前面サービスに付けた種類まで外してしまう。
+   */
+  private fun drop(next: Boolean = false) {
     val s = share ?: return
     share = null
     unlisten()
@@ -305,7 +344,7 @@ class ScreenCapture(
     s.display?.release()
     s.reader?.close()
     runCatching { s.projection.stop() }
-    onSharing(false)
+    if (!next) onSharing(false)
   }
 
   private companion object {

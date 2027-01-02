@@ -57,7 +57,8 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
-            android:taskAffinity="" />
+            android:taskAffinity=""
+            android:theme="@style/Clear" />
 
         <service
             android:name=".WatchService"
