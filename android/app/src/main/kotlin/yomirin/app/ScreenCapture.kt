@@ -88,6 +88,19 @@ class ScreenCapture(
   @Volatile internal var seen: GrayFrame? = null
     private set
 
+  /**
+   * 本人がもう1度許した。新しい共有を始める**前に**、いまの共有を手放す(WatchService が呼ぶ)。始めると端末が前の共有を止め、
+   * その知らせ(onStop)が granted より先に届いて、「共有が終わった」と知らせてしまうため。
+   */
+  fun replacing() {
+    eyes.post { drop(next = true) }
+  }
+
+  /** 新しい共有を始められなかった。replacing で知らせなかった「終わった」を知らせる。 */
+  fun notReplaced() {
+    eyes.post { if (share == null) onSharing(false) }
+  }
+
   /** 本人が共有を許した(WatchService が、前面サービスを「画面の共有」の種類にしてから呼ぶ)。 */
   fun granted(projection: MediaProjection) {
     eyes.post {
@@ -200,7 +213,6 @@ class ScreenCapture(
       s.last?.close()
       s.last = image
       s.fresh = true
-      gate.got()
       received++
     }, eyes)
   }
@@ -285,7 +297,7 @@ class ScreenCapture(
     val pass = gate.pass
     ticking = s != null && pass != null
     if (s == null || pass == null) return
-    if (gate.wrong()) {
+    if (gate.wrong(holding = s.last != null)) {
       ticking = false
       return other()
     }

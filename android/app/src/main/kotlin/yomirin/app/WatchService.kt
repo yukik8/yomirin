@@ -77,12 +77,14 @@ class WatchService : Service() {
 
   /** 本人が画面の共有を許した。始められなければ、共有なしのまま(計測はできる)。 */
   private fun shared(data: Intent) {
+    shell.capture.replacing()
     try {
       foreground(sharing = true)
       getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, data)!!.let(shell.capture::granted)
     } catch (e: RuntimeException) { // 許しを使い終えている・もう切れている
       Log.w("yomirin", "共有を始められない: ${e.javaClass.simpleName}")
       foreground(sharing = false)
+      shell.capture.notReplaced()
       shell.checked.tryEmit(ShareProbe.Kind.UNKNOWN)
     }
   }
