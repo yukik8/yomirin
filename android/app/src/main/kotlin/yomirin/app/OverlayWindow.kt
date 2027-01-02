@@ -40,6 +40,7 @@ class OverlayWindow(
   private val env: JSONObject,
   /** 下のアプリへ操作を通せる、窓の不透明度の上限。これより濃いと、Android が下への操作を止める。 */
   through: Float = context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch,
+  private val newWeb: (Context) -> WebView = ::WebView,
   private val ask: suspend (method: String, args: JSONArray, session: String) -> Any?,
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -96,19 +97,27 @@ class OverlayWindow(
     if (!gate.alive) return
     when (msg.optString("type")) {
       "rs_text" -> {
+        if (gate.stopping) return // 終わったあとに遅れて届いた
         text = msg.optJSONObject("rect") ?: return
         val screen = windows.maximumWindowMetrics.bounds
         gate.text(screen.width(), screen.height())
         if (open == null && !create()) return
       }
       "rs_stop" -> {
-        if (open == null) return close()
         // 余白がどこか分からないときは、お祝いを描かない
         if (!gate.knowsText) msg.put("celebrate", false)
-        gate.stop()
+        stop()
       }
     }
     post(msg)
+    apply()
+  }
+
+  /** 計測が終わった。その場で触れなくし、片付けの知らせが来なくても、しばらくで外す(OverlayGate)。 */
+  fun stop() {
+    if (!gate.alive) return
+    if (open == null) return close()
+    gate.stop()
     apply()
   }
 
@@ -125,7 +134,12 @@ class OverlayWindow(
   private fun create(): Boolean {
     if (!Settings.canDrawOverlays(context)) return false
     val c = windowContext
-    val web = WebView(c).apply { setBackgroundColor(Color.TRANSPARENT) }
+    // 作れないことがある(WebView の更新の途中など)。そのときは、このセッションでは出さない
+    val web = runCatching { newWeb(c) }.getOrElse {
+      gate.died()
+      return false
+    }
+    web.setBackgroundColor(Color.TRANSPARENT)
     val root = object : FrameLayout(c) {
       override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
         val before = gate.visible
