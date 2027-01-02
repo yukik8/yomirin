@@ -339,7 +339,7 @@ public final class SessionDriver {
       checkedAt = now()
       let info = if let shot { try? await reader.read(l.pass, whole: shot, book: l.book.title) } else { try? await reader.read(l.pass, book: l.book.title) }
       guard live?.pass == l.pass, gate.isOpen(l.pass), n == frontNumber else { return nil }
-      v = liveFront().windowID == l.book.windowID ? (live?.identity.judge(info) ?? .unsure) : .away
+      v = liveFront().windowID == l.book.windowID ? (live?.identity.judge(info, at: now()) ?? .unsure) : .away
       if v == .same, let info { onBands?(info) }
     } else {
       v = .unsure

@@ -76,7 +76,7 @@ public enum BookBands {
     /// 始めた本の一覧・検索だと読めた画面。同じ絵の間は読み直さない
     private var aside: (pass: CaptureGate.Pass, size: CGSize, top: Data, bottom: Data, info: Info)?
 
-    public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.lines(in: $0, rect: $1) }) {
+    public init(gate: CaptureGate, recognize: @escaping Recognize = { try await BookBands.band($0, $1) }) {
       self.gate = gate
       self.recognize = recognize
     }
@@ -119,7 +119,7 @@ public enum BookBands {
           info.pane = same.info.pane ?? info.pane // 柱の絵が同じなら、欄の幅も同じ
         } else {
           let lines = try await seen(top)
-          let head = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight, chromeLow: info.chromeLow, pane: info.pane)
+          let head = parse(top: lines, bottom: [], width: size.width, chromeHeight: info.chromeHeight, chromeLow: info.chromeLow, pane: info.pane, book: book)
           (info.title, info.pane) = (head.title, head.pane ?? info.pane)
         }
       }
@@ -157,7 +157,7 @@ public enum BookBands {
   }
 
   /// 帯の行から、本の窓か・書名・ページを取り出す。
-  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil, chromeLow: CGFloat? = nil, pane: CGFloat? = nil) -> Info {
+  public static func parse(top: [Line], bottom: [Line], width: CGFloat, chromeHeight: CGFloat? = nil, chromeLow: CGFloat? = nil, pane: CGFloat? = nil, book: String? = nil) -> Info {
     var info = Info()
     var left: CGFloat?, right: CGFloat?
     var chrome: [CGFloat] = [] // ページや % の行の字の高さ(柱も同じ小さい字)
@@ -214,6 +214,17 @@ public enum BookBands {
       // (欄が開いていると本当の真ん中が数 pt しか合わないので、欄の無いときだけ)
       let off = { (l: Line) in abs(l.box.midX - width / 2) }
       if p == 0, let part = header.filter({ fits($0) && line.box.contains($0.box) }).min(by: { off($0) < off($1) }), off(line) - off(part) > low * 0.6 { line = part }
+      // 欄が開いていると真ん中では決められない。つないだ書名が始めた本と違い、つなぐ前の、より真ん中に近い行が始めた本と同じなら、
+      // そちらが書名(「こころ」を読んでいて「こころ 続編」に替えたときは、つないだほうが真ん中にあるので、取り違えない)
+      if let book, p > 0, !BookIdentity.sameBook(book, line.text) {
+        let mid = (pane ?? info.pane).flatMap { $0 > 0 ? (width - $0) / 2 : nil }
+        let away = { (l: Line) in mid.map { abs(l.box.midX - $0) } }
+        if let part = header.first(where: { fits($0) && line.box.contains($0.box) && BookIdentity.sameBook(book, $0.text) }),
+           let a = away(part), let b = away(line), b - a > low * 0.6 {
+          line = part
+          p = width - 2 * part.box.midX
+        }
+      }
       info.title = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
       info.pane = p
     }
@@ -287,9 +298,15 @@ public enum BookBands {
   static let tile: CGFloat = 1000
   static let tileOverlap: CGFloat = 500
 
+  /// 窓の帯を読む。
+  public static func band(_ image: CGImage, _ rect: CGRect) async throws -> [Line] {
+    try await lines(in: image, rect: rect, until: rect.minY == 0 ? headerBottom : .infinity)
+  }
+
   /// 帯の絵の中の文字の行(窓の座標に直す)。横に細長い絵は、文字認識が縮めて小さい字を落とすので、横に分けて縦に積んだ1枚に
   /// してから読む(時間は丸ごと読むのとほぼ同じ)。長くてどの切れ端でも切れた行は、その行の所だけ切り出して読み直す。
-  public static func lines(in image: CGImage, rect: CGRect) async throws -> [Line] {
+  /// until より下の行は、切れていても読み直さない(上の帯の、柱より下の本文。書名には使わない)。
+  public static func lines(in image: CGImage, rect: CGRect, until: CGFloat = .infinity) async throws -> [Line] {
     let xs = tiles(rect.width), scale = CGFloat(image.width) / rect.width
     guard xs.count > 1, let sheet = stacked(image, xs, scale: scale) else { return try await recognized(in: image, rect: rect) }
     let h = rect.height
@@ -301,7 +318,7 @@ public enum BookBands {
         line: Line(l.text, l.box.offsetBy(dx: rect.minX + xs[i], dy: rect.minY - CGFloat(i) * h)),
         openLeft: i > 0 && l.box.minX < edge, openRight: i < xs.count - 1 && l.box.maxX > tile - edge)
     })
-    for span in cut {
+    for span in cut where span.maxY <= until {
       let part = span.insetBy(dx: -20, dy: 0).intersection(rect)
       let px = CGRect(x: ((part.minX - rect.minX) * scale).rounded(), y: 0, width: (part.width * scale).rounded(), height: CGFloat(image.height))
       guard let strip = image.cropping(to: px) else { continue }

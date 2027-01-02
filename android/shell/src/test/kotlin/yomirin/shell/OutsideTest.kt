@@ -1,5 +1,9 @@
 package yomirin.shell
 
+import com.sun.net.httpserver.HttpServer
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.URI
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -22,8 +26,29 @@ class OutsideTest {
 
   @Test fun `許していない先は、送る前に断る`() {
     assertThrows(ServerFetch.Refused::class.java) {
-      runBlocking { ServerFetch.perform(JSONObject().put("url", "https://example.com/").put("method", "POST").put("body", "x")) }
+      runBlocking { ServerFetch.perform(JSONObject().put("url", "https://example.com/").put("method", "POST").put("body", "x"), "Yomirin/1") }
     }
+  }
+
+  @Test fun `端末の機種や版を送らない。核が何を頼んでも、送る側の名前と版だけ`() {
+    val got = ArrayList<Map<String, List<String>>>()
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/") {
+      got += it.requestHeaders.toMap()
+      it.sendResponseHeaders(200, 2)
+      it.responseBody.use { o -> o.write("ok".toByteArray()) }
+    }
+    server.start()
+    try {
+      for (h in listOf(JSONObject(), JSONObject().put("user-agent", "Dalvik/2.1.0 (Linux; Android 15; 機種)"))) {
+        val c = URI("http://127.0.0.1:${server.address.port}/quiz").toURL().openConnection() as HttpURLConnection
+        val reply = ServerFetch.exchange(c, JSONObject().put("method", "POST").put("headers", h.put("content-type", "application/json")).put("body", "{}"), "Yomirin/0.1.0")
+        assertEquals("ok", reply.getString("body"))
+      }
+    } finally {
+      server.stop(0)
+    }
+    assertEquals(listOf(listOf("Yomirin/0.1.0"), listOf("Yomirin/0.1.0")), got.map { m -> m.entries.single { it.key.equals("user-agent", true) }.value })
   }
 
   @Test fun `画面が読めるのは、同梱した web の中だけ`() {

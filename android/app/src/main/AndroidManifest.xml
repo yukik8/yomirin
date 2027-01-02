@@ -28,6 +28,10 @@
         android:theme="@style/Paper"
         android:usesCleartextTraffic="false">
 
+        <!-- WebView で開くのは同梱した画面だけ。WebView の使われ方の統計も、開いた先の確かめも、Google へ送らない -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

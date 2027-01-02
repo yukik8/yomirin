@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import Synchronization
 import Testing
 @testable import YomirinKit
 
@@ -15,6 +17,62 @@ final class FakeServer: URLProtocol {
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     if to == nil { client?.urlProtocol(self, didLoad: Data(url.absoluteString.utf8)) }
     client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+/// 手元の受け口(この Mac の中だけ)。届いたヘッダを残し、/from は /to へ 307 で転送する
+final class LocalServer: Sendable {
+  private let listener: NWListener
+  private let heard = Mutex<[String]>([])
+  var requests: [String] { heard.withLock { $0 } }
+
+  init() throws {
+    let p = NWParameters.tcp
+    p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    listener = try NWListener(using: p)
+  }
+
+  func start() async throws -> UInt16 {
+    listener.newConnectionHandler = { [weak self] c in
+      c.start(queue: .global())
+      self?.read(c, Data())
+    }
+    return try await withCheckedThrowingContinuation { k in
+      listener.stateUpdateHandler = { [listener] state in
+        switch state {
+        case .ready:
+          listener.stateUpdateHandler = nil
+          k.resume(returning: listener.port!.rawValue)
+        case .failed(let e):
+          listener.stateUpdateHandler = nil
+          k.resume(throwing: e)
+        default: break
+        }
+      }
+      listener.start(queue: .global())
+    }
+  }
+
+  func stop() { listener.cancel() }
+
+  private func read(_ c: NWConnection, _ before: Data) {
+    c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+      let all = before + (data ?? Data())
+      guard let end = all.range(of: Data("\r\n\r\n".utf8)) else {
+        if !done, error == nil { self?.read(c, all) } else { c.cancel() }
+        return
+      }
+      let head = String(decoding: all[..<end.lowerBound], as: UTF8.self)
+      let length = head.lowercased().components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }
+        .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+      guard all.count - end.upperBound >= length else {
+        if !done, error == nil { self?.read(c, all) } else { c.cancel() }
+        return
+      }
+      self?.heard.withLock { $0.append(head) }
+      let reply = head.hasPrefix("POST /from ") ? "307 Temporary Redirect\r\nLocation: /to" : "200 OK"
+      c.send(content: Data("HTTP/1.1 \(reply)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in c.cancel() })
+    }
   }
 }
 
@@ -45,6 +103,30 @@ struct ServerFetchTests {
     let r = try await ServerFetch.perform(["url": from, "method": "POST", "body": "本文"], session: URLSession(configuration: config))
     #expect(r["status"] as? Int == (follow ? 200 : 307))
     #expect(r["body"] as? String == (follow ? to : ""))
+  }
+
+  @Test("サーバに届く名前は「Yomirin/版」だけで、OS の版も言語の一覧も付かない。転送のあとも・頼んだ側が別の名前を付けても同じ")
+  @MainActor
+  func plainHeaders() async throws {
+    let server = try LocalServer()
+    let port = try await server.start()
+    defer { server.stop() }
+    let r = try await ServerFetch.exchange(
+      URL(string: "http://127.0.0.1:\(port)/from")!,
+      ["method": "POST", "headers": ["content-type": "application/json", "user-agent": "Mozilla/5.0"], "body": "{}"],
+      session: URLSession(configuration: .ephemeral), userAgent: "Yomirin/0.1.0"
+    )
+    #expect(r["status"] as? Int == 200)
+    #expect(server.requests.count == 2)
+    for head in server.requests {
+      let lines = head.components(separatedBy: "\r\n").dropFirst().map { $0.lowercased() }
+      #expect(lines.filter { $0.hasPrefix("user-agent:") } == ["user-agent: yomirin/0.1.0"])
+      #expect(lines.filter { $0.hasPrefix("accept-language:") } == ["accept-language: ja"])
+      // 端末のことが分かる項目が増えていないか
+      let names = Set(lines.compactMap { $0.components(separatedBy: ":").first })
+      #expect(names.isSubset(of: ["host", "content-type", "connection", "accept", "user-agent", "content-length", "accept-language", "accept-encoding"]), "\(names)")
+    }
+    #expect(ServerFetch.userAgent.wholeMatch(of: /Yomirin\/[0-9.]+/) != nil)
   }
 
   @Test("許していない先は、送る前に断る")

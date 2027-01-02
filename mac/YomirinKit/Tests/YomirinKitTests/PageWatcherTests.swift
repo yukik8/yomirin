@@ -193,8 +193,8 @@ struct PageWatcherTests {
     let a = Self.large(from), b = Self.large(to, seed: 1)
     let got = run([(a, 0), (a, 0.4), (a, 5), (b, 5.4), (b, 5.8), (b, 6.2), (b, 9)], into: &t).map(kinds)
     #expect(got[2] == [] && got[3] == [])
-    #expect(got[4].filter { $0 == "turn" } == ["turn"], "\(from) 列 → \(to) 列")
-    #expect(got[5] == [] && got[6] == [])
+    let at = to == 0 ? 6 : 4 // 白い画面は、次のページが出るまでの間かもしれないので、少し待ってから数える
+    for i in 4...6 { #expect(got[i].filter { $0 == "turn" } == (i == at ? ["turn"] : []), "\(from) 列 → \(to) 列") }
   }
 
   @Test("0.8 秒おきに続けてめくっても、2回とも数え、最後のページを読ませる")
@@ -203,6 +203,15 @@ struct PageWatcherTests {
     let p = (0..<4).map { Self.large($0 == 2 ? 2 : 28, seed: $0) }
     let got = run([(p[0], 0), (p[0], 0.4), (p[1], 5), (p[1], 5.4), (p[2], 5.8), (p[2], 6.2), (p[3], 6.6), (p[3], 7), (p[3], 7.4)], into: &t).map(kinds)
     #expect(got.map { $0.filter { $0 != "text" } } == [[], ["page"], [], ["turn", "page"], [], ["turn", "page"], [], ["turn", "page"], []])
+  }
+
+  @Test("めくりの間に白い画面が挟まっても1回。白いままなら、白いページへのめくりとして数える", arguments: [1, 2, 3, 5, 8])
+  func whiteBetween(_ n: Int) {
+    var t = PageTracker(insets: insets)
+    let a = Self.large(28), b = Self.large(28, seed: 1), white = Self.large(0)
+    let frames = [a, a] + Array(repeating: white, count: n) + [b, b, b]
+    let got = run(frames.enumerated().map { ($1, $0 < 1 ? 0 : 5 + Double($0) * 0.4) }, into: &t).flatMap { kinds($0) }
+    #expect(got.filter { $0 == "turn" }.count == (n <= 3 ? 1 : 2), "\(got)")
   }
 
   @Test("めくりでないもの: 字に色が付いた(選んだ)・めくった直後に字が描き足された、は数えない。描き足された分は読み直す")
