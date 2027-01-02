@@ -144,7 +144,9 @@ class Shell(private val context: Context) {
   private fun found(session: String, events: List<PageTracker.Event>) {
     debug("画面: ${events.joinToString { it.javaClass.simpleName }}")
     onFoundForTest?.invoke(events)
-    if (PageTracker.Event.Turn in events) scope.launch { turned(session) }
+    // 正しいアプリだと決まるまでの分は、まとめて届く(PageWatcher)。めくりが2回あれば、2回渡す
+    val turns = events.count { it == PageTracker.Event.Turn }
+    if (turns > 0) scope.launch { repeat(turns) { turned(session) } }
   }
 
   private suspend fun turned(session: String) = try {
