@@ -122,7 +122,7 @@ struct ServerFetchTests {
     defer { server.stop() }
     let r = try await ServerFetch.exchange(
       URL(string: "http://127.0.0.1:\(port)/from")!,
-      ["method": "POST", "headers": ["content-type": "application/json", "user-agent": "Mozilla/5.0"], "body": "{}"],
+      ["method": "POST", "headers": ["content-type": "application/json", "user-agent": "Mozilla/5.0", "accept-language": "de"], "body": "{}"],
       session: URLSession(configuration: .ephemeral), userAgent: "Yomirin/0.1.0"
     )
     #expect(r["status"] as? Int == 200)
