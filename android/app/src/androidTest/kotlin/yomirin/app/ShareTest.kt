@@ -221,8 +221,10 @@ class ShareTest {
     Log.i("FLOW", "画面を消して点けたあとの共有: ${shell.sharing.value}")
     assertEquals(1, escapes())
     if (shell.sharing.value) { // Android 15 QPR1 からは、ロックで切れる
+      // 重いと、点けてから最初の絵が来るまで何秒もかかる。そこから 2 秒は、大きな変化を描き直しとみなして数えない(PageTracker)
+      waitFor("点けたあとも撮る", 15_000) { shell.capture.seen != null }
+      SystemClock.sleep(2_200)
       assertEquals(seen, pages())
-      SystemClock.sleep(1_500)
       turn()
     }
     runBlocking { shell.end() }
