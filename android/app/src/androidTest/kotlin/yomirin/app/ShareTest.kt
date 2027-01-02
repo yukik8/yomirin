@@ -202,6 +202,20 @@ class ShareTest {
     for (line in said().lines()) assertTrue("書名が出た", "めくりの試しの本" !in line)
   }
 
+  @Test fun 共有の試しは_計測を始められなければ_すぐ手放す() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    runBlocking { shell.choose(pages, "") } // いま読む本を選んでいない
+    val go = Intent(app, ShareTryActivity::class.java).putExtra("run", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    app.startActivity(go)
+    waitFor("始まる") { "共有の画面で" in ShareTry.log.value }
+    main { ShareTry.start(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).plus(ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.PAUSED)).first()) }
+    assertTrue("2回目は、途中だと言う", "まだ試している途中" in ShareTry.log.value)
+    allow(whole = false)
+    waitFor("始められない", 20_000) { "「いま読む本」を選んでいない" in ShareTry.log.value }
+    waitFor("すぐ手放す", 3_000) { !shell.sharing.value }
+    notSharingType()
+  }
+
   @Test fun 共有の試しは_撮らせないアプリの絵を_真っ黒と数える() {
     assumeTrue(Build.VERSION.SDK_INT >= 35)
     openPages(hide = false, secure = true)
