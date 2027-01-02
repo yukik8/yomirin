@@ -382,7 +382,7 @@ class ShareTest {
   }
 
   @Test fun Android14では_はじめからたずねない() {
-    assertEquals(Build.VERSION.SDK_INT >= 35, ScreenCapture(app, onEvents = {}, onSharing = {}, onChecked = {}).shareable)
+    assertEquals(Build.VERSION.SDK_INT >= 35, ScreenCapture(app, onEvents = { _, _ -> }, onSharing = {}, onChecked = {}).shareable)
   }
 
   /** Android 14 は、写し始める瞬間に画面が消えていると、全体の共有でも「相手が見えない」と言ったままになる。 */
