@@ -102,6 +102,9 @@ class Shell(private val context: Context) {
 
   /** 起動の途中(核を作ってから、動かす前)にすること(テスト用)。 */
   internal var duringBootForTest: (suspend () -> Unit)? = null
+
+  /** サーバの代わり(テスト用)。 */
+  @Volatile internal var fetchForTest: (suspend (JSONObject) -> JSONObject)? = null
   private var overlayWindow = 0
 
   private val _state = MutableStateFlow(State())
@@ -403,19 +406,28 @@ class Shell(private val context: Context) {
   }
 
   /** 画面(ダッシュボード・はじめに)の WebView から頼まれること。サーバへの通信と計測の口は受けない。 */
-  suspend fun pageAsks(method: String, args: JSONArray): Any? = run {
+  suspend fun pageAsks(method: String, args: JSONArray): Any? = if (method == "ui.send" && args.optJSONObject(0)?.optString("type") == "wipe_all") wipe(args) else run {
     when (method) {
       "sql" -> sql.page(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
-      "ui.send" -> {
-        val reply = core.invoke("fromPage", args.opt(0))
-        // 「データを全部消す」は、壊れて別の名前で残した記録も消す。核が消し終えてから(失敗したら、どちらも残っている)
-        if (args.optJSONObject(0)?.optString("type") == "wipe_all" && (reply as? JSONObject)?.optBoolean("ok") == true) SqliteDb.dropAside(file)
-        publish()
-        reply
-      }
+      "ui.send" -> core.invoke("fromPage", args.opt(0)).also { publish() }
       else -> throw IllegalArgumentException("その頼みは受けない: $method")
     }
   }
+
+  /**
+   * 「データを全部消す」。壊れて別の名前で残した記録も消す。核は表を消したあと、サーバの返事を 10 秒まで待つので、残した記録を先に消す
+   * (待つ間にアプリが殺されても残らない)。頼んだ画面が閉じても、途中でやめない。
+   */
+  private suspend fun wipe(args: JSONArray): Any? = scope.async {
+    run {
+      val aside = runCatching { SqliteDb.dropAside(file) }
+      try {
+        core.invoke("fromPage", args.opt(0)).also { aside.getOrThrow() } // 消せないものがあっても、いまの記録は消してから知らせる
+      } finally {
+        publish()
+      }
+    }
+  }.await()
 
   /** 本の上の絵から。核は、前のセッションの絵から遅れて届いたものを受けない。 */
   private suspend fun overlayAsks(method: String, args: JSONArray, session: String): Any? = run {
@@ -430,7 +442,7 @@ class Shell(private val context: Context) {
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
     "sql" -> sql.core(args.getString(0), args.optJSONArray(1) ?: JSONArray(), all(args))
-    "fetch" -> ServerFetch.perform(args.getJSONObject(0), "Yomirin/${BuildConfig.VERSION_NAME}")
+    "fetch" -> args.getJSONObject(0).let { fetchForTest?.invoke(it) ?: ServerFetch.perform(it, "Yomirin/${BuildConfig.VERSION_NAME}") }
     "idleSeconds" -> clock.seconds()
     // 読書アプリが落ちても、Android は窓が無くなったとは教えない。前にないことは前のアプリの知らせで分かる
     "windowAlive" -> true
