@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -37,9 +38,11 @@ import yomirin.shell.BookChoice
 import yomirin.shell.CoreHost
 import yomirin.shell.Front
 import yomirin.shell.FrontRelay
+import yomirin.shell.PageTracker
 import yomirin.shell.ReadingApp
 import yomirin.shell.ReadingApps
 import yomirin.shell.ServerFetch
+import yomirin.shell.ShareProbe
 import yomirin.shell.SessionDriver
 import yomirin.shell.SharedSql
 import yomirin.shell.TouchClock
@@ -112,6 +115,29 @@ class Shell(private val context: Context) {
   /** 本の上の絵(メインスレッドから使う)。 */
   internal val overlay = OverlayWindow(context, env) { method, args, session -> overlayAsks(method, args, session) }
 
+  private val _sharing = MutableStateFlow(false)
+  val sharing: StateFlow<Boolean> = _sharing
+
+  /**
+   * 読書アプリの画面を撮る所。**見つけたことは、まだ核にも本の上の絵にも渡さない。** 撮ったのが始めた本のページかを、確かめられない
+   * (文字認識が決まってから・#79)。許しをもらう画面(ShareActivity)も、まだどこからも開かない。
+   */
+  internal val capture = ScreenCapture(
+    context, onEvents = { found(it) }, onSharing = { _sharing.value = it },
+    onChecked = { checked.tryEmit(it) },
+  )
+
+  /** 共有のしかたが分かった。APP でなければ撮らない(WatchService が本人に知らせる)。 */
+  val checked = MutableSharedFlow<ShareProbe.Kind>(extraBufferCapacity = 1)
+
+  /** 撮った画面から見つけたこと(テスト用)。 */
+  @Volatile internal var onFoundForTest: ((List<PageTracker.Event>) -> Unit)? = null
+
+  private fun found(events: List<PageTracker.Event>) {
+    debug("画面: ${events.joinToString { it.javaClass.simpleName }}")
+    onFoundForTest?.invoke(events)
+  }
+
   init {
     scope.launch { booting.withLock { boot() } }
   }
@@ -136,6 +162,7 @@ class Shell(private val context: Context) {
       driver.onPrompt = { book -> prompt(book) }
       driver.onMeasuring = { on ->
         beat(on)
+        capture.measuring(on)
         publish()
       }
       duringBootForTest?.invoke()
@@ -165,6 +192,7 @@ class Shell(private val context: Context) {
     watch?.cancel()
     watchdog?.cancel()
     beat(false)
+    capture.measuring(false)
     polling.withLock { // 読んでいる途中なら、終わるのを待つ
       core.close()
       sql.close() // 待っていた画面には失敗を返し、途中のまとめ書きは戻す
@@ -238,6 +266,7 @@ class Shell(private val context: Context) {
     watch = null
     frontKnown = false // 入れ直したときは、読んでから出す
     hideWindows()
+    capture.measuring(false) // 許しをもらったまま、まだ始まっていない共有も手放す
     scope.launch {
       ready.await()
       if (driver.live != null) end()
@@ -276,6 +305,7 @@ class Shell(private val context: Context) {
     val known = wanted && frontKnown
     val reading = known && driver.reading
     val site = (feed.front as? Front.Reading)?.app?.site
+    capture.reading(reading)
     val overBook = known && site != null && site == overlaySite // 終わりのお祝いの間も見せるので、計測中かは見ない
     main.post {
       touch.show(reading)
@@ -284,6 +314,7 @@ class Shell(private val context: Context) {
   }
 
   private fun hideWindows() = synchronized(placing) {
+    capture.reading(false)
     main.post {
       touch.show(false)
       overlay.follow(false)

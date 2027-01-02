@@ -65,8 +65,8 @@ struct EPUBTextTests {
 
   @Test("改行だけで段落を分けた本・ブロックの入れ子・頭の1字の飾り")
   func breaks() async throws {
-    let p = try await page("<div>　一つめ。<br/>　二つめ。<br/>続き。<br/><br/>三つめ。<br/>「四つめ。」</div><div>外の字。<p>中の字。</p>また外。</div><p><span style=\"float:left;font-size:60px;line-height:1\">雨</span>が降る。</p>").read()
-    #expect(paragraphs(p) == ["一つめ。", "二つめ。続き。", "三つめ。", "「四つめ。」", "外の字。", "中の字。", "また外。", "雨が降る。"])
+    let p = try await page("<div>　一つめ。<br/>　二つめ。<br/>続き。<br/><br/>三つめ。<br/>「四つめ。」<br/>――五つめ。<br/>(六つめ)</div><div>外の字。<p>中の字。</p>また外。</div><p><span style=\"float:left;font-size:60px;line-height:1\">雨</span>が降る。</p>").read()
+    #expect(paragraphs(p) == ["一つめ。", "二つめ。続き。", "三つめ。", "「四つめ。」", "――五つめ。", "(六つめ)", "外の字。", "中の字。", "また外。", "雨が降る。"])
     let last = try #require(p.lines.last)
     #expect(last.box.height < 40)
   }
@@ -83,6 +83,52 @@ struct EPUBTextTests {
   func clobber() async throws {
     let p = try await page("<p>読める。</p><img name=\"createTreeWalker\" alt=\"\"/><form name=\"body\"></form><img name=\"createRange\" alt=\"\"/>").read()
     #expect(p.lines.map(\.text) == ["読める。"])
+  }
+
+  @Test("要素の関数や値を、部品の名前で隠した章でも読める", arguments: ["parentElement", "closest", "checkVisibility", "textContent", "localName", "nodeType", "getBoundingClientRect", "getClientRects", "float"])
+  func clobberElement(_ name: String) async throws {
+    let p = try await page("<form style=\"display:inline\">字の<input name=\"\(name)\" type=\"hidden\"/>章。</form>").read()
+    #expect(p.lines.map(\.text).joined() == "字の章。")
+  }
+
+  @Test("読むのに長くかかる章は、途中でやめて tooLong と答える。窓は、次のページでまた使える")
+  func endless() async throws {
+    let heavy = "<div style=\"display:grid\"><p style=\"grid-area:1/1;width:1px;letter-spacing:-20px;white-space:nowrap;margin:200px\">\(String(repeating: "字", count: 20_000))</p></div>"
+    let e = try await page(heavy), t = Date()
+    await #expect(throws: EPUBPage.Refused.tooLong) { _ = try await e.read(within: .milliseconds(300)) }
+    #expect(Date().timeIntervalSince(t) < 60)
+    try await e.show("a.xhtml")
+    await #expect(throws: EPUBPage.Refused.tooLong) { _ = try await e.run("while (true) {}", within: .milliseconds(200)) }
+  }
+
+  @Test("頭の字の飾り(::first-letter)があっても、頭も終わりも落とさない", arguments: [true, false])
+  func firstLetter(_ vertical: Bool) async throws {
+    for css in ["font-weight: bold", "font-size: 2em", "float: left; font-size: 3em"] {
+      for (body, text) in [("雨が降る。古い傘をひらく。", "雨が降る。古い傘をひらく。"), ("「雨だ」で終わり", "「雨だ」で終わり"), ("<b>雨</b>が降る。", "雨が降る。"), ("An old umbrella.", "An old umbrella."), ("\(Self.story[0])", Self.story[0])] {
+        let p = try await page("<p>\(body)</p><p>次。</p>", "p::first-letter { \(css) } \(vertical ? Self.down : "")").read()
+        #expect(paragraphs(p) == [text, "次。"], "\(css)")
+      }
+    }
+  }
+
+  @Test("頭の飾りの字は、段落の頭が見えている範囲の外なら、途中の行に付けない")
+  func firstLetterAbove() async throws {
+    let e = try await page("<p><b>雨</b>\(Self.story[0])\(Self.story[0])</p>", "p::first-letter { float: left; font-size: 3em }")
+    let all = try await e.read(), third = all.lines[2]
+    #expect(all.lines[0].text.hasPrefix("雨朝の駅で"))
+    let rest = try await e.read(in: CGRect(x: 0, y: third.box.minY - 2, width: 800, height: 400))
+    #expect(rest.lines.map(\.text) == all.lines.dropFirst(2).map(\.text))
+  }
+
+  @Test("読み上げ用に隠した字・切り取られて見えない字は入れない。切り取りの外に置いた字は入れる")
+  func clipped() async throws {
+    let p = try await page("""
+      <p>見える。<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap">読み上げ用</span></p>
+      <p style="clip-path:inset(50%)">切り抜き</p><div style="height:0;overflow:hidden"><p>たたんだ字</p></div>
+      <div style="height:40px;overflow:hidden"><p>入る行。<br/><br/><br/>はみ出た行。</p></div>
+      <div style="height:10px;overflow:hidden"><p style="position:absolute;top:300px">外に置いた字。</p></div>
+      """).read()
+    #expect(p.lines.map(\.text) == ["見える。", "入る行。", "外に置いた字。"])
   }
 
   @Test("字の無いページは空。長い章でも、見えている分だけなので遅くない")

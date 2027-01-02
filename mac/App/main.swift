@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let i = menu.addItem(withTitle: "読む(本を前に出してから)", action: nil, keyEquivalent: "")
       i.isEnabled = false
     }
+    menu.addItem(withTitle: "PDF を開く…", action: #selector(openBook), keyEquivalent: "").target = self
     menu.addItem(.separator())
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
     menu.addItem(withTitle: "拡張の記録を取り込む…", action: #selector(importExport), keyEquivalent: "").target = self
@@ -132,6 +133,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func dashboard() {
     model?.open(.dashboard)
+  }
+
+  @objc private func openBook() {
+    NSApp.activate()
+    let panel = NSOpenPanel()
+    panel.message = "読む PDF を選んでください"
+    panel.allowedContentTypes = [.pdf]
+    panel.allowsMultipleSelection = false
+    guard panel.runModal() == .OK, let url = panel.url, let model else { return }
+    Task {
+      let message = await model.openBook(url)
+      url.stopAccessingSecurityScopedResource() // 中身は読み込んだ。選んだファイルに触れる許可を返す
+      guard let message else { return }
+      let alert = NSAlert()
+      alert.messageText = message
+      NSApp.activate()
+      alert.runModal()
+    }
   }
 
   @objc private func importExport() {
