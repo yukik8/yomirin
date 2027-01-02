@@ -9,6 +9,7 @@
 package yomirin.shell
 
 import kotlin.math.abs
+import kotlin.math.round
 
 /** 横の範囲(px)。[to] は入れない。 */
 data class Span(val from: Int, val to: Int) {
@@ -20,8 +21,10 @@ object PageColumns {
   private const val MIN_PIXELS = 3 // 縦の筋に字の画素がこれより多ければ、字のある筋
   private const val SURE_MIN = 0.7 // これより太い山は列
   private const val COL_MAX = 1.8 // これ以上の幅の山は挿絵など(列にしない)
-  private const val SHORT_MIN = 0.4 // 細い山のうち、これ以上の幅で、隣の列から1列分離れているものは短い列
+  private const val SHORT_MIN = 0.4 // 細い山のうち、これ以上の幅にまとまるものは短い列
   private const val RUBY_NEAR = 0.75 // 細い山が、いちばん近い列から列の間隔のこれ未満ならふりがな
+  private const val CELL = 0.6 // 升の幅(中心から左右)。列の幅に対して
+  private const val JOIN = 0.3 // 升に入らない細い山どうしを、1つの短い列の破片とみなす間。列の幅に対して
 
   /** 字とみなす明るさの差(地の色から)。 */
   private const val INK_LEVEL = 60
@@ -56,7 +59,14 @@ object PageColumns {
     return out
   }
 
-  /** 山を、列とふりがなに分ける。 */
+  /**
+   * 山を、列とふりがなに分ける。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片(「い」の左右の線など)で、幅だけでは
+   * 分けられない。縦書きの列は同じ間隔で並ぶので、太い列から間隔の整数倍の所に升を置き、位置で分ける:
+   *   - 太い列の升の中は、その列の字の一部。何もしない
+   *   - 隣から先の升の中は、短い列の字か破片。升ごとにまとめ、ある程度の幅があれば短い列
+   *   - 升の外で、太い列か見つけた短い列のすぐ脇は、ふりがな
+   *   - 残りは、近いものどうしをまとめ、幅で短い列か、捨てる(塗らない)かを決める
+   */
   fun columns(bands: List<Span>): Columns {
     val widths = bands.map { it.size }.filter { it > 10 }
     if (widths.isEmpty()) return Columns(emptyList(), emptyList(), 0.0, 0.0)
@@ -66,13 +76,52 @@ object PageColumns {
     val pitch = if (centers.size > 1) median(centers.zipWithNext { a, b -> b - a }) else med
     val cols = ArrayList(sure)
     val ruby = ArrayList<Span>()
+    val cells = ArrayList<Pair<Double, Span>>() // 升の中心と、その中の山
+    val rest = ArrayList<Span>()
     for (b in bands) {
       if (b.size > med * SURE_MIN) continue
-      val near = centers.minOfOrNull { abs(b.center - it) } ?: Double.POSITIVE_INFINITY
-      if (b.size >= med * SHORT_MIN && near >= pitch * RUBY_NEAR) cols += b else ruby += b
+      val near = centers.minByOrNull { abs(b.center - it) }
+      val away = if (near == null) Double.POSITIVE_INFINITY else b.center - near
+      val k = if (centers.size > 1) round(away / pitch) else 0.0
+      // 太い列の入っている升は、短い列の升ではない(行間の狭いページでは、手前の列のふりがなが隣の列の升に入る)
+      val taken = k != 0.0 && near != null && centers.any { abs(it - near - k * pitch) < pitch / 2 }
+      if (near != null && !taken && abs(away - k * pitch) < med * CELL) {
+        if (k != 0.0) cells += near + k * pitch to b
+      } else if (abs(away) < pitch * RUBY_NEAR) {
+        ruby += b
+      } else {
+        rest += b
+      }
     }
-    return Columns(cols.sortedBy { it.from }, ruby, med, pitch)
+    fun isShort(s: Span) = s.size >= med * SHORT_MIN && s.size < med * COL_MAX
+
+    val groups = ArrayList<Pair<Double, ArrayList<Span>>>()
+    for ((slot, b) in cells.sortedWith(compareBy({ it.first }, { it.second.from }, { it.second.to }))) {
+      if (groups.isNotEmpty() && slot - groups.last().first < pitch / 2) groups.last().second += b else groups += slot to arrayListOf(b)
+    }
+    val short = ArrayList<Double>() // 見つけた短い列の、升の中心
+    val loose = ArrayList<Span>()
+    for ((slot, parts) in groups) {
+      val whole = Span(parts.minOf { it.from }, parts.maxOf { it.to })
+      if (isShort(whole)) {
+        short += slot
+        cols += whole
+      } else {
+        loose += parts
+      }
+    }
+    for (b in rest) if (short.any { abs(b.center - it) < pitch * RUBY_NEAR }) ruby += b else loose += b
+
+    val merged = ArrayList<Span>()
+    for (b in loose.sortedWith(order)) {
+      val last = merged.lastOrNull()
+      if (last != null && b.from - last.to < med * JOIN) merged[merged.size - 1] = Span(last.from, b.to) else merged += b
+    }
+    cols += merged.filter(::isShort)
+    return Columns(cols.sortedWith(order), ruby.sortedWith(order), med, pitch)
   }
+
+  private val order = compareBy<Span>({ it.from }, { it.to })
 
   private fun median(xs: List<Double>): Double {
     val s = xs.sorted()
