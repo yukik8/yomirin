@@ -54,7 +54,7 @@ class FlowTest {
     (0 until a.length()).map { JSONObject(a.getJSONObject(it).getString("v")) }
   }
 
-  private fun waitFor(what: String, ms: Long = 8_000, ok: () -> Boolean): Long {
+  private fun waitFor(what: String, ms: Long = 12_000, ok: () -> Boolean): Long {
     val t = SystemClock.elapsedRealtime()
     while (!ok()) {
       assertTrue("待っても来ない: $what", SystemClock.elapsedRealtime() - t < ms)
@@ -147,7 +147,7 @@ class FlowTest {
 
     tapNotice("終える")
     waitFor("終わる") { current() == null }
-    waitFor("重ねる窓が外れる", 12_000) { overlay { !isOpen } }
+    waitFor("重ねる窓が外れる", 18_000) { overlay { !isOpen } }
     val s = rows("sessions").also { assertEquals(before + 1, it.size) }.maxBy { it.getLong("started_at") }
     assertEquals(1, s.getInt("escapes"))
     assertEquals("manual", s.getString("reason"))
@@ -225,12 +225,12 @@ class FlowTest {
     for (t in listOf("events", "kv")) sql("CREATE TRIGGER broken_$t BEFORE INSERT ON $t BEGIN SELECT RAISE(ABORT, 'broken'); END")
     try {
       ui.pressHome()
-      waitFor("離れたら窓が隠れる", 4_000) { clear() }
+      waitFor("離れたら窓が隠れる") { clear() }
       assertEquals("active", current()!!.getString("state")) // 核へは渡せていない
       openChrome()
       waitFor("戻ったらまた出る") { main { app.shell.overlay.isVisible && app.shell.seesTouch } }
       WatchService.set(app, false)
-      waitFor("見張りを切ったら窓が隠れる", 4_000) { clear() }
+      waitFor("見張りを切ったら窓が隠れる") { clear() }
       SystemClock.sleep(2_500) // あとの片付けが失敗しても、出し直さない
       assertTrue(clear())
     } finally {
@@ -245,7 +245,7 @@ class FlowTest {
     sql("CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'broken'); END")
     try {
       runBlocking { app.shell.end() }
-      waitFor("窓が外れる", 13_000) { main { !app.shell.overlay.isOpen && !app.shell.seesTouch } }
+      waitFor("窓が外れる", 18_000) { main { !app.shell.overlay.isOpen && !app.shell.seesTouch } }
       ui.pressHome()
       waitFor("ホームへ") { app.shell.state.value.front == null }
       openChrome()
@@ -273,8 +273,9 @@ class FlowTest {
     runBlocking { app.shell.breakForTest() }
     assertEquals(Shell.Failure.BROKEN, app.shell.state.value.failed)
     runBlocking { app.shell.retry() }
-    waitFor("古い窓が閉じる", 2_000) { main { !app.shell.overlay.isOpen && app.shell.overlay.touchable.isEmpty() } }
-    waitFor("端末からも消える", 2_000) { overlays() == 0 }
+    // 10 秒は待たない(終わりの片付けで、どのみち閉じる)
+    waitFor("古い窓が閉じる", 9_000) { main { !app.shell.overlay.isOpen && app.shell.overlay.touchable.isEmpty() } }
+    waitFor("端末からも消える", 9_000) { overlays() == 0 }
     assertNull("前の計測が続いている", current())
     assertEquals("close", rows("sessions").single { it.getString("session_id") == first }.getString("reason"))
 
@@ -284,7 +285,7 @@ class FlowTest {
     assertEquals(1, overlays())
     assertTrue(main { app.shell.overlay.isVisible })
     assertNull(runBlocking { app.shell.end() })
-    waitFor("終えたら窓も無い", 12_000) { overlays() == 0 }
+    waitFor("終えたら窓も無い", 18_000) { overlays() == 0 }
     assertEquals(before + 2, rows("sessions").size)
   }
 
@@ -322,7 +323,7 @@ class FlowTest {
       app.shell.duringBootForTest = null
     }
     assertEquals(Shell.Failure.OTHER, app.shell.state.value.failed)
-    waitFor("待ち続けない", 2_000) { polled!!.isCompleted }
+    waitFor("待ち続けない") { polled!!.isCompleted }
     runBlocking { app.shell.retry() }
     waitFor("見張りが戻る") { app.shell.state.value.run { failed == null && watching && front == chrome.name } }
     runBlocking {

@@ -264,8 +264,7 @@ class Shell(private val context: Context) {
 
   /**
    * 本の上の窓(絵・触れたことを見る 1px)を、いまの前のアプリに合わせる。見張っていない間と、前のアプリを読めない間は、出さない。
-   * 見張りと、画面や絵からの頼みが別のスレッドから呼ぶので、見るのと頼むのを1つずつにする(離れる前に見た「前にある」が
-   * あとから届くと、次の周まで、ほかのアプリの上に出る)。
+   * 見張りを切るのは別のスレッドからなので、見るのと頼むのを1つずつにする(切る前に見た「前にある」が、隠す頼みのあとに届かないように)。
    */
   private fun placeWindows() = synchronized(placing) {
     val known = wanted && frontKnown
@@ -388,7 +387,7 @@ class Shell(private val context: Context) {
 
   private suspend fun coreAsks(method: String, args: JSONArray): Any? = when (method) {
     "sql" -> sql(args)
-    "fetch" -> ServerFetch.perform(args.getJSONObject(0))
+    "fetch" -> ServerFetch.perform(args.getJSONObject(0), "Yomirin/${BuildConfig.VERSION_NAME}")
     "idleSeconds" -> clock.seconds()
     // 読書アプリが落ちても、Android は窓が無くなったとは教えない。前にないことは前のアプリの知らせで分かる
     "windowAlive" -> true
