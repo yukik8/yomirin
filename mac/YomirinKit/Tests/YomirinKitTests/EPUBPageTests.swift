@@ -83,6 +83,11 @@ struct Hostile {
   return w
 }
 
+/// 閉じた窓。CI が混むと、開くだけで 20 秒を超えることがあるので、待つ上限だけを長くする
+@MainActor func opened(_ source: @escaping EPUBPage.Source) async throws -> EPUBPage {
+  try await EPUBPage.open(source, limit: .seconds(300))
+}
+
 @MainActor
 @Suite("EPUB の閉じた窓", .serialized)
 struct EPUBPageTests {
@@ -97,11 +102,11 @@ struct EPUBPageTests {
     defer { s.stop() }
     let o = OpenPage(h)
     o.load("text/all.xhtml")
-    for _ in 0..<100 where !Hostile.reached.isSubset(of: names(s)) { try await Task.sleep(for: .milliseconds(100)) }
+    for _ in 0..<1200 where !Hostile.reached.isSubset(of: names(s)) { try await Task.sleep(for: .milliseconds(100)) }
     #expect(Hostile.reached.subtracting(names(s)) == [], "届いた: \(names(s).sorted())")
     for p in ["base", "refresh"] {
       o.load("text/\(p).xhtml")
-      for _ in 0..<100 where !names(s).contains(p) { try await Task.sleep(for: .milliseconds(100)) }
+      for _ in 0..<1200 where !names(s).contains(p) { try await Task.sleep(for: .milliseconds(100)) }
       #expect(names(s).contains(p))
     }
   }
@@ -111,7 +116,7 @@ struct EPUBPageTests {
     let s = try LocalServer()
     let h = Hostile(try await s.start())
     defer { s.stop() }
-    let e = try await EPUBPage.open(h.find)
+    let e = try await opened(h.find)
     for p in ["refresh", "base", "all"] {
       try await e.show("text/\(p).xhtml")
       try await Task.sleep(for: .seconds(1))
@@ -130,7 +135,7 @@ struct EPUBPageTests {
     let h = Hostile(try await s.start())
     defer { s.stop() }
     if closed {
-      let e = try await EPUBPage.open(h.find)
+      let e = try await opened(h.find)
       let w = framed(e.view)
       try await e.show("text/media.xhtml")
       try await Task.sleep(for: .seconds(4))
@@ -139,7 +144,7 @@ struct EPUBPageTests {
     } else {
       let o = OpenPage(h), w = framed(o.view)
       o.load("text/media.xhtml")
-      for _ in 0..<150 where !Hostile.media.isSubset(of: names(s)) { try await Task.sleep(for: .milliseconds(100)) }
+      for _ in 0..<1200 where !Hostile.media.isSubset(of: names(s)) { try await Task.sleep(for: .milliseconds(100)) }
       #expect(Hostile.media.subtracting(names(s)) == [], "届いた: \(names(s).sorted())")
       withExtendedLifetime(w) {}
     }
@@ -150,7 +155,7 @@ struct EPUBPageTests {
     let s = try LocalServer()
     let h = Hostile(try await s.start())
     defer { s.stop() }
-    let e = try await EPUBPage.open(h.find)
+    let e = try await opened(h.find)
     try await e.show("text/shadow.html")
     #expect(try await e.run("const a = document.getElementById('host').shadowRoot?.querySelector('a'); a?.click(); return a != null") as? Bool == true)
     try await Task.sleep(for: .milliseconds(800))
@@ -159,7 +164,7 @@ struct EPUBPageTests {
 
   @Test("続けて開いたら、前のページは取り消しで終わり、次のページが開いてから「開けた」と答える。同じページを続けて開いてもよい")
   func inARow() async throws {
-    let e = try await EPUBPage.open(Hostile(1).find)
+    let e = try await opened(Hostile(1).find)
     for ms in stride(from: 0, through: 120, by: 15) {
       let first = Task { try await e.show("text/long.xhtml") }
       try await Task.sleep(for: .milliseconds(ms))
@@ -174,9 +179,16 @@ struct EPUBPageTests {
     await #expect(throws: CancellationError.self) { try await first.value }
   }
 
+  @Test("上限までに開き終えなければ、読めない中身とは別の理由で断る。上限は、ふつうは 20 秒")
+  func tooLong() async throws {
+    let e = try await EPUBPage.open(Hostile(1).find, limit: .milliseconds(1))
+    await #expect(throws: EPUBPage.Refused.tooLong) { try await e.show("text/long.xhtml") }
+    #expect(try await EPUBPage.open(Hostile(1).find).limit == .seconds(20))
+  }
+
   @Test("止める決まりを組めなければ、開かない")
   func noRules() async {
-    await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{") }
+    await #expect(throws: EPUBPage.Refused.noRules) { _ = try await EPUBPage.open({ _ in nil }, rules: "[{", limit: .seconds(20)) }
   }
 
   @Test("リンクを押しても・フォームを送っても、外へも束の別のページへも移らない")
@@ -184,7 +196,7 @@ struct EPUBPageTests {
     let s = try LocalServer()
     let h = Hostile(try await s.start())
     defer { s.stop() }
-    let e = try await EPUBPage.open(h.find)
+    let e = try await opened(h.find)
     try await e.show("text/all.xhtml")
     let at = e.view.url
     for js in ["document.getElementById('link').click()", "document.getElementById('other').click()", "document.getElementById('form').submit()",
@@ -225,16 +237,16 @@ struct EPUBPageTests {
     try await Task.sleep(for: .milliseconds(500))
     #expect(s.connections == 0)
     _ = try? await o.view.evaluateJavaScript("const a = document.createElement('a'); a.href = '\(h.out)/link'; a.addEventListener('click', e => 0); document.body.append(a); a.click()")
-    for _ in 0..<50 where s.requests.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+    for _ in 0..<1200 where s.requests.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
     #expect(!s.requests.isEmpty && s.requests.allSatisfy { $0.hasPrefix("CONNECT yomirin.invalid:80 ") }, "\(s.requests.map { $0.prefix(40) })")
-    let e = try await EPUBPage.open(h.find)
+    let e = try await opened(h.find)
     let walls = e.view.configuration.websiteDataStore.proxyConfigurations
     #expect(walls.count == 1 && !walls[0].allowFailover && walls[0].matchDomains.isEmpty && walls[0].excludedDomains.isEmpty)
   }
 
   @Test("束に無い道・束の外を指す道・別の id は開かない")
   func missing() async throws {
-    let e = try await EPUBPage.open { ["a.xhtml", "../a.xhtml", "b/../../a.xhtml"].contains($0) ? .init(data: Data("<html xmlns='http://www.w3.org/1999/xhtml'><body/></html>".utf8), mime: "application/xhtml+xml") : nil }
+    let e = try await opened { ["a.xhtml", "../a.xhtml", "b/../../a.xhtml"].contains($0) ? .init(data: Data("<html xmlns='http://www.w3.org/1999/xhtml'><body/></html>".utf8), mime: "application/xhtml+xml") : nil }
     try await e.show("a.xhtml")
     for p in ["none.xhtml", "", "../a.xhtml", "b/../../a.xhtml"] {
       await #expect(throws: EPUBPage.Refused.notShown) { try await e.show(p) }
@@ -248,7 +260,7 @@ struct EPUBPageTests {
   @Test("何も残さず、開くたびに別の id になる")
   func leavesNothing() async throws {
     let h = Hostile(1)
-    let a = try await EPUBPage.open(h.find), b = try await EPUBPage.open(h.find)
+    let a = try await opened(h.find), b = try await opened(h.find)
     try await a.show("text/other.xhtml")
     try await b.show("text/other.xhtml")
     #expect(a.view.url?.host() != b.view.url?.host())

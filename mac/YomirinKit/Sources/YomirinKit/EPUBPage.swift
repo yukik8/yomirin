@@ -29,6 +29,8 @@ public final class EPUBPage: NSObject {
     case noRules
     /// 束に無い・開けなかった
     case notShown
+    /// 上限までに開き終えなかった(もう一度頼めば開けるかもしれない)
+    case tooLong
   }
 
   nonisolated static let scheme = "yomirin-epub"
@@ -40,18 +42,21 @@ public final class EPUBPage: NSObject {
   private let world = WKContentWorld.world(name: "yomirin-epub")
   /// show が頼んだ、まだ開き終えていない移り先
   private var asked: URL?
+  let limit: Duration
   private var waiting: (navigation: WKNavigation?, done: CheckedContinuation<Void, any Error>)?
 
   public static func open(_ source: @escaping Source) async throws -> EPUBPage {
-    try await open(source, rules: rules)
+    try await open(source, rules: rules, limit: .seconds(20))
   }
 
-  static func open(_ source: @escaping Source, rules: String) async throws -> EPUBPage {
+  /// limit: 開き終えるのを待つ上限(変えるのはテストだけ)
+  static func open(_ source: @escaping Source, rules: String = EPUBPage.rules, limit: Duration) async throws -> EPUBPage {
     guard let list = try? await WKContentRuleListStore.default()?.compileContentRuleList(forIdentifier: "yomirin-epub-1", encodedContentRuleList: rules) else { throw Refused.noRules }
-    return EPUBPage(source, list)
+    return EPUBPage(source, list, limit)
   }
 
-  private init(_ source: @escaping Source, _ rules: WKContentRuleList) {
+  private init(_ source: @escaping Source, _ rules: WKContentRuleList, _ limit: Duration) {
+    self.limit = limit
     id = UUID().uuidString.lowercased()
     files = Files(id: id, source: source, headers: Self.headers(id))
     let c = WKWebViewConfiguration()
@@ -84,9 +89,9 @@ public final class EPUBPage: NSObject {
       asked = url
       let n = view.load(URLRequest(url: url))
       waiting = (n, k)
-      Task { [weak self] in
-        try? await Task.sleep(for: .seconds(20))
-        self?.finish(n, .failure(Refused.notShown))
+      Task { [weak self, limit] in
+        try? await Task.sleep(for: limit)
+        self?.finish(n, .failure(Refused.tooLong))
       }
     }
   }
