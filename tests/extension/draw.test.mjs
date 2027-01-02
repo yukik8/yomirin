@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { quizOdds } from '../../extension/src/content/draw.js';
+import { lateTrivia, quizOdds } from '../../extension/src/content/draw.js';
 import { EventType, DRAW_WHY, drawDetail } from '../../extension/src/core/events.js';
 import { PAGE_EVENTS, RETENTION, THETA_MAX } from '../../extension/src/core/config.js';
 
@@ -47,6 +47,14 @@ test('記録に残すのは めくりの回数・確率・決まった語の理�
   assert.deepEqual(drawDetail({ turn: -1, p: 2, why: '本文の一節', hit: 'yes', text: '本文' }), { turn: null, p: null, why: null, hit: false });
   assert.deepEqual(drawDetail({ turn: 1, p: '0.5' }).p, null);
   assert.deepEqual(drawDetail(undefined), { turn: null, p: null, why: null, hit: false });
+});
+
+test('作っている間にめくられたうんちく: 1回なら今のページで出し、2回なら捨てる(#106)', () => {
+  const { carryTurns } = PAGE_EVENTS.paced;
+  assert.equal(lateTrivia({ turned: 0, carryTurns, free: true }), 'carry');
+  assert.equal(lateTrivia({ turned: 1, carryTurns, free: true }), 'show');
+  assert.equal(lateTrivia({ turned: 1, carryTurns, free: false }), 'drop');
+  assert.equal(lateTrivia({ turned: 2, carryTurns, free: true }), 'drop');
 });
 
 test('めくるたびの抽選は細かい計測として 180 日で消す', () => {
