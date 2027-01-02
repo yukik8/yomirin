@@ -36,6 +36,7 @@ SHORT_MIN = 0.4  # 細い山のうち、これ以上の幅にまとまるもの�
 CELL = 0.6  # 升(列の中心から左右)の幅。列の幅の中央値に対して。この中の細い山はその列の字
 RUBY_SIDE = 0.8  # ふりがなが収まる、列の右脇の幅。列の幅の中央値に対して(ふりがなは字の半分の大きさで、列との隙間は 0.1 ほど)
 STUCK = 0.7  # 列との隙間が、列どうしの隙間のこれ未満なら、右脇に貼りついている
+JOIN = 0.3  # 升に入らない細い山どうしを、1つの短い列の破片とみなす間。列の幅の中央値に対して
 
 
 # ---- 列 ----
@@ -128,7 +129,7 @@ def columns(img):
 
     merged = []
     for a, b in sorted(loose):
-        if merged and a - merged[-1][1] < med * 0.3:
+        if merged and a - merged[-1][1] < med * JOIN:
             merged[-1] = (merged[-1][0], b)
         else:
             merged.append((a, b))
