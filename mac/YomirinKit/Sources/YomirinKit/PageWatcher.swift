@@ -451,6 +451,9 @@ public struct PageTracker: Sendable {
     held = true
   }
 
+  /// 比べ直しのあとで、大きな変化を描き直しとみている間か
+  func isFresh(at now: Date) -> Bool { since.map { now.timeIntervalSince($0) < Self.grace } ?? false }
+
   /// 最後に見たコマが、本の地を半分ほど暗く覆った画面か(地の暗い本では nil)
   var dimmed: Bool? {
     guard let prev, let background, background >= 128 else { return nil }
@@ -577,7 +580,7 @@ public struct PageTracker: Sendable {
   }
 
   /// 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る
-  private func isTurn(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+  func isTurn(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
     PageFrames.replaced(a, b, insets: insets) && PageFrames.replaced(b, a, insets: insets)
   }
 
@@ -655,6 +658,12 @@ public final class PageWatcher {
   private var busy = false
   /// 窓の右に開いている欄の幅(pt)
   private var pane: CGFloat = 0
+  /// 欄の幅が替わったための比べ直しの間か。この間のめくりは描き直しと見分けられないので、PageFlow がページの番号で決める。
+  /// 窓の大きさが替わった・本を離れたための比べ直しは入れない
+  private(set) var recast = false
+  private var windowSize: CGSize?
+  /// stillShowing が撮ったコマ(欄を切る前)と、窓の幅
+  private var look: (frame: GrayFrame, width: CGFloat)?
   /// start・stop のたびに増やす(前の計測で待ったままの1枚が、次の計測の見張りを止めない)
   private var generation = 0
 
@@ -687,6 +696,7 @@ public final class PageWatcher {
     isInFront = nil
     tracker = nil
     pane = 0
+    (recast, windowSize, look) = (false, nil, nil)
     generation += 1
     busy = false
   }
@@ -694,24 +704,36 @@ public final class PageWatcher {
   /// 撮った1枚の、本文側だけのコマ。
   private func frame(_ shot: Shot) -> GrayFrame? {
     guard let f = PageFrames.gray(shot.image, scale: shot.scale) else { return nil }
-    return bodySide(f, shot.window.width)
+    return bodySide(f, shot.window.width, pane)
   }
 
-  private func bodySide(_ f: GrayFrame, _ width: CGFloat) -> GrayFrame {
+  private func bodySide(_ f: GrayFrame, _ width: CGFloat, _ pane: CGFloat) -> GrayFrame {
     pane > 0 ? f.cropped(Int((width - pane - Self.paneEdge) * f.scale)) : f
   }
 
   /// 横の欄(注釈)の幅が替わった。本文が組み直されるので、次に落ち着いたコマを、めくりでない新しいページとして出す。
   func setPane(_ width: CGFloat) {
     pane = width
+    recast = true
     tracker?.forget()
   }
 
   /// いま見えているのが、見つけたコマのままか(同じ大きさのコマを1枚撮って比べる)。
   func stillShowing(_ pass: CaptureGate.Pass, _ seen: GrayFrame?) async -> Bool {
+    let pane = pane // 撮っている間に欄の幅が替わったと分かっても、見つけたコマと同じ所を比べる
     guard let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt)), self.pass == pass,
-          let f = frame(shot) else { return false }
-    return tracker?.same(seen, f) ?? false
+          let f = PageFrames.gray(shot.image, scale: shot.scale) else { return false }
+    look = (f, shot.window.width)
+    return tracker?.same(seen, bodySide(f, shot.window.width, pane)) ?? false
+  }
+
+  /// stillShowing で最後に見たコマを、いまの欄の幅で切ったもの
+  var looked: GrayFrame? { look.map { bodySide($0.frame, $0.width, pane) } }
+
+  /// a から b で、本文の字が替わったか(どちらかが無ければ、替わっていないとみる)
+  func replaced(_ a: GrayFrame?, _ b: GrayFrame?) -> Bool {
+    guard let a, let b, let tracker else { return false }
+    return tracker.isTurn(a, b)
   }
 
   /// 知らせたページの字を読めなかった。まだそのページなら、落ち着いたときにもう一度知らせる。
@@ -736,7 +758,10 @@ public final class PageWatcher {
   var shown: GrayFrame? { tracker?.pageFrame }
 
   /// 本を離れた(次の見回りの前に戻っても、離れている間に替わったページをめくりに数えない)。
-  func lost() { tracker?.lost() }
+  func lost() {
+    recast = false
+    tracker?.lost()
+  }
 
   /// めくりの動きの途中か。
   var moving: Bool { tracker?.moving ?? false }
@@ -759,7 +784,7 @@ public final class PageWatcher {
     guard !busy, let pass else { return }
     // 始めた本の窓が前に無い・本を確かめられない間は撮らない。戻ったら、そのときのコマから比べ直す
     guard isHere?() == true else {
-      if isInFront?() == true { tracker?.hold() } else { tracker?.lost() }
+      if isInFront?() == true { tracker?.hold() } else { lost() }
       return
     }
     busy = true
@@ -769,7 +794,12 @@ public final class PageWatcher {
     guard self.pass == pass else { return } // 撮っている間に止めた・始め直した
     // 撮っている間に本が替わった・前から外れたコマは使わない
     let frame = isHere?() == true ? shot.flatMap(frame) : nil
+    if let size = shot?.window, size != windowSize {
+      if windowSize != nil { recast = false }
+      windowSize = size
+    }
     let events = tracker?.feed(frame, at: now) ?? []
+    if frame != nil, tracker?.isFresh(at: now) != true { recast = false }
     if !events.isEmpty { onEvents?(pass, events) }
   }
 }
