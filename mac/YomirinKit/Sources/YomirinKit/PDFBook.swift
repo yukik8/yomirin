@@ -41,11 +41,14 @@ final class PagePictures {
   private var idle: [PDFPictures]
   private var making: [Want: Task<PDFPictures.Picture?, Never>] = [:]
   private var waiting: [CheckedContinuation<Void, Never>] = []
+  /// 絵を作り始める前に待つ所(テストで、絵ができる時を決める)
+  var hold: ((Int) async -> Void)?
 
   init(_ workers: [PDFPictures]) { idle = workers }
 
   /// 取り消されたら nil(作り始めたものは、途中で止められない)。
   func picture(_ i: Int, in box: CGSize, scale: CGFloat) async -> PDFPictures.Picture? {
+    await hold?(i)
     let want = Want(page: i, box: box, scale: scale)
     while !Task.isCancelled {
       if let t = making[want] { return await t.value }

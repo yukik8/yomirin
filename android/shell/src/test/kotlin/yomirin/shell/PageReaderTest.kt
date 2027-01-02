@@ -63,7 +63,7 @@ class PageReaderTest {
     val want = JSONObject(File(fixtures, "pages.json").readText())
     val pages = want.getJSONObject("pages")
     open().use { m ->
-      for ((name, counts) in listOf("small" to listOf(13, 11, 37), "dark" to listOf(10, 7, 23), "gothic" to listOf(10, 3, 23))) {
+      for ((name, counts) in listOf("small" to listOf(13, 11, 37), "dark" to listOf(10, 7, 23), "gothic" to listOf(10, 3, 23), "short" to listOf(10, 4, 13))) {
         val f = frame(name, want.getDouble("scale"))
         val page = PageReader(m).vertical(f)!!
         val text = norm(pages.getString(name))
@@ -77,6 +77,13 @@ class PageReaderTest {
         assertTrue("$name: 箱が絵からはみ出す", page.lines.all { it.left >= 0 && it.top >= 0 && it.right <= f.width / f.scale && it.bottom <= f.height / f.scale && it.top < it.bottom })
       }
     }
+  }
+
+  /** 同じ絵に Mac も同じ答えを返す(PageReaderTests.swift)。「い」だけの列は左右の線に割れ、左の線はふりがなほどの細さになる(#116)。 */
+  @Test fun `二、三字だけの短い列を、ふりがなと見なして塗らない`() {
+    val c = PageColumns.columns(PageColumns.bands(frame("short", 2.625)))
+    assertEquals(listOf(Span(73, 131), Span(160, 221), Span(255, 315), Span(351, 401), Span(440, 483), Span(519, 580), Span(607, 669), Span(698, 754), Span(785, 845), Span(873, 934)), c.cols)
+    assertEquals(listOf(Span(225, 250), Span(853, 869), Span(939, 961), Span(962, 963)), c.ruby)
   }
 
   /** 列を黒い帯で描いた絵(中は字の大きさ [em] ごとに、すき間 4px)。 */

@@ -32,9 +32,11 @@ BRIGHT = 110  # 字の画素とみなす明るさ(暗い背景。白い背景は
 MIN_PIXELS = 3  # 縦の筋に字の画素がこれより多ければ、字のある筋
 SURE_MIN = 0.7  # 列の幅の中央値に対して、これより太い山は列
 COL_MAX = 1.8  # これ以上の幅の山は挿絵など(列にしない)
-SHORT_MIN = 0.4  # 細い山のうち、これ以上の幅で、隣の列から1列分離れているものは短い列(字が少なく山が細る)
-CELL = 0.6  # 升(列の中心から左右)の幅。列の幅の中央値に対して。この中の細い山はその列の字、外のすぐ脇はふりがな
-RUBY_NEAR = 0.75  # 細い山が、いちばん近い列から列の間隔のこれ未満ならふりがな(列のすぐ脇にある)
+SHORT_MIN = 0.4  # 細い山のうち、これ以上の幅にまとまるものは短い列(字が少なく山が細る)
+CELL = 0.6  # 升(列の中心から左右)の幅。列の幅の中央値に対して。この中の細い山はその列の字
+RUBY_SIDE = 0.8  # ふりがなが収まる、列の右脇の幅。列の幅の中央値に対して(ふりがなは字の半分の大きさで、列との隙間は 0.1 ほど)
+STUCK = 0.7  # 列との隙間が、列どうしの隙間のこれ未満なら、右脇に貼りついている
+JOIN = 0.3  # 升に入らない細い山どうしを、1つの短い列の破片とみなす間。列の幅の中央値に対して
 
 
 # ---- 列 ----
@@ -64,10 +66,11 @@ def columns(img):
     """本文の列(左右の画素の範囲)・ふりがなの山・列の幅の中央値・列の間隔
 
     太い山は列。細い山は、字の少ない短い列か、ふりがなか、短い列の字が割れた破片。幅だけでは分けられないので位置で分ける。
-    縦書きの列は同じ間隔で並ぶので、太い列から間隔の整数倍の所に升(CELL)を置く:
+    ふりがなは、いつも自分の列の右脇(RUBY_SIDE)にある。短い列は、太い列から列の間隔の整数倍の所(升・CELL)にある:
     - 太い列の升の中は、その列の字の一部。何もしない(塗らない)
+    - 太い列の右脇に貼りついた山(STUCK)と、その続きは、ふりがな。行間が狭いと、ふりがなが隣の升に入るので、升より先に見る
     - 隣から先の升の中は、短い列の字か破片。升ごとにまとめ、まとめた幅がある程度あれば短い列、それより細ければ捨てる(塗らない)
-    - 升の外で、太い列か見つけた短い列のすぐ脇(列の間隔の4割ほど)はふりがな
+    - 升の外で、太い列か見つけた短い列の右脇に収まるものは、ふりがな
     - 残りの山(見開きの綴じ目で間隔がずれた・太い列が1本で間隔が分からない、など)は、近いものどうしをまとめ、幅で短い列か捨てるかを決める
     """
     bs = bands(gray(img))
@@ -78,6 +81,15 @@ def columns(img):
     sure = [(a, b) for a, b in bs if med * SURE_MIN < b - a < med * COL_MAX]
     centers = sorted((a + b) / 2 for a, b in sure)
     pitch = float(np.median(np.diff(centers))) if len(centers) > 1 else med
+
+    def beside(col, b):
+        return col[1] <= b[0] and b[1] <= col[1] + med * RUBY_SIDE
+
+    stuck = set()  # 太い列の右脇に貼りついた山と、その続き
+    for s in sure:
+        side = [b for b in bs if beside(s, b)]
+        if side and min(b[0] for b in side) - s[1] < (pitch - med) * STUCK:
+            stuck.update(side)
     cols, ruby, cells, rest = list(sure), [], [], []
     for a, b in bs:
         if b - a > med * SURE_MIN:
@@ -85,10 +97,12 @@ def columns(img):
         c = (a + b) / 2
         near = min(centers, key=lambda s: abs(c - s), default=float('inf'))
         k = round((c - near) / pitch) if len(centers) > 1 else 0
-        if abs(c - near - k * pitch) < med * CELL:
+        if (k or c < near) and (a, b) in stuck:  # 左の列に貼りついた続きは、右の列の升に入っていてもふりがな
+            ruby.append((a, b))
+        elif abs(c - near - k * pitch) < med * CELL:
             if k:
                 cells.append((near + k * pitch, a, b))
-        elif abs(c - near) < pitch * RUBY_NEAR:
+        elif any(beside(s, (a, b)) for s in sure):
             ruby.append((a, b))
         else:
             rest.append((a, b))
@@ -102,21 +116,20 @@ def columns(img):
             groups[-1][1].append((a, b))
         else:
             groups.append((slot, [(a, b)]))
-    short, loose = [], []  # 見つけた短い列の升の中心 / 升だけでは短い列にならなかった山
-    for slot, parts in groups:
+    short, loose = [], []  # 升で見つけた短い列 / 升だけでは短い列にならなかった山
+    for _, parts in groups:
         a, b = min(p[0] for p in parts), max(p[1] for p in parts)
         if is_short(a, b):
-            short.append(slot)
-            cols.append((a, b))
+            short.append((a, b))
         else:
             loose += parts
-    for a, b in rest:
-        by_short = any(abs((a + b) / 2 - slot) < pitch * RUBY_NEAR for slot in short)
-        (ruby if by_short else loose).append((a, b))
+    cols += short
+    for b in rest:
+        (ruby if any(beside(s, b) for s in short) else loose).append(b)
 
     merged = []
     for a, b in sorted(loose):
-        if merged and a - merged[-1][1] < med * 0.3:
+        if merged and a - merged[-1][1] < med * JOIN:
             merged[-1] = (merged[-1][0], b)
         else:
             merged.append((a, b))
