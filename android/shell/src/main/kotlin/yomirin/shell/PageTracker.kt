@@ -84,6 +84,16 @@ class PageTracker(private val insets: BodyInsets) {
   /** 始めた本だと確かめられたページで決めた書き方と地の明るさ(確かめで弾いた画面で決めたものは、ここに戻す)。 */
   private var sureVertical: Boolean? = null
   private var sureBackground: Int? = null
+  private var sureBacked = false
+
+  /** 地の明るさを、2ページ続けて見て決めたか(1ページだけなら、暗い表紙かもしれない)。 */
+  private var backed = false
+
+  /** めくったら白い画面になった時刻(白いページか、次のページが出るまでの間か、まだ分からない)。 */
+  private var whiteSince: Long? = null
+
+  /** 下の帯のページの表示が進んでいた(めくりを見落としたかもしれない)。 */
+  private var advanced = false
 
   /** 地の明るさの違う画面が続いた回数と、その明るさ(続けば、本人が地の色を替えたとみなす)。 */
   private var oddBackground = 0
@@ -117,8 +127,23 @@ class PageTracker(private val insets: BodyInsets) {
    */
   fun hold() {
     prev = null
+    whiteSince = null
+    advanced = false
     detector.reset()
     held = true
+  }
+
+  /** 最後に見たコマが、本の地を半分ほど暗く覆った画面か(地の暗い本では、見分けられないので null)。 */
+  val dimmed: Boolean?
+    get() {
+      val p = prev ?: return null
+      val bg = background?.takeIf { it >= 128 } ?: return null
+      return PageFrames.isDimmed(p, bg, insets)
+    }
+
+  /** 下の帯のページの表示が、最後に確かめたページから少し進んだ(戻った)。画面の字も替わっていれば、めくりとして出す。 */
+  fun placeAdvanced() {
+    advanced = true
   }
 
   /** めくりの動きの途中か(落ち着くのを待っている)。 */
@@ -130,6 +155,7 @@ class PageTracker(private val insets: BodyInsets) {
     pageFrame = null
     vertical = sureVertical
     background = sureBackground
+    backed = sureBacked
     oddCount = 0
   }
 
@@ -141,6 +167,7 @@ class PageTracker(private val insets: BodyInsets) {
   fun confirm(frame: GrayFrame?): Boolean {
     sureVertical = vertical
     sureBackground = background
+    sureBacked = backed
     val before = base
     base = frame
     return before == null || frame == null || isTurn(before, frame)
@@ -150,6 +177,7 @@ class PageTracker(private val insets: BodyInsets) {
   fun redecide() {
     sureVertical = null
     sureBackground = null
+    sureBacked = false
     forget()
   }
 
@@ -196,7 +224,8 @@ class PageTracker(private val insets: BodyInsets) {
       if (shows(frame)) base = pageFrame
       val turned = held && base?.let { isTurn(it, frame) } == true
       held = false
-      return accept(frame, turn = turned)
+      // 戻ったら(見られるようになったら)もう読み終えた画面だった、もある。ページでない画面なら知らせる
+      return accept(frame, turn = turned, changed = true)
     }
     val known = rect
     if (again && still && known != null && shows(frame)) {
@@ -205,8 +234,22 @@ class PageTracker(private val insets: BodyInsets) {
       return listOf(Event.Page(known))
     }
     val settled = detector.settle(moved, replaced, nowMs)
-    if (settled == TurnDetector.Settled.NONE) return emptyList()
-    if (since?.let { nowMs - it < GRACE_MS } == true) return accept(frame, turn = false)
+    if (settled == TurnDetector.Settled.NONE) {
+      if (detector.moving || moved >= TurnDetector.SETTLED) {
+        whiteSince = null
+        return emptyList()
+      }
+      if (whiteSince?.let { nowMs - it >= WHITE_MS } == true) { // 白いままなので、白いページ
+        whiteSince = null
+        return accept(frame, turn = (pageFrame ?: base)?.let { isTurn(it, frame) } ?: true, changed = true)
+      }
+      return if (advanced) missed(frame) else emptyList()
+    }
+    if (since?.let { nowMs - it < GRACE_MS } == true) return accept(frame, turn = false, changed = true)
+    if (wentWhite(frame)) {
+      whiteSince = nowMs
+      return emptyList()
+    }
     // めくったのは、前のページの字が別の字に替わったときだけ。字が残っていれば、字を選んだ・色を付けた・消した・描き足した。
     // どちらでも新しい中身は渡す(前のページの字のまま次のめくりまで過ごさない)。
     // 渡したページを使えなかったあと(一覧が開く途中をページと取り違えた)は、最後に確かめたページと比べる
@@ -214,12 +257,33 @@ class PageTracker(private val insets: BodyInsets) {
     return accept(frame, turn = turned, changed = turned || settled == TurnDetector.Settled.TURN)
   }
 
+  /**
+   * 字のあるページから、地の明るさはそのままで白い画面に替わったか。次のページが出るまでの間かもしれないので、受けずに少し待つ。
+   */
+  private fun wentWhite(frame: GrayFrame): Boolean {
+    val p = pageFrame ?: return false
+    if (PageFrames.ink(frame, insets) >= PageFrames.FEW_INK || PageFrames.ink(p, insets) < PageFrames.FEW_INK) return false
+    return background?.let { abs(PageFrames.background(frame) - it) <= PageFrames.BACKGROUND_SHIFT } ?: true
+  }
+
+  /**
+   * ページの表示は進んだのに、めくりに気づいていない。字の少ないページどうしで、同じ位置に同じ字が残った(「第一部」→「第二部」)。
+   * 大きく違う画面は、ふつうの見分けに任せる(一覧など)。
+   */
+  private fun missed(frame: GrayFrame): List<Event> {
+    advanced = false
+    val p = pageFrame ?: return emptyList()
+    if (PageFrames.change(p, frame, insets) >= TurnDetector.MOVED || !PageFrames.touched(p, frame, insets)) return emptyList()
+    pageFrame = null
+    return accept(frame, turn = true).also { if (it.isEmpty()) pageFrame = p }
+  }
+
   /** 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る。 */
   private fun isTurn(a: GrayFrame, b: GrayFrame): Boolean = PageFrames.replaced(a, b, insets) && PageFrames.replaced(b, a, insets)
 
   /**
    * 落ち着いたコマを受ける。新しいページなら枠と(めくりなら)めくりとページを、ページでない画面に替わったなら Other を返す。
-   * [changed]: 画面が大きく替わって落ち着いた(比べ直しの間を除く)。
+   * [changed]: 画面が大きく替わって落ち着いた(字を選んだだけなどではない)。
    */
   private fun accept(frame: GrayFrame, turn: Boolean, changed: Boolean = false): List<Event> {
     if (!isPage(frame)) {
@@ -236,8 +300,13 @@ class PageTracker(private val insets: BodyInsets) {
       rect = r
     }
     if (turn) out += Event.Turn
-    if (background == null) background = PageFrames.background(frame)
+    if (background == null) {
+      background = PageFrames.background(frame)
+    } else if (base?.let { !PageFrames.samePage(it, frame, insets) } == true) {
+      backed = true
+    }
     pageFrame = frame
+    advanced = false
     again = false
     retries = 0
     rect?.let { out += Event.Page(it) }
@@ -248,7 +317,12 @@ class PageTracker(private val insets: BodyInsets) {
   private fun isPage(frame: GrayFrame): Boolean {
     val bg = PageFrames.background(frame)
     val usual = background
-    if (usual != null && abs(bg - usual) > PageFrames.BACKGROUND_SHIFT) {
+    if (usual != null && !backed && bg - usual > PageFrames.BACKGROUND_SHIFT) {
+      // 最初の1ページだけが暗かった(表紙)。書き方も、このページから決め直す(読み終えた画面は暗くなるほうなので、これには入らない)
+      background = bg
+      vertical = null
+      oddCount = 0
+    } else if (usual != null && abs(bg - usual) > PageFrames.BACKGROUND_SHIFT) {
       oddCount = if (oddCount > 0 && abs(oddBackground - bg) <= 10) oddCount + 1 else 1
       oddBackground = bg
       if (oddCount >= 3) {
@@ -264,5 +338,8 @@ class PageTracker(private val insets: BodyInsets) {
   companion object {
     private const val GRACE_MS = 2_000L
     private const val MAX_RETRIES = 2
+
+    /** 白い画面のままなら、これだけ待って白いページとする。 */
+    private const val WHITE_MS = 1_000L
   }
 }
