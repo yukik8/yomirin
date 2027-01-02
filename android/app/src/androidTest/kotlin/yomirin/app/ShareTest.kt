@@ -76,8 +76,8 @@ class ShareTest {
   }
 
   /** [hide]: ほかのアプリの窓を隠す画面か。null なら、いま開いているものを前に出す。 */
-  private fun openPages(hide: Boolean? = null) = inst.context.startActivity(
-    Intent().setComponent(ComponentName(inst.context.packageName, PagesActivity::class.java.name)).putExtra("hide", hide == true)
+  private fun openPages(hide: Boolean? = null, secure: Boolean = false) = inst.context.startActivity(
+    Intent().setComponent(ComponentName(inst.context.packageName, PagesActivity::class.java.name)).putExtra("hide", hide == true).putExtra("secure", secure)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or if (hide != null) Intent.FLAG_ACTIVITY_CLEAR_TASK else 0),
   )
 
@@ -119,6 +119,25 @@ class ShareTest {
     answers.clear()
     before = shell.capture.received
     app.startActivity(ShareActivity.intent(app))
+    allow(whole)
+    during()
+    waitFor("共有のしかたが分かる") { answers.isNotEmpty() }
+    listening.cancel()
+    assertEquals("見分けている間に絵を受け取った", before, shell.capture.received)
+    if (answers[0] == ShareProbe.Kind.APP || shell.capture.takesWholeForTest) {
+      assertTrue(shell.sharing.value)
+      assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
+    }
+    shareScreenGone()
+    // もう前にあるなら開かない。開き直すと、画面がいったん止まってから戻り、その間の「始める」は断られる
+    if (whole && front() != pages.name) openPages()
+    waitFor("読書アプリに戻った") { front() == pages.name }
+    assertEquals("計測の前に撮った", before to 0, shell.capture.received to pages())
+    return answers[0]
+  }
+
+  /** 端末の共有の画面で、本人の代わりに選ぶ。 */
+  private fun allow(whole: Boolean) {
     val first = ui.wait(Until.findObject(By.text(Pattern.compile("A single app|Start now"))), 12_000)
     assertNotNull("共有の画面が出ない", first)
     if (first.text == "Start now") { // Android 14 の初めのころは、画面全体しか無い
@@ -134,20 +153,6 @@ class ShareTest {
       ui.wait(Until.findObject(By.text("Start")), 3_000).click()
     }
     if (!whole) ui.wait(Until.findObject(By.res("com.android.systemui:id/task_thumbnail")), 5_000).click()
-    during()
-    waitFor("共有のしかたが分かる") { answers.isNotEmpty() }
-    listening.cancel()
-    assertEquals("見分けている間に絵を受け取った", before, shell.capture.received)
-    if (answers[0] == ShareProbe.Kind.APP || shell.capture.takesWholeForTest) {
-      assertTrue(shell.sharing.value)
-      assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
-    }
-    shareScreenGone()
-    // もう前にあるなら開かない。開き直すと、画面がいったん止まってから戻り、その間の「始める」は断られる
-    if (whole && front() != pages.name) openPages()
-    waitFor("読書アプリに戻った") { front() == pages.name }
-    assertEquals("計測の前に撮った", before to 0, shell.capture.received to pages())
-    return answers[0]
   }
 
   /** 共有の画面が閉じきるまで待つ。閉じる途中で読書アプリを前に出すと、共有の画面がもう1度前に出て、「前にある」と「ない」が行き来する。 */
@@ -175,6 +180,40 @@ class ShareTest {
     val before = turns()
     ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
     waitFor("めくりに気づく", 4_000) { turns() == before + 1 }
+  }
+
+  @Test fun 共有の試しは_撮れた枚数と列とめくりの数だけを出す() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    val m = app.resources.displayMetrics
+    app.startActivity(Intent(app, ShareTryActivity::class.java).putExtra("run", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    allow(whole = false)
+    val said = { ShareTry.log.value }
+    waitFor("共有のしかたが出る") { "共有のしかた: 1つのアプリ" in said() }
+    waitFor("計測が始まる", 14_000) { "計測を始めた" in said() }
+    waitFor("列の数が出る", 20_000) { Regex("真っ黒 0 枚・縦書き \\d+ 列・めくり 0").containsMatchIn(said()) }
+    // PagesActivity の描き方と同じ数え方
+    val drawn = generateSequence(ui.displayWidth - 40 * m.density) { it - 30 * m.density }.takeWhile { it > 30 * m.density }.count()
+    assertTrue("$drawn 列のはず: ${said()}", "縦書き $drawn 列" in said())
+    ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
+    waitFor("めくりの数が出る", 14_000) { "めくり 1" in said() }
+    runBlocking { shell.end() }
+    waitFor("終わりが出る") { said().endsWith("終わり\n") }
+    assertNull(shell.capture.onLookForTry)
+    for (line in said().lines()) assertTrue("書名が出た", "めくりの試しの本" !in line)
+  }
+
+  @Test fun 共有の試しは_撮らせないアプリの絵を_真っ黒と数える() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    openPages(hide = false, secure = true)
+    waitFor("読書アプリに戻った") { front() == pages.name }
+    app.startActivity(Intent(app, ShareTryActivity::class.java).putExtra("run", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    allow(whole = false)
+    waitFor("計測が始まる", 25_000) { "計測を始めた" in ShareTry.log.value }
+    SystemClock.sleep(12_000)
+    runBlocking { shell.end() }
+    waitFor("終わりが出る") { ShareTry.log.value.endsWith("終わり\n") }
+    Log.i("FLOW", "撮らせないアプリ: ${ShareTry.log.value.replace("\n", " / ")}")
+    assertTrue(ShareTry.log.value, Regex("絵 (\\d+) 枚.*真っ黒 \\1 枚・列").containsMatchIn(ShareTry.log.value))
   }
 
   @Test fun 正しいアプリだと決まる前に2回めくったら_2回とも記録に入る() {
