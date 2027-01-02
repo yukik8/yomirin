@@ -20,6 +20,15 @@ struct EPUBSamples {
   static var all: [Sample] {
     let long = EPUBBookTests.body(25), short = EPUBBookTests.body(6, "号")
     let media = short + "<video src=\"a.mp4\" controls=\"\"></video><p>動画のあとの字。</p><p><audio src=\"a.mp3\" controls=\"\"></audio></p>" + short
+    // 1章め: 折り返しの要るコードと長い語。2章め: 段をまたぐ見出し。3章め: 途中で改ページする章題。4章め: 字の無い画面が続く
+    let code = (1...12).map { "let line\($0) = \"" + (1...30).map { "part\($0)" }.joined(separator: "_") + "\" // \($0) 行め" }.joined(separator: "\n")
+    let hard = [
+      "<p>長いコード。</p><pre><code>\(code)</code></pre><p>長い語: \((1...90).map { "word\($0)" }.joined())。ここまで。</p>",
+      long + EPUBBookTests.body(12, "号"),
+      "<h2>一つめの節</h2><p>この節は短い。</p><h2>二つめの節</h2><p>新しい1枚から始まる。</p>",
+      "<p>このあと、白い紙が続く。</p><div style=\"block-size: 2400px\"></div><p>白い紙のあと。</p>",
+    ]
+    let hardCSS = "h1 { column-span: all } h2 { break-before: page }"
     return [
       .init(name: "縦書き", bodies: [long, "<p>短い章。</p>", short], css: EPUBTextTests.down, direction: rtl),
       .init(name: "横書き", bodies: [long, "<p>短い章。</p>", short]),
@@ -30,6 +39,8 @@ struct EPUBSamples {
       .init(name: "動画と音声の札(横)", bodies: [media]),
       .init(name: "絵", bodies: ["<img src=\"a.svg\"/>", short + "<p><img src=\"a.svg\" width=\"300\"/></p>" + short], more: [.init(name: "OEBPS/a.svg", data: Data(svg.utf8))]),
       .init(name: "リンク", bodies: ["<p><a href=\"https://example.com/\">外へのリンク</a>(押しても何も起きない)</p><p><a href=\"c1.xhtml\">次の章へのリンク</a></p>" + short, short]),
+      .init(name: "はみ出しやすい形(横)", bodies: hard, css: hardCSS),
+      .init(name: "はみ出しやすい形(縦)", bodies: hard, css: hardCSS + EPUBTextTests.down, direction: rtl),
     ]
   }
 

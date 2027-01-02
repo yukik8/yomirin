@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import WebKit
 @testable import YomirinKit
 
 @MainActor
@@ -12,7 +13,7 @@ struct EPUBBookTests {
 
   /// 本文が「壊」だけの章は、束の中で壊れていて開けない
   func book(_ bodies: [String], _ css: String = "", direction: String = "", more: [MadeZip.Part] = [], limit: Duration = .seconds(300)) throws -> EPUBBook {
-    EPUBBook(try MadeEPUB.file(parts(bodies, css, direction: direction, more: more)), limit: limit)
+    EPUBBook(try MadeEPUB.file(parts(bodies, css, direction: direction, more: more)), limits: .init(open: limit, move: .seconds(300), read: .seconds(300), draw: .seconds(300)))
   }
 
   func parts(_ bodies: [String], _ css: String, direction: String, more: [MadeZip.Part], title: String = "雨の駅") -> [MadeZip.Part] {
@@ -125,6 +126,108 @@ struct EPUBBookTests {
   func stubborn(_ css: String) async throws {
     let s = try await all(try book([Self.body(12)], css))
     #expect(s.count > 1 && text(s) == "雨の駅" + (0..<12).map { "\($0)番。\(EPUBTextTests.story[0])" }.joined(), "\(css)")
+  }
+
+  /// 空白の無い、どこも違う字の並び
+  static func word(_ n: Int, _ head: String = "") -> String { String((head + (0..<n).map { "\($0)x" }.joined()).prefix(n)) }
+
+  enum Wide: String, CaseIterable { case pre, preImportant, div, word, table, heading, headingImportant }
+
+  @Test("長いコード・長い語・列の多い表・段をまたぐ見出しでも、字が全部1回ずつ、紙の中に出る", arguments: Wide.allCases, [false, true])
+  func wide(_ what: Wide, _ vertical: Bool) async throws {
+    let code = (0..<40).map { "line\($0): " + Self.word(300, "c\($0)_") }.joined(separator: "\n")
+    let (html, css) = switch what {
+    case .pre: ("<pre>\(code)</pre>", "")
+    case .preImportant: ("<pre><code>\(code)</code></pre>", "pre { white-space: pre !important; overflow-wrap: normal !important } pre code { white-space: pre !important }")
+    case .div: ("<div>\(code)</div>", "div { white-space: pre }")
+    case .word: ("<p>前。\(Self.word(600)) 後。</p>", "")
+    case .table: ("<table><tr>" + (0..<14).map { "<td>\(Self.word(40, "t\($0)_"))</td>" }.joined() + "</tr></table>", "")
+    case .heading: (Self.body(20) + Self.body(20, "号"), "h1 { column-span: all }")
+    case .headingImportant: (Self.body(20) + Self.body(20, "号"), "h1 { column-span: all !important }")
+    }
+    let s = try await all(try book([html + "<p>終わり。</p>"], css + (vertical ? EPUBTextTests.down : "")))
+    let want = (html + "終わり。").replacing(/<[^>]*>|\s/, with: ""), got = text(s).replacing(/\s/, with: "")
+    // 表は、列の並びの順に読むとは限らない
+    #expect((what == .table ? got.sorted() == want.sorted() : got == want) && s.count < 60, "\(s.count) 枚・\(got.count) / \(want.count) 字")
+    #expect(s.flatMap { $0.page?.lines ?? [] }.allSatisfy { CGRect(x: -1, y: -1, width: 642, height: 802).contains($0.box) })
+  }
+
+  @Test("本が決めた拡大・切り取り・囲い・書く向きで、字が欠けない。絵に無い字を拾わない", arguments: ["html { zoom: 2 }", "body { zoom: 1.7 !important }", "body { clip-path: inset(0 0 50% 0) }", "body { contain: strict } html { contain: paint }", "body { container-type: size }", EPUBTextTests.down + " body { direction: rtl }", EPUBTextTests.down + " html { direction: rtl !important }"])
+  func boxed(_ css: String) async throws {
+    let s = try await all(try book([Self.body(12)], css)), plain = try await all(try book([Self.body(12)], css.contains("vertical") ? EPUBTextTests.down : ""))
+    #expect(text(s) == text(plain) && s.count == plain.count, "\(s.count) / \(plain.count)")
+    for (a, b) in zip(s, plain) {
+      let all = CGRect(x: 0, y: 0, width: 640, height: 800), x = Self.ink(try #require(a.image), all), y = Self.ink(try #require(b.image), all)
+      #expect(abs(x - y) < max(200, y / 20), "\(x) / \(y)")
+    }
+  }
+
+  @Test("改ページの決まりのある章題は、新しい1枚から始まる。頭と終わりに余分な白い紙を作らない", arguments: ["", EPUBTextTests.down])
+  func breaks(_ css: String) async throws {
+    for rule in ["h2 { break-before: page }", "h2 { page-break-before: always }", "h2 { break-before: recto }", "div { break-after: page }", "div { page-break-after: always }", "h2 { break-before: page } div { break-after: page }", "h2, h2 b { break-before: page } h2 b { display: block }"] {
+      let s = try await all(try book(["<h2><b>一つめ</b></h2><p>前の文。</p><div>区切り。</div><h2><b>二つめ</b></h2><p>後の文。</p><div>終わり。</div>"], css + rule))
+      #expect(s.map { text([$0]) } == ["一つめ前の文。区切り。", "二つめ後の文。終わり。"], "\(rule) \(s.map { text([$0]) })")
+    }
+  }
+
+  @Test("字の無い画面にも、自分の場所がある")
+  func blank() async throws {
+    let b = try book(["<p>前。</p><div style=\"height:2000px\"></div><p>後。</p><div style=\"height:1500px\"></div>"]), s = try await all(b)
+    #expect(s.count >= 4 && Set(s.map(\.place)).count == s.count)
+    for k in s.indices { #expect(try await b.screen(.at(s[k].place), in: Self.room, scale: 1).index == k, "\(k)") }
+  }
+
+  @Test("作っている間に字の大きさを替えても、その1枚の字の箱はずれない")
+  func zoomWhileMaking() async throws {
+    let b = try book([Self.body(6)]), want = try await b.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 1)
+    let c = try book([Self.body(6)]), t = Task { try await c.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 1) }
+    while c.isIdle { await Task.yield() }
+    c.zoom = 2
+    #expect(try await t.value.page?.lines.map(\.box) == want.page?.lines.map(\.box))
+  }
+
+  @Test("WebKit の子のプロセスが片付けられても、次の1枚は開き直して出す。続けて落ちるなら、やり直しは1回")
+  func gone() async throws {
+    let t0 = ContinuousClock.now
+    let b = try book([Self.body(12), "<p>次の章。</p>"]), want = try await all(b)
+    /// 本当に落とす(自分のテストの窓の子だけ)
+    func kill(_ w: EPUBPage) { if let pid = w.view.value(forKey: "_webProcessIdentifier") as? pid_t, pid > 0 { Darwin.kill(pid, SIGKILL) } else { Issue.record("子が分からない") } }
+    for t in [EPUBBook.Target.page(chapter: 0, index: 1), .page(chapter: 1, index: 0)] { // 組んだままの章の次の1枚・次の章
+      _ = try await b.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 1)
+      let old = try #require(b.window)
+      kill(old)
+      let s = try await b.screen(t, in: Self.room, scale: 1)
+      #expect(s.image != nil && text([s]) == text(want.filter { $0.place.chapter == t.chapter && $0.index == (t.chapter == 0 ? 1 : 0) }))
+      #expect(b.window !== old || t.chapter == 1) // 章を開くところからなら、同じ窓のままでも開ける
+    }
+    _ = try await b.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 1)
+    // WebKit が理由の無いエラーを返した(全部まとめて回したテストで、ときどき起きた)
+    let c = try book([Self.body(12)])
+    var errors = 1
+    c.onLaid = { _ in if errors > 0 { errors -= 1; throw WKError(.unknown) } }
+    #expect(text([try await c.screen(.page(chapter: 0, index: 1), in: Self.room, scale: 1)]) == text([want[1]]))
+    var tries = 0
+    b.onLaid = { w in tries += 1; kill(w) }
+    kill(try #require(b.window))
+    #expect(try await b.screen(.page(chapter: 0, index: 1), in: Self.room, scale: 1).image == nil && tries == 1)
+    #expect(t0.duration(to: .now) < .seconds(120)) // 答えの来ない頼みを、上限(300 秒)まで待たない
+  }
+
+  @Test("絵を作るのに時間のかかりすぎる章は、上限でやめて白い紙にし、次の章を待たせない。取り消したら、上限も待たない")
+  func heavyPicture() async throws {
+    let heavy = (0..<300).map { "<p style=\"text-shadow: \((0..<40).map { k in "\(k)px \(k)px \(30 + k)px red" }.joined(separator: ","))\">重い影 \($0)</p>" }.joined()
+    let b = try book(["<p>前。</p>", heavy, "<p>後。</p>"])
+    b.limits.draw = .milliseconds(300)
+    _ = try await b.screen(.page(chapter: 0, index: 0), in: Self.room, scale: 2)
+    #expect(try await b.screen(.page(chapter: 1, index: 0), in: Self.room, scale: 2).image == nil)
+    b.limits.draw = .seconds(60)
+    #expect(text([try await b.screen(.page(chapter: 2, index: 0), in: Self.room, scale: 2)]) == "後。")
+    let t = Task { try await b.screen(.page(chapter: 1, index: 0), in: Self.room, scale: 2) }
+    while !b.drawing { try await Task.sleep(for: .milliseconds(5)) }
+    t.cancel()
+    _ = await t.result
+    #expect(b.isIdle) // 描き終わるのを待たず、窓を捨てた
+    #expect(text([try await b.screen(.page(chapter: 2, index: 0), in: Self.room, scale: 2)]) == "後。")
   }
 
   @Test("文法の壊れた章は、ふつうの HTML として開き直す。英語の知らせを本文にしない", arguments: ["<p>雨の&nbsp;駅。<br>傘</p>", "<p>雨の駅。<p>傘", "<p class=a>雨の駅。</p>傘</b>"])

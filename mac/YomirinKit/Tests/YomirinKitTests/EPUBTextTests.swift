@@ -19,7 +19,7 @@ struct EPUBTextTests {
     return out.map(\.1)
   }
 
-  static let down = "html { writing-mode: vertical-rl }"
+  nonisolated static let down = "html { writing-mode: vertical-rl }"
   static let story = ["朝の駅で、古い傘を一本ひろった。柄のところに小さな鈴がついていて、歩くたびに鳴る。駅員さんに届けると、持ち主はもう三年も来ていないという。", "「では、雨の日だけ借ります」とわたしは言った。"]
   static let body = "<h2>雨の駅</h2><p>\(story[0].replacing("古い傘", with: "古い<ruby>傘<rp>(</rp><rt>かさ</rt><rp>)</rp></ruby>"))</p>\n<p>\(story[1])</p>"
 

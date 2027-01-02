@@ -12,6 +12,8 @@ struct Leaf {
   var form = 0
   /// nil なら白い紙(絵にできないページ)
   var image: CGImage?
+  /// 白い紙の真ん中に出す一言(開けなかったとき)
+  var note: String?
   /// 紙の大きさ(pt)。読めないページは nil
   var size: CGSize?
   /// 本の終わりの1枚か

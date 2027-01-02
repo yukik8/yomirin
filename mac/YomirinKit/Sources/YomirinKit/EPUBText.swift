@@ -25,27 +25,12 @@ extension EPUBPage {
     return ReadPage(vertical: vertical, lines: lines, columns: vertical ? lines.count : 0, ruby: out["ruby"] as? Int ?? 0, ms: Int(Date().timeIntervalSince(t0) * 1000))
   }
 
-  /// 自分のスクリプトを動かし、limit までに答えが無ければ tooLong を投げる。動いているスクリプトは止められないので、その窓は開き直す。
+  /// 自分のスクリプトを動かし、limit までに答えが無ければ tooLong、子のプロセスが落ちたら Gone を投げる。動いているスクリプトは止められないので、その窓は開き直す。
   func run(_ script: String, _ arguments: [String: Any] = [:], within limit: Duration) async throws -> Any? {
-    var waiting: CheckedContinuation<Void, any Error>?
-    var answer: Any?
-    try await withCheckedThrowingContinuation { k in
-      waiting = k
-      let timer = Task {
-        try await Task.sleep(for: limit)
-        waiting?.resume(throwing: Refused.tooLong)
-        waiting = nil
-      }
-      Task {
-        do {
-          answer = try await run(script, arguments)
-          waiting?.resume()
-        } catch { waiting?.resume(throwing: error) }
-        waiting = nil
-        timer.cancel()
-      }
-    }
-    return answer
+    struct Answer: @unchecked Sendable { var it: Any? } // 受け渡すのは画面の列の中だけ
+    do {
+      return try await YomirinKit.within(limit, halt: halt) { Answer(it: try await self.run(script, arguments)) }.it
+    } catch is TimedOut { throw Refused.tooLong }
   }
 
   /// 字を1つずつ、組まれた位置と一緒に拾い、行にまとめる。

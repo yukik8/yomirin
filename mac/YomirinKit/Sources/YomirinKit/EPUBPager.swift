@@ -12,7 +12,7 @@ final class EPUBPager: WindowBook {
   private(set) var key: String?
   var chosen: Bool?
   var rightToLeft: Bool? { chosen ?? book.rightToLeft ?? found }
-  /// 向きの決まりが書かれていない本で、縦書きの字の画面があった
+  /// 向きの決まりが書かれていない本で、縦書きの字の画面があれば true、横書きの字しかまだ出ていなければ false
   private var found: Bool?
   private let book: EPUBBook
   private let data: Data
@@ -124,6 +124,7 @@ final class EPUBPager: WindowBook {
     for t in around.filter({ $0.chapter == b.screen.place.chapter }) + around.filter({ $0.chapter != b.screen.place.chapter }) where near[t] == nil {
       guard let s = await screen(t, fit) else { return }
       near[t] = s
+      if Self.reads(s, down: true) { found = true } // 扉だけ横書きの縦書きの本で、向きを早く知る
     }
   }
 
@@ -156,7 +157,7 @@ final class EPUBPager: WindowBook {
     if ids[spot] == nil { (ids[spot], nextID) = (id, nextID + 1) }
     let b = Base(screen: s, id: id, form: old?.form ?? 0, box: fit.box, scale: fit.scale)
     (base, owed) = (b, rest)
-    if s.vertical, s.page?.lines.isEmpty == false { found = true }
+    if Self.reads(s, down: true) { found = true } else if found == nil, Self.reads(s, down: false) { found = false }
     // 隣だけを残す。いままでいた1枚も、隣なら残す
     let around = Set([book.target(after: s), book.target(before: s)].compactMap { $0 })
     near = near.filter { around.contains($0.key) }
@@ -166,5 +167,8 @@ final class EPUBPager: WindowBook {
     }
   }
 
-  private func leaf(_ b: Base) -> Leaf { Leaf(id: b.id, form: b.form, image: b.screen.image, size: b.screen.size, isLast: b.screen.isLast) }
+  /// 縦書き(横書き)の字があるか
+  private static func reads(_ s: EPUBBook.Screen, down: Bool) -> Bool { s.vertical == down && s.page?.lines.isEmpty == false }
+
+  private func leaf(_ b: Base) -> Leaf { Leaf(id: b.id, form: b.form, image: b.screen.image, note: b.screen.image == nil ? "この章は開けませんでした" : nil, size: b.screen.size, isLast: b.screen.isLast) }
 }

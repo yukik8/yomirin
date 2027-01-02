@@ -105,13 +105,41 @@ struct EPUBPagerTests {
 
   @Test("めくる向き: 本の決まり → 縦書きの字の画面があったか。本人が選べばそれ")
   func direction() async throws {
-    for (css, rule, want) in [(EPUBTextTests.down, "", true), ("", "", nil), (EPUBTextTests.down, " page-progression-direction=\"ltr\"", false), ("", " page-progression-direction=\"rtl\"", true)] as [(String, String, Bool?)] {
+    for (css, rule, want) in [(EPUBTextTests.down, "", true), ("", "", false), (EPUBTextTests.down, " page-progression-direction=\"ltr\"", false), ("", " page-progression-direction=\"rtl\"", true)] as [(String, String, Bool?)] {
       let p = try pager(["<p>字。</p>"], css, direction: rule)
       _ = await p.make(Self.fit)
       #expect(p.rightToLeft == want, "\(css) \(rule)")
       p.chosen = false
       #expect(p.rightToLeft == false)
     }
+  }
+
+  @Test("向きの書かれていない本: 横書きなら、最初の1枚から ← は戻る。扉だけ横書きの縦書きの本は、次の1枚を作ったところで分かる")
+  func directionFound() async throws {
+    let p = try pager(["<p>字。</p>", "<p>次。</p>"])
+    #expect(p.rightToLeft == nil)
+    _ = await p.make(Self.fit)
+    #expect(p.step(left: true) == -1 && p.step(left: false) == 1)
+    let q = try pager(["<p>扉。</p>", "<div style=\"writing-mode: vertical-rl\"><p>字。</p></div>"], "body:has(div) { writing-mode: vertical-rl }")
+    _ = await q.make(Self.fit)
+    #expect(q.rightToLeft == false)
+    await q.prepare(Self.fit)
+    #expect(q.step(left: true) == 1 && q.step(left: false) == -1)
+  }
+
+  @Test("開けない章の紙には、その一言を出す。計測の字には入れない。次の1枚では消える")
+  func note() async throws {
+    let p = try pager(["<p>前。</p>", "壊", "<p>後。</p>"]), b = try await BookRig(p)
+    try await b.begin()
+    #expect(b.w.view.note == nil)
+    b.w.turn(1)
+    try await t.until { b.w.view.note == "この章は開けませんでした" }
+    #expect(b.w.view.spoken == "この章は開けませんでした")
+    try await b.settle()
+    b.w.turn(1)
+    try await t.until { b.w.view.note == nil && b.w.view.spoken == nil }
+    try await b.settle()
+    #expect(!b.pages.indices.map { b.text($0) }.joined().contains("開けません") && b.text(b.pages.count - 1) == "後。")
   }
 
   @Test("ファイルから開く。鍵は中身から作る。鍵のかかった本・読めないファイルは断る")

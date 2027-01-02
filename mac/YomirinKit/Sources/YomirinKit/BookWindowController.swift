@@ -122,6 +122,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
         try? await Task.sleep(for: Self.patience)
         guard !Task.isCancelled else { return }
         self?.view.image = nil
+        self?.view.note = nil
         self?.view.spoken = nil
         self?.onEvent?(.blank)
       }
@@ -139,6 +140,7 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     blanking?.cancel()
     if let size = l.size { view.page = size }
     view.image = l.image
+    view.note = l.note
     view.position = book.position ?? view.position
     let same = shown == l.id, again = same && leaf?.form == l.form, moved = placed != sheet
     (leaf, placed) = (l, sheet)
@@ -148,9 +150,9 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
 
   /// 絵だけの窓なので、読み上げ(VoiceOver)には、いまの1枚の字を渡す。字を取るのに時間のかかる本もあるので、使っているときだけ。
   private func speak(_ l: Leaf) {
-    view.spoken = nil
     speaking?.cancel()
-    guard speaks() else { return }
+    view.spoken = l.note
+    guard l.note == nil, speaks() else { return }
     speaking = Task { [weak self, book] in
       let p = try? await book.read(l)
       guard !Task.isCancelled, let p else { return }
@@ -183,9 +185,11 @@ final class BookPageView: NSView {
   /// いまのページの絵。nil なら白い紙
   var image: CGImage? { didSet { needsDisplay = true } }
   /// 紙の形(絵が出たページの大きさ・pt)
-  var page: CGSize? { didSet { needsDisplay = true } }
+  var page: CGSize? { didSet { needsDisplay = true; needsLayout = true } }
   /// いまの紙の場所(pt・左上が原点)
   var paper: CGRect { page.map { Self.sheet($0, in: bounds.size) } ?? Self.room(in: bounds.size) }
+  /// 白い紙の真ん中に出す一言(本の字ではない。計測にも入れない)
+  var note: String? { didSet { if note != oldValue { noteLabel.stringValue = note ?? ""; needsLayout = true } } }
   var position: BookPosition? { didSet { if position != oldValue { updateLabel() } } }
   /// 読み上げ(VoiceOver)に渡す、いまの1枚の字
   var spoken: String? {
@@ -203,6 +207,7 @@ final class BookPageView: NSView {
   var onMenu: (() -> NSMenu?)?
   private var pressed: CGPoint?
   private let label = NSTextField(labelWithString: "")
+  private let noteLabel = NSTextField(labelWithString: "")
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -213,6 +218,10 @@ final class BookPageView: NSView {
     label.textColor = Self.ink.withAlphaComponent(0.68)
     label.alignment = .center
     addSubview(label)
+    noteLabel.font = NSFont(name: "HiraMaruProN-W4", size: 15) ?? .systemFont(ofSize: 15)
+    noteLabel.textColor = Self.ink.withAlphaComponent(0.68)
+    noteLabel.alignment = .center
+    addSubview(noteLabel)
     setAccessibilityElement(true)
     setAccessibilityRole(.image)
     updateLabel()
@@ -246,6 +255,8 @@ final class BookPageView: NSView {
     super.layout()
     let h = label.intrinsicContentSize.height
     label.frame = CGRect(x: 0, y: bounds.height - 22 - h / 2, width: bounds.width, height: h)
+    let n = noteLabel.intrinsicContentSize.height
+    noteLabel.frame = CGRect(x: 0, y: paper.midY - n / 2, width: bounds.width, height: n)
   }
 
   override func setFrameSize(_ newSize: NSSize) {
