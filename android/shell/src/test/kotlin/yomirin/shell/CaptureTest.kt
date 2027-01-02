@@ -15,6 +15,7 @@ class CaptureTest {
 
   private fun open(): CaptureGate.Pass {
     gate.granted()
+    gate.confirmed()
     gate.reading(true)
     return gate.started()!!
   }
@@ -27,12 +28,15 @@ class CaptureTest {
     assertTrue(gate.sharing)
     assertFalse("計測の前に撮った", gate.shooting)
     gate.started()
+    assertFalse("1つのアプリの共有だと確かめる前に撮った", gate.shooting)
+    gate.confirmed()
     assertTrue(gate.shooting)
     gate.reading(false)
     assertFalse("離れているのに撮った", gate.shooting)
     gate.reading(true)
     gate.visible(false)
     assertFalse("共有しているアプリが見えないのに撮った", gate.shooting)
+    assertTrue("受け口を外すと、また見えたという知らせが来ない", gate.open)
     gate.visible(true)
     assertTrue(gate.shooting)
     assertTrue(gate.close())
@@ -44,8 +48,12 @@ class CaptureTest {
     open()
     gate.close()
     gate.reading(true)
+    gate.confirmed()
     assertNull(gate.started())
     assertFalse(gate.shooting)
+    gate.granted()
+    gate.started()
+    assertFalse("前の共有の確かめを使った", gate.shooting)
   }
 
   @Test fun `前の計測の印で撮った絵は、次の計測では使わない`() {

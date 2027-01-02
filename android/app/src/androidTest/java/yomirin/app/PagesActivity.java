@@ -17,6 +17,8 @@ public class PagesActivity extends Activity {
 
   @Override protected void onCreate(Bundle saved) {
     super.onCreate(saved);
+    // ほかのアプリの窓を隠す画面(支払い・パスワードの画面などにある)のつもり
+    if (getIntent().getBooleanExtra("hide", false)) getWindow().setHideOverlayWindows(true);
     setContentView(new Pages(this));
   }
 

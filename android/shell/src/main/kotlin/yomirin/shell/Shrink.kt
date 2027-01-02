@@ -22,6 +22,7 @@ object Shrink {
     val xs = IntArray(w + 1) { minOf(width, (it * step).toInt()) }
     val out = ByteArray(w * h)
     val row = ByteArray((width - 1) * pixelStride + 3)
+    val lines = rgba.duplicate() // 位置を決めて読む get(位置, 配列) は Android 15 から
     val sums = LongArray(w)
     for (y in 0 until h) {
       val from = (y * step).toInt()
@@ -29,7 +30,8 @@ object Shrink {
       sums.fill(0)
       if (!go()) return null
       for (yy in from until to) {
-        rgba.get(yy * rowStride, row)
+        lines.position(yy * rowStride)
+        lines.get(row)
         for (x in 0 until w) {
           var r = 0
           var g = 0

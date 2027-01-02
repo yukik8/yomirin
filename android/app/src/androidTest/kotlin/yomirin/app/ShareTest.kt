@@ -2,6 +2,7 @@ package yomirin.app
 
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -11,6 +12,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,8 +69,10 @@ class ShareTest {
     return out!!.getOrThrow()
   }
 
-  private fun openPages() = inst.context.startActivity(
-    Intent().setComponent(ComponentName(inst.context.packageName, PagesActivity::class.java.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+  /** [hide]: ほかのアプリの窓を隠す画面か。null なら、いま開いているものを前に出す。 */
+  private fun openPages(hide: Boolean? = null) = inst.context.startActivity(
+    Intent().setComponent(ComponentName(inst.context.packageName, PagesActivity::class.java.name)).putExtra("hide", hide == true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or if (hide != null) Intent.FLAG_ACTIVITY_CLEAR_TASK else 0),
   )
 
   private fun turns() = synchronized(found) { found.count { it == PageTracker.Event.Turn } }
@@ -78,41 +83,64 @@ class ShareTest {
     runBlocking { shell.choose(pages, "めくりの試しの本") }
     shell.onFoundForTest = { found += it }
     WatchService.set(app, true)
-    openPages()
+    openPages(hide = false)
     waitFor("読書アプリが前だと分かる") { shell.state.value.run { watching && front == pages.name } }
   }
 
   @After fun tearDown() {
     runBlocking { if (session() != null) shell.end() }
     shell.onFoundForTest = null
-    shell.capture.probesForTest = true
+    shell.capture.takesWholeForTest = false
+    sh("cmd statusbar collapse")
     shell.capture.onRowForTest = null
     ui.pressHome()
   }
 
-  /** 本人が共有の画面で許す。[whole] なら画面全体、でなければ、直前に使っていたアプリ(めくりの試し)だけ。 */
-  private fun share(whole: Boolean) {
+  /** 共有する前までに受け取った枚数(同じプロセスのほかのテストの分)。 */
+  private var before = 0
+  private val answers = java.util.Collections.synchronizedList(ArrayList<ShareProbe.Kind>())
+
+  /**
+   * 本人が共有の画面で許す。[whole] なら画面全体、でなければ、直前に使っていたアプリ(めくりの試し)だけ。
+   * [during]: 許したすぐあと、共有のしかたを確かめている間にすること。返すのは、分かった共有のしかた。
+   */
+  private fun share(whole: Boolean, during: () -> Unit = {}): ShareProbe.Kind {
+    val listening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { shell.checked.collect { answers += it } }
+    answers.clear()
+    before = shell.capture.received
     app.startActivity(ShareActivity.intent(app))
-    val kind = ui.wait(Until.findObject(By.text("A single app")), 12_000)
-    assertNotNull("共有の画面が出ない", kind)
-    if (whole) {
-      kind.click()
-      ui.wait(Until.findObject(By.text(Pattern.compile("Entire screen|Share entire screen"))), 3_000).click()
-      SystemClock.sleep(500)
+    val first = ui.wait(Until.findObject(By.text(Pattern.compile("A single app|Start now"))), 12_000)
+    assertNotNull("共有の画面が出ない", first)
+    if (first.text == "Start now") { // Android 14 の初めのころは、画面全体しか無い
+      if (!whole) ui.findObject(By.text("Cancel")).click()
+      assumeTrue("「1つのアプリ」を選べない端末", whole)
+      first.click()
+    } else {
+      if (whole) {
+        first.click()
+        ui.wait(Until.findObject(By.text(Pattern.compile("Entire screen|Share entire screen"))), 3_000).click()
+        SystemClock.sleep(500)
+      }
+      ui.wait(Until.findObject(By.text("Start")), 3_000).click()
     }
-    ui.wait(Until.findObject(By.text("Start")), 3_000).click()
     if (!whole) ui.wait(Until.findObject(By.res("com.android.systemui:id/task_thumbnail")), 5_000).click()
-    waitFor("共有をもらった") { shell.sharing.value }
-    assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
+    during()
+    waitFor("共有のしかたが分かる") { answers.isNotEmpty() }
+    listening.cancel()
+    assertEquals("見分けている間に絵を受け取った", before, shell.capture.received)
+    if (answers[0] == ShareProbe.Kind.APP || shell.capture.takesWholeForTest) {
+      assertTrue(shell.sharing.value)
+      assertEquals("前面サービスが「画面の共有」の種類でない", 0x20, serviceTypes() and 0x20)
+    }
     if (whole) openPages()
     waitFor("読書アプリに戻った") { shell.state.value.front == pages.name }
-    assertEquals("計測の前に撮った", 0, pages())
+    assertEquals("計測の前に撮った", before to 0, shell.capture.received to pages())
+    return answers[0]
   }
 
   private fun read() {
     runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
     waitFor("最初のページが落ち着く", 16_000) { pages() == 1 }
-    if (shell.capture.probesForTest) assertEquals(ShareProbe.Kind.APP, shell.capture.probed!!.answer)
     SystemClock.sleep(2_200) // 始めてすぐの大きな変化は、描き直しとみなして数えない(PageTracker)
     Log.i("FLOW", "撮った大きさ ${shell.capture.seen} 枠 ${shell.capture.seen?.let { PageFrames.textRect(it, body) }}")
   }
@@ -132,12 +160,13 @@ class ShareTest {
     main { shell.overlay.evaluate("document.documentElement.style.background = 'black'") }
     SystemClock.sleep(1_500)
     val shot = inst.uiAutomation.takeScreenshot()
-    Log.i("FLOW", "本物の画面のまん中の色 ${Integer.toHexString(shot.getPixel(shot.width / 2, shot.height / 2))}・左上 ${Integer.toHexString(shot.getPixel(shot.width / 4, shot.height * 9 / 10))}")
+val real = shot.getPixel(shot.width / 4, shot.height * 9 / 10)
+    assertTrue("本物の画面に、塗った絵が出ていない ${Integer.toHexString(real)}", android.graphics.Color.luminance(real) < 0.1)
     return PageFrames.change(before, shell.capture.seen!!, body).also { Log.i("FLOW", "塗って変わった割合 $it") }
   }
 
   @Test fun 一つのアプリだけの共有には_自分の絵が写らない() {
-    share(whole = false)
+    assertEquals(ShareProbe.Kind.APP, share(whole = false))
     read()
     turn()
     assertEquals(0.0, paintChange(), 0.01)
@@ -156,6 +185,23 @@ class ShareTest {
     val all = (0 until rows.length()).map { JSONObject(rows.getJSONObject(it).getString("v")) }
     val last = all.last { it.getString("type") == "session_start" }.getString("session_id")
     return all.count { it.getString("type") == "page_turn" && it.getString("session_id") == last }
+  }
+
+  @Test fun 一つのアプリだけの共有でも_離れて戻れば_また撮る() {
+    share(whole = false)
+    read()
+    turn()
+    val seen = pages()
+    ui.pressHome()
+    waitFor("離れた") { session()!!.getString("state") == "escaped" }
+    SystemClock.sleep(1_500)
+    assertNull("離れているのに絵を持っている", shell.capture.seen)
+    openPages()
+    waitFor("戻った") { session()!!.getString("state") == "active" }
+    waitFor("また撮る") { shell.capture.seen != null }
+    SystemClock.sleep(3_000)
+    assertEquals(seen, pages())
+    turn()
   }
 
   /** 本人が、端末のクイック設定の「画面のキャスト」で共有を止める。 */
@@ -205,7 +251,7 @@ class ShareTest {
     ?.let { (it.groupValues[1] + it.groupValues[2]).toInt(16) } ?: error("前面サービスが無い")
 
   @Test fun 離れている間と_画面が消えている間は撮らず_戻っても同じページは数えない() {
-    shell.capture.probesForTest = false // 本当は全体の共有では撮らない。離れた先の画面も撮れる形で、撮らないことを確かめる
+    shell.capture.takesWholeForTest = true // 本当は全体の共有では撮らない。離れた先の画面も撮れる形で、撮らないことを確かめる
     share(whole = true)
     read()
     turn()
@@ -246,26 +292,48 @@ class ShareTest {
     notSharingType()
   }
 
-  @Test fun 画面全体の共有なら_撮るのをやめ_計測は続く() {
-    share(whole = true)
+  private fun refused(during: () -> Unit = {}) {
+    // Android 14 は、よみりんの画面が録られているかを答えられない。「1つのアプリ」と言えないので、分からないとして断る
+    assertEquals(if (Build.VERSION.SDK_INT >= 35) ShareProbe.Kind.WHOLE else ShareProbe.Kind.UNKNOWN, share(whole = true, during))
+    assertTrue("手放していない", !shell.sharing.value)
     runBlocking { shell.run { assertEquals(SessionDriver.Start.STARTED, it.read()) } }
-    waitFor("全体だと分かって手放す", 15_000) { !shell.sharing.value }
-    assertEquals(ShareProbe.Kind.WHOLE, shell.capture.probed!!.answer)
-    SystemClock.sleep(700)
-    sh("screencap -p /sdcard/toast.png")
-    assertEquals(0, pages())
+    SystemClock.sleep(1_500)
+    sh("cmd statusbar collapse")
+    SystemClock.sleep(1_500)
+    ui.click(ui.displayWidth / 2, ui.displayHeight / 2)
+    SystemClock.sleep(1_500)
+    assertEquals("画面全体の共有で撮った", before to 0, shell.capture.received to pages())
     assertNull(shell.capture.seen)
+  }
+
+  @Test fun 通知の幕を開いたままでも_画面全体の共有は撮らない() = refused { sh("cmd statusbar expand-notifications") }
+
+  @Test fun クイック設定を開いたままでも_画面全体の共有は撮らない() = refused { sh("cmd statusbar expand-settings") }
+
+  @Test fun ほかの窓を隠す画面でも_画面全体の共有は撮らない() {
+    openPages(hide = true)
+    SystemClock.sleep(1_500)
+    refused()
+  }
+
+  @Test fun 幕を開いていても_ほかの窓を隠す画面でも_一つのアプリの共有は撮れる() {
+    openPages(hide = true)
+    SystemClock.sleep(1_500)
+    assertEquals(ShareProbe.Kind.APP, share(whole = false) { sh("cmd statusbar expand-notifications") })
+    sh("cmd statusbar collapse")
+    read()
+    turn()
+  }
+
+  @Test fun 画面全体の共有なら_撮るのをやめ_計測は続く() {
+    refused()
     assertEquals("active", session()!!.getString("state"))
     assertEquals(0, escapes())
     notSharingType()
-    waitFor("印を消した", 2_000) { main { shell.seesTouch } && shell.mark.shown?.color == null }
-    ui.click(ui.displayWidth / 2, ui.displayHeight / 2) // 触れたことは、そのあとも分かる
-    SystemClock.sleep(600)
-    assertTrue(runBlocking { shell.secondsSinceTouch() }!! < 2)
   }
 
   @Test fun 絵を縮めるのが遅くても_離れたと分かったあとの絵は受け取らない() {
-    shell.capture.probesForTest = false // ほかのアプリの画面が届く形で確かめる
+    shell.capture.takesWholeForTest = true // ほかのアプリの画面が届く形で確かめる
     share(whole = true)
     read()
     val rows = java.util.concurrent.atomic.AtomicInteger()
@@ -305,7 +373,7 @@ class ShareTest {
   }
 
   @Test fun 画面全体の共有には_自分の絵が写る() {
-    shell.capture.probesForTest = false // 本当は撮らない
+    shell.capture.takesWholeForTest = true // 本当は撮らない
     share(whole = true)
     read()
     turn()

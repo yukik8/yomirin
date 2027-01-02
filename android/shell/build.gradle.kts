@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -5,6 +6,18 @@ plugins {
 }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+
+// JVM の部品だが、動くのは端末の上。手元の JDK には、古い Android に無いものがある(例: ByteBuffer.get(位置, 配列) は Android 15 から)。
+// lint は shell の中の版を見ないので、いちばん古い端末の部品(android.jar)だけに対して組み、無いものを使ったら組めないようにする。
+val sdk = providers.environmentVariable("ANDROID_HOME").orElse(
+  providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText
+    .map { Properties().apply { load(it.reader()) }.getProperty("sdk.dir") },
+).orElse("${System.getProperty("user.home")}/Library/Android/sdk")
+val oldest = sdk.zip(providers.gradleProperty("yomirin.minSdk")) { dir, min -> "$dir/platforms/android-$min/android.jar" }
+tasks.compileKotlin {
+  compilerOptions.noJdk.set(true)
+  doFirst { check(file(oldest.get()).exists()) { "${oldest.get()} が無い。sdkmanager \"platforms;android-…\" で入れる" } }
+}
 java {
   sourceCompatibility = JavaVersion.VERSION_17
   targetCompatibility = JavaVersion.VERSION_17
@@ -14,7 +27,7 @@ dependencies {
   // 核を動かす QuickJS(選んだ理由と数字は docs/design.md)
   implementation("io.github.dokar3:quickjs-kt:1.1.4")
   api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-  compileOnly("org.json:json:20250517") // Android では端末に入っているものを使う
+  compileOnly(files(oldest)) // org.json も、端末に入っているものを使う
   testImplementation("org.json:json:20250517")
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.xerial:sqlite-jdbc:3.50.3.0") // 記録の表を JVM でも本物の SQLite で通す

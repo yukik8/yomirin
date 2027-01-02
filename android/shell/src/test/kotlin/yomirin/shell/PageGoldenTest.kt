@@ -34,10 +34,21 @@ class PageGoldenTest {
       val b = frames.getValue(p.getString(1))
       "${p.getString(0)} → ${p.getString(1)}: " + insets.first().let { i ->
         val pages = listOf(null, true, false).joinToString("") { if (PageFrames.isPage(b, i, it, PageFrames.background(a), a)) "1" else "0" }
-        "${n(PageFrames.change(a, b, i) * 1000)} ${if (PageFrames.replaced(a, b, i)) "替" else "-"} ${if (PageFrames.samePage(a, b, i)) "同" else "-"} $pages${if (PageFrames.touched(a, b, i)) " 触" else ""}${if (PageFrames.isDimmed(b, PageFrames.background(a), i)) " 暗" else ""}"
+        "${n(PageFrames.change(a, b, i) * 1000)} ${if (PageFrames.replaced(a, b, i)) "替" else "-"} ${if (PageFrames.samePage(a, b, i)) "同" else "-"} $pages${if (PageFrames.touched(a, b, i)) " 触" else ""}${if (PageFrames.isDimmed(b, null, PageFrames.background(a), i, top = false) == true) " 暗" else ""}"
       }
     }
     assertEquals(answers.getJSONArray("pairs").toList(), got)
+  }
+
+  @Test fun `前のページの端と比べて、暗く覆われているか・上の帯が違うか`() {
+    val i = insets.first()
+    val got = cases.getJSONArray("covers").arrays().map { p ->
+      val a = frames.getValue(p.getString(0))
+      val b = frames.getValue(p.getString(1))
+      val d = listOf(false, true).map { top -> PageFrames.isDimmed(b, a, PageFrames.background(a), i, top)?.let { if (it) "暗" else "明" } ?: "-" }
+      "${p.getString(0)} → ${p.getString(1)}: 左右 ${d[0]} 上も ${d[1]} 帯 ${if (PageFrames.topChanged(a, b, i)) "違" else "同"}"
+    }
+    assertEquals(answers.getJSONArray("covers").toList(), got)
   }
 
   @Test fun `コマを順に渡したときの、枠・めくり・ページ`() {
@@ -60,6 +71,10 @@ class PageGoldenTest {
             "redecide" -> t.redecide()
             "placeAdvanced" -> t.placeAdvanced()
             "dimmed" -> out = t.dimmed?.let { if (it) "暗" else "明" } ?: "-"
+            "atEnd" -> t.atEnd = true
+            "notAtEnd" -> t.atEnd = false
+            "wasList same gone", "wasList same still", "wasList moved gone" ->
+              out = if (t.wasList(t.pageFrame, samePlace = " same" in s as String, still = s.endsWith(" still"))) "一覧" else "めくり"
             "readAgain" -> t.readAgain()
             "retry" -> out = if (t.retry()) "もう一度" else "やめる"
             else -> error("知らない手: $s")

@@ -88,7 +88,17 @@ jobs:
         with:
           node-version: 24
       - run: swift --version && xcodebuild -version
-      - run: swift test
+      # 表のテスト(PageGoldenTests)は CPU を長く使い切る。並べて走らせると、時計や通信を待つテストが順番を待って時間切れに
+      # なるので、別の段にする。先の段が落ちても走らせ、どちらが落ちても job を落とす
+      - run: swift test --skip PageGoldenTests
+        working-directory: mac/YomirinKit
+      - name: swift test(PageGoldenTests だけ)
+        if: ${{ !cancelled() }}
+        # 名前が変わって1つも当たらなくても swift test は成功するので、走った数も見る
+        run: |
+          set -o pipefail
+          swift test --skip-build --filter PageGoldenTests | tee golden.log
+          grep -qE 'Test run with [1-9][0-9]* test' golden.log
         working-directory: mac/YomirinKit
       - run: brew install xcodegen
       - run: xcodegen generate
@@ -112,5 +122,6 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" < /dev/null' # shell を組む相手(minSdk)
       - run: ./gradlew --max-workers=2 :shell:test :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug
         working-directory: android

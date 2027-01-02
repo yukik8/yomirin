@@ -156,8 +156,8 @@ class SessionDriver(
 
   /** 本人が「いま読む本」を選んだ。計測中の読書アプリで別の本にしたなら、前の本の計測を終える。 */
   suspend fun chose(app: ReadingApp, title: String?): Book? {
-    val before = live
     val book = books.choose(app, title)
+    val before = live // 書けるのを待つ間に、替わっていることがある
     if (before != null && before.site == app.site && before.key != book?.key) core("onBookChanged", arrayOf(before.windowId))
     return book
   }
