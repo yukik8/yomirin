@@ -16,6 +16,9 @@ public final class FrontWindowWatcher {
   /// 見ていた本の窓が消えた(閉じた)。
   public var onClosed: ((Int) -> Void)?
 
+  /// 前の窓の見方(よみりんの本の窓は、アプリの側で足す)
+  public var live: () -> FrontState = { FrontWindowWatcher.liveFront() }
+
   private var timer: Timer?
   private var observer: NSObjectProtocol?
   private var last: FrontState?
@@ -94,8 +97,9 @@ public final class FrontWindowWatcher {
     return r
   }
 
-  private func poll() {
-    let now = Self.liveFront()
+  /// 見回る(1 秒ごと・前のアプリが替わったとき・よみりんの本の窓が前に来たとき)。
+  func poll() {
+    let now = live()
     if let id = now.windowID { known.insert(id) }
     for id in known where id != now.windowID && !Self.windowExists(id) {
       known.remove(id)
@@ -137,7 +141,7 @@ public enum FrontState: Sendable, Equatable {
   func same(as o: FrontState) -> Bool {
     switch (self, o) {
     case (.none, .none): true
-    case (.book(let a), .book(let b)): a.windowID == b.windowID && a.title == b.title
+    case (.book(let a), .book(let b)): a.windowID == b.windowID && a.title == b.title && a.key == b.key
     case (.unnamed(let a), .unnamed(let b)): a.windowID == b.windowID
     default: false
     }

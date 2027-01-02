@@ -54,22 +54,36 @@ class PageReaderTest {
     return prev[b.length]
   }
 
+  /**
+   * 列・ふりがな・切った絵の数は、どの CPU でも同じはずなので、値そのものを見る。字は、8 ビットの計算が CPU の種類で少し変わるので、幅を持たせる:
+   * gothic の「ッ」3つは、手元の Mac(M2)では全部読め、CI の x86_64 と ARM(Neoverse-N2)では全部「ツ」になる。8 ビットにする前のモデルでも、
+   * どの機械でも2つ間違える(#117)。「ッ」と「ツ」の違いを除けば 1%、入れても 2% までとする。
+   */
   @Test fun `縦書きのページを、右の列から順に読む。ふりがなは入れない`() {
     val want = JSONObject(File(fixtures, "pages.json").readText())
     val pages = want.getJSONObject("pages")
     open().use { m ->
-      for (name in listOf("small", "dark", "gothic")) {
+      for ((name, counts) in listOf("small" to listOf(13, 11, 37), "dark" to listOf(10, 7, 23), "gothic" to listOf(10, 3, 23), "short" to listOf(10, 4, 13))) {
         val f = frame(name, want.getDouble("scale"))
         val page = PageReader(m).vertical(f)!!
         val text = norm(pages.getString(name))
-        val wrong = distance(norm(page.lines.joinToString("") { it.text }), text)
-        assertTrue("$name: ${text.length} 字で誤り $wrong", wrong <= text.length / 100)
+        val got = norm(page.lines.joinToString("") { it.text })
+        val wrong = distance(got, text)
+        val other = distance(got.replace('ッ', 'ツ'), text.replace('ッ', 'ツ'))
+        assertEquals("$name: 列・ふりがな・切った絵の数", counts, listOf(page.columns, page.ruby, page.parts))
+        assertTrue("$name: ${text.length} 字で誤り $wrong、「ッ」と「ツ」の違いを除いて $other", other <= text.length / 100 && wrong <= text.length / 50)
         assertTrue("$name: 確かさ ${page.sure}", page.sure > 0.95)
-        assertTrue("$name: ふりがなを見つけていない", page.ruby > 0)
         assertEquals(page.lines.sortedByDescending { it.left }, page.lines)
         assertTrue("$name: 箱が絵からはみ出す", page.lines.all { it.left >= 0 && it.top >= 0 && it.right <= f.width / f.scale && it.bottom <= f.height / f.scale && it.top < it.bottom })
       }
     }
+  }
+
+  /** 同じ絵に Mac も同じ答えを返す(PageReaderTests.swift)。「い」だけの列は左右の線に割れ、左の線はふりがなほどの細さになる(#116)。 */
+  @Test fun `二、三字だけの短い列を、ふりがなと見なして塗らない`() {
+    val c = PageColumns.columns(PageColumns.bands(frame("short", 2.625)))
+    assertEquals(listOf(Span(73, 131), Span(160, 221), Span(255, 315), Span(351, 401), Span(440, 483), Span(519, 580), Span(607, 669), Span(698, 754), Span(785, 845), Span(873, 934)), c.cols)
+    assertEquals(listOf(Span(225, 250), Span(853, 869), Span(939, 961), Span(962, 963)), c.ruby)
   }
 
   /** 列を黒い帯で描いた絵(中は字の大きさ [em] ごとに、すき間 4px)。 */

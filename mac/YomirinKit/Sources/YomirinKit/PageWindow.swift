@@ -14,7 +14,7 @@ public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavig
   }
 
   public let page: Page
-  private let window: NSWindow
+  let window: NSWindow
   public var onClose: (() -> Void)?
 
   public init(page: Page, assets: WebAssets, env: [String: Any], handler: @escaping NativeBridge.Handler) {
@@ -22,7 +22,7 @@ public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavig
     let config = WKWebViewConfiguration()
     NativeBridge.configure(config, assets: assets, env: env, handler: handler)
     let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1080, height: 760), configuration: config)
-    window = NSWindow(
+    window = ClosableWindow(
       contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
       backing: .buffered, defer: false
     )

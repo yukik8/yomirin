@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let i = menu.addItem(withTitle: "読む(本を前に出してから)", action: nil, keyEquivalent: "")
       i.isEnabled = false
     }
+    if let book = model.frontBook { menu.addItem(book.directionItem()) }
     menu.addItem(withTitle: "PDF を開く…", action: #selector(openBook), keyEquivalent: "").target = self
     menu.addItem(.separator())
     menu.addItem(withTitle: "ダッシュボード", action: #selector(dashboard), keyEquivalent: "").target = self
@@ -144,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard panel.runModal() == .OK, let url = panel.url, let model else { return }
     Task {
       let message = await model.openBook(url)
-      url.stopAccessingSecurityScopedResource() // 中身は読み込んだ。選んだファイルに触れる許可を返す
+      url.stopAccessingSecurityScopedResource() // 中身はもう開いてある(閉じるまで読める)。選んだファイルに触れる許可を返す
       guard let message else { return }
       let alert = NSAlert()
       alert.messageText = message

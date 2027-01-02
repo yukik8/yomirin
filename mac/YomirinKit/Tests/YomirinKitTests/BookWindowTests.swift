@@ -34,13 +34,19 @@ struct BookWindowTests {
     w.view.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!)
   }
 
-  func click(_ w: BookWindowController, _ x: CGFloat) {
-    w.view.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: CGPoint(x: w.view.bounds.width * x, y: 200), modifierFlags: [], timestamp: 0, windowNumber: w.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+  func click(_ w: BookWindowController, _ x: CGFloat, drag: CGFloat = 0) {
+    func event(_ t: NSEvent.EventType, _ dx: CGFloat) -> NSEvent {
+      NSEvent.mouseEvent(with: t, location: CGPoint(x: w.view.bounds.width * x + dx, y: 200), modifierFlags: [], timestamp: 0, windowNumber: w.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+    }
+    w.view.mouseDown(with: event(.leftMouseDown, -drag))
+    w.view.mouseUp(with: event(.leftMouseUp, 0))
   }
 
   @Test("めくる向き: 縦書きは右へ。扉では決めず、字の無いページ(スキャン)は絵の書き方で決める")
   func direction() async throws {
-    for (pages, want) in [([Self.across], false), ([Self.cover, Self.down], true), ([Self.cover, Self.across], false), ([Self.cover], nil)] as [([Draw], Bool?)] {
+    for (pages, want) in [([Self.across], false), ([Self.cover, Self.down], true), ([Self.cover, Self.across], false), ([Self.cover], nil),
+                          (Array(repeating: Self.across, count: 4) + Array(repeating: Self.down, count: 12) + [Self.across], true), // 前付けと奥付が横書きの、縦の本
+                          (Array(repeating: Self.across, count: 3) + [{ _ in }] + Array(repeating: Self.across, count: 3), false)] as [([Draw], Bool?)] {
       #expect(try await PDFText(data: MadePDF.make(pages)).rightToLeft() == want)
     }
     #expect(try await PDFText(data: PDFTextTests.scan(Self.down)).rightToLeft() == true)
@@ -51,6 +57,82 @@ struct BookWindowTests {
     #expect(b.step(left: true) == -1 && b.step(left: false) == 1)
     await b.findDirection()
     #expect(b.rightToLeft == false && b.title == "雨の駅")
+    b.chosen = true
+    #expect(b.rightToLeft == true && b.step(left: true) == 1)
+  }
+
+  @Test("向きを見るページは、本の全体から 20 枚まで。真ん中に近い順")
+  func samples() {
+    #expect(PDFText.samples(1) == [0] && PDFText.samples(0) == [])
+    #expect(Set(PDFText.samples(20)) == Set(0..<20) && PDFText.samples(20).prefix(3).allSatisfy { (8...11).contains($0) })
+    let long = PDFText.samples(300)
+    #expect(long.count == 20 && Set(long).count == 20 && long.allSatisfy { (0..<300).contains($0) } && abs(long[0] - 150) <= 15)
+  }
+
+  /// 線を n 本引いた、描くのに時間のかかるページ
+  static func heavy(_ n: Int) -> Draw {
+    { c in
+      for k in 0..<n {
+        c.move(to: CGPoint(x: k % 400, y: 0))
+        c.addLine(to: CGPoint(x: (k * 7) % 400, y: 560))
+        c.strokePath()
+      }
+    }
+  }
+
+  @Test("重いページへめくったら、少し待って前の絵を外す。通り過ぎるときは、次のページを待たせない")
+  func patience() async throws {
+    let b = try await book([Self.down, Self.down, Self.heavy(150_000), Self.down, Self.down]), w = BookWindowController(b)
+    try await until { w.shown == 0 }
+    w.turn(1)
+    w.turn(1)
+    #expect(w.shown == nil && w.view.image != nil) // すぐには白くしない
+    try await until { w.view.image == nil || w.shown == 2 }
+    #expect(w.shown == nil && w.view.place.page == 3)
+    w.turn(1)
+    try await until { w.shown == 3 }
+    w.window.close()
+  }
+
+  @Test("鍵は、向きを調べ終えるのを待たずにできる。調べている間も、いまのページの字を待たせない")
+  func keyFirst() async throws {
+    let b = try await book([Self.down] + (0..<19).map { _ in Self.heavy(20_000) }), w = BookWindowController(b)
+    try await until { b.key != nil }
+    #expect(b.rightToLeft == nil)
+    _ = try await b.text.page(0)
+    #expect(b.rightToLeft == nil)
+    w.window.close()
+  }
+
+  @Test("⌘W で閉じる窓(本の窓・ダッシュボード)")
+  func closable() {
+    let w = ClosableWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    w.isReleasedWhenClosed = false
+    final class Closed: NSObject, NSWindowDelegate { var n = 0; func windowWillClose(_ notification: Notification) { n += 1 } }
+    let c = Closed()
+    w.delegate = c
+    func key(_ s: String, _ m: NSEvent.ModifierFlags) -> Bool { w.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 13)!) }
+    #expect(!key("w", []) && !key("w", [.command, .shift]) && c.n == 0)
+    #expect(key("w", .command) && c.n == 1)
+  }
+
+  @Test("本の鍵は中身から作る。名前が違っても同じ本で、中身が違えば別の本")
+  func key() async throws {
+    let d = MadePDF.make([Self.down]), a = try file(d), c = try file(MadePDF.make([Self.across]))
+    let e = a.deletingLastPathComponent().appending(path: "別の名前.pdf")
+    try d.write(to: e)
+    defer { for u in [a, c] { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) } }
+    var keys: [String] = []
+    for u in [a, e, c] {
+      let b = try await PDFBook.open(u), w = BookWindowController(b)
+      #expect(w.front == .none) // 鍵ができるまでは、計測を始められない
+      await b.findKey()
+      keys.append(try #require(b.key))
+      guard case .book(let f) = w.front else { return #expect(Bool(false)) }
+      #expect(f.site == "file" && f.key == b.key && f.title == b.title && f.windowID == w.window.windowNumber)
+      w.window.close()
+    }
+    #expect(keys[0] == keys[1] && keys[0] != keys[2] && keys[0].wholeMatch(of: /file:[0-9a-f]{64}/) != nil)
   }
 
   @Test("キーと左右の端のクリックでめくる。端を越えず、真ん中のクリックと ⌘ 付きのキーではめくらない", arguments: [true, false])
@@ -69,6 +151,7 @@ struct BookWindowTests {
     click(w, vertical ? 0.05 : 0.95)
     #expect(b.index == 2)
     click(w, 0.5)
+    click(w, vertical ? 0.05 : 0.95, drag: 40) // 引きずったあとは、めくらない
     click(w, vertical ? 0.95 : 0.05)
     #expect(b.index == 1)
     for _ in 0..<9 { press(w, 0x20) }
@@ -103,7 +186,7 @@ struct BookWindowTests {
     for _ in 0..<29 { press(w, 0x20) }
     try await until { w.shown == 29 }
     let want = await b.pictures.picture(29, in: BookPageView.room(in: w.view.bounds.size).size, scale: w.window.backingScaleFactor)
-    #expect(w.view.picture?.image.dataProvider?.data as Data? == want?.image.dataProvider?.data as Data?)
+    #expect(w.view.image?.dataProvider?.data as Data? == want?.image.dataProvider?.data as Data?)
     w.window.close()
     #expect(closed)
   }
@@ -117,10 +200,19 @@ struct BookWindowTests {
     #expect(!Self.finishes(within: 0.2) { await MainActor.run {} }) // 画面の列が要るものは終わらない
   }
 
-  /// 画面の列を塞いだまま待って、終わるか
+  /// 自分の列を持つ実行役。ほかのテストが並んで走り、みんなで使う列が混んでいても、番を待たない
+  final class Own: TaskExecutor {
+    private let queue = DispatchQueue(label: "own", qos: .userInitiated)
+    func enqueue(_ job: consuming ExecutorJob) {
+      let job = UnownedJob(job)
+      queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+  }
+
+  /// 画面の列を塞いだまま待って、終わるか(actor の中の仕事も、この実行役の列で動く)
   static func finishes(within limit: Double = 60, _ work: @escaping @Sendable () async throws -> Void) -> Bool {
     let done = DispatchSemaphore(value: 0)
-    Task.detached {
+    Task.detached(executorPreference: Own()) {
       try? await work()
       done.signal()
     }

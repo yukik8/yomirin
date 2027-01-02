@@ -1,6 +1,6 @@
 // 本人が選んだ本を読む窓(#75)。1ページずつ窓に収めて見せ、← → ・スペース・左右の端のクリックでめくる。
 // 見た目は docs/style.md の「静」。まわりには、計測中の演出(重ねる窓)が本文の外に描ける余白を残す。
-// ダッシュボードの窓(PageWindow)とは分ける。ここから核や記録には触らない。
+// ダッシュボードの窓(PageWindow)とは分ける。ここから核や記録には触らない(計測とのつなぎは BookFlow)。
 
 import AppKit
 
@@ -8,22 +8,33 @@ import AppKit
 public final class BookWindowController: NSObject, NSWindowDelegate {
   public let book: PDFBook
   public var onClose: (() -> Void)?
+  /// 窓が前に来た・外れた、本の鍵ができた
+  public var onFront: (() -> Void)?
+  /// 本人がめくる向きを選んだ
+  public var onDirection: (() -> Void)?
+  /// 計測中だけ(BookFlow)
+  var onEvent: ((BookFlow.Event) -> Void)?
   let window: NSWindow
   let view: BookPageView
   private var showing: Task<Void, Never>?
+  private var blanking: Task<Void, Never>?
   private var finding: Task<Void, Never>?
   /// 作った絵(いまのページと、その前後)
   private var made: [Int: PDFPictures.Picture] = [:]
   private var madeFor = CGSize.zero
-  /// 描き終えたページ(テスト用)
+  /// いまのページの絵が出ていれば、その番号(0 から)。めくって絵を待つ間は nil
   private(set) var shown: Int?
+  /// その絵を出したときの紙の場所
+  private var placed: CGRect?
+  /// 絵が来るまで、前のページを残しておく長さ。過ぎたら白い紙にする(番号と違うページを見せ続けない)
+  static let patience: Duration = .milliseconds(300)
 
   public init(_ book: PDFBook) {
     self.book = book
     let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
-    let size = CGSize(width: min(820, screen.width * 0.9), height: min(1000, screen.height * 0.9))
+    let size = CGSize(width: min(1000, screen.width * 0.9), height: min(1000, screen.height * 0.9))
     view = BookPageView(frame: CGRect(origin: .zero, size: size))
-    window = Window(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+    window = ClosableWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
     super.init()
     window.title = book.title
     window.contentView = view
@@ -38,7 +49,15 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     view.onTurn = { [weak self] in self?.turn($0) }
     view.step = { [weak book] in book?.step(left: $0) ?? 0 }
     view.onResize = { [weak self] in self?.show() }
-    finding = Task { [book] in await book.findDirection() }
+    view.onMenu = { [weak self] in self?.menu() }
+    finding = Task { [weak self, book] in
+      await book.findKey() // 先に作る。向きを調べるのは、重い本では1分を超える
+      guard !Task.isCancelled else { return }
+      self?.onFront?()
+      await book.findDirection()
+      guard !Task.isCancelled, book.rightToLeft == true else { return }
+      self?.onEvent?(.moved)
+    }
     show()
   }
 
@@ -48,11 +67,48 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     window.makeFirstResponder(view)
   }
 
-  func turn(_ step: Int) {
-    if book.turn(step) { show() }
+  /// 前の窓の見張り(FrontWindowWatcher)に渡す形。鍵ができるまでは、本とみない。
+  public var front: FrontState {
+    guard let key = book.key else { return .none }
+    let top = NSScreen.screens.first?.frame.height ?? 0, f = window.frame
+    return .book(BookWindow(site: ReadingApps.own, title: book.title, windowID: window.windowNumber, bounds: CGRect(x: f.minX, y: top - f.maxY, width: f.width, height: f.height), key: key))
   }
 
-  /// いまのページを描く。絵ができるまでは前のページを残す(白く光らせない)。続けてめくったら、途中の絵は作らない。
+  /// いまの紙の場所(題の帯も入れた、窓の左上が原点の pt。重ねる窓の座標と同じ)
+  var sheet: CGRect { view.paper.offsetBy(dx: 0, dy: window.frame.height - view.frame.height) }
+
+  func turn(_ step: Int) {
+    if book.turn(step) {
+      show()
+    } else if step > 0, shown == book.count - 1 {
+      onEvent?(.past)
+    }
+  }
+
+  /// 本人がめくる向きを替える。
+  public func flip() {
+    book.chosen = !(book.rightToLeft ?? false)
+    onDirection?()
+    onEvent?(.moved)
+  }
+
+  /// 「← で進む」。印が付いていれば、いまその向き。
+  public func directionItem() -> NSMenuItem {
+    let i = NSMenuItem(title: "← で進む", action: #selector(flipFromMenu), keyEquivalent: "")
+    i.target = self
+    i.state = book.rightToLeft == true ? .on : .off
+    return i
+  }
+
+  private func menu() -> NSMenu {
+    let m = NSMenu()
+    m.addItem(directionItem())
+    return m
+  }
+
+  @objc private func flipFromMenu() { flip() }
+
+  /// いまのページを描く。続けてめくったら、途中のページの絵は待たない。
   private func show() {
     let box = BookPageView.room(in: view.bounds.size), scale = window.backingScaleFactor
     let want = CGSize(width: box.width * scale, height: box.height * scale)
@@ -60,8 +116,19 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     let i = book.index
     view.place = (i + 1, book.count)
     made = made.filter { abs($0.key - i) <= 1 }
-    if let p = made[i] { put(i, p) }
     showing?.cancel()
+    blanking?.cancel()
+    if let p = made[i] {
+      put(i, p)
+    } else if shown != i {
+      shown = nil
+      blanking = Task { [weak self] in
+        try? await Task.sleep(for: Self.patience)
+        guard !Task.isCancelled else { return }
+        self?.view.image = nil
+        self?.onEvent?(.blank)
+      }
+    }
     showing = Task { [weak self, pictures = book.pictures, count = book.count] in
       // 先に、いまのページ。次に、次のページと前のページを作っておく
       for k in [i, i + 1, i - 1] where (0..<count).contains(k) {
@@ -74,29 +141,26 @@ public final class BookWindowController: NSObject, NSWindowDelegate {
     }
   }
 
+  /// 絵が出た(絵にできないページは、白い紙が出た)。
   private func put(_ i: Int, _ p: PDFPictures.Picture?) {
-    view.picture = p
-    shown = i
+    blanking?.cancel()
+    if let p { view.page = p.page }
+    view.image = p?.image
+    let same = shown == i, moved = placed != sheet
+    (shown, placed) = (i, sheet)
+    if !same { onEvent?(.shown(i)) } else if moved { onEvent?(.moved) }
   }
 
   public func windowDidChangeBackingProperties(_ notification: Notification) { show() }
+  public func windowDidBecomeMain(_ notification: Notification) { onFront?() }
+  public func windowDidResignMain(_ notification: Notification) { onFront?() }
 
   public func windowWillClose(_ notification: Notification) {
     showing?.cancel()
+    blanking?.cancel()
     finding?.cancel()
     made = [:]
     onClose?()
-  }
-
-  /// メニューバーに常駐するアプリには「閉じる」のメニューが無いので、⌘W をここで受ける。
-  private final class Window: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
-        performClose(nil)
-        return true
-      }
-      return super.performKeyEquivalent(with: event)
-    }
   }
 }
 
@@ -108,12 +172,19 @@ final class BookPageView: NSView {
   /// 押すとめくれる、左右の端の幅(窓の幅に対する割合)
   static let edge: CGFloat = 0.18
 
-  var picture: PDFPictures.Picture? { didSet { needsDisplay = true } }
+  /// いまのページの絵。nil なら白い紙
+  var image: CGImage? { didSet { needsDisplay = true } }
+  /// 紙の形(絵が出たページの大きさ・pt)
+  var page: CGSize? { didSet { needsDisplay = true } }
+  /// いまの紙の場所(pt・左上が原点)
+  var paper: CGRect { page.map { Self.sheet($0, in: bounds.size) } ?? Self.room(in: bounds.size) }
   var place = (page: 1, total: 1) { didSet { updateLabel() } }
   var onTurn: ((Int) -> Void)?
   /// 左(true)・右のとき、進むか戻るか
   var step: ((Bool) -> Int)?
   var onResize: (() -> Void)?
+  var onMenu: (() -> NSMenu?)?
+  private var pressed: CGPoint?
   private let label = NSTextField(labelWithString: "")
 
   override init(frame: NSRect) {
@@ -135,9 +206,9 @@ final class BookPageView: NSView {
   override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { true }
 
-  /// 紙を置ける所。左右は広めに空け、下には番号を置く。
+  /// 紙を置ける所。左右は広めに空け(計測中の小さな話は、余白が 110pt あれば置ける)、下には番号を置く。
   static func room(in size: CGSize) -> CGRect {
-    let side = min(64, size.width * 0.08)
+    let side = min(120, size.width * 0.12)
     return CGRect(x: side, y: 20, width: max(1, size.width - side * 2), height: max(1, size.height - 20 - 44))
   }
 
@@ -175,13 +246,13 @@ final class BookPageView: NSView {
     Self.ground.setFill()
     bounds.fill()
     guard let c = NSGraphicsContext.current?.cgContext else { return }
-    let sheet = picture.map { Self.sheet($0.page, in: bounds.size) } ?? Self.room(in: bounds.size)
+    let sheet = paper
     c.saveGState()
     c.setShadow(offset: CGSize(width: 0, height: -6), blur: 18, color: Self.ink.withAlphaComponent(0.10).cgColor)
     c.setFillColor(Self.paper.cgColor)
     c.fill(sheet)
     c.restoreGState()
-    guard let image = picture?.image else { return }
+    guard let image else { return }
     c.saveGState()
     c.interpolationQuality = .high
     c.translateBy(x: sheet.minX, y: sheet.maxY)
@@ -204,11 +275,15 @@ final class BookPageView: NSView {
     }
   }
 
-  override func mouseDown(with event: NSEvent) {} // 押した所で mouseUp を受ける
+  override func mouseDown(with event: NSEvent) { pressed = event.locationInWindow }
 
   override func mouseUp(with event: NSEvent) {
-    guard event.clickCount > 0 else { return } // 引きずったあとは、めくらない
+    defer { pressed = nil }
+    // 引きずったあとは、めくらない
+    guard let p = pressed, hypot(event.locationInWindow.x - p.x, event.locationInWindow.y - p.y) < 5 else { return }
     let x = convert(event.locationInWindow, from: nil).x
     if x < bounds.width * Self.edge { onTurn?(step?(true) ?? 0) } else if x > bounds.width * (1 - Self.edge) { onTurn?(step?(false) ?? 0) }
   }
+
+  override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
 }

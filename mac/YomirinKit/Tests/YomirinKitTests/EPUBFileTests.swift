@@ -109,6 +109,20 @@ struct EPUBFileTests {
     let b = try MadeEPUB.file(MadeEPUB.parts(opf: opf))
     #expect(b.title == "傘と 鈴の はなし")
     #expect(b.chapters.map { b.find($0)?.mime } == ["application/xhtml+xml", "text/html"])
+    // 先頭の印(BOM)のあとの空行・CDATA の中の &nbsp;・.html と .htm の章の種類の書き漏らし
+    let more = "\u{FEFF}\n" + MadeEPUB.opf.replacing("傘と鈴の", with: "<![CDATA[傘と&nbsp;鈴の]]>").replacing("text/%E4%B8%80.xhtml\" media-type=\"application/xhtml+xml\"", with: "text/a.HTML\"")
+      .replacing("./text/../text/2.xhtml#top\" media-type=\"application/xhtml+xml\"", with: "text/b.htm\"")
+    let c = try MadeEPUB.file(MadeEPUB.parts(opf: more, [.init(name: "OEBPS/text/a.HTML", data: MadeEPUB.page("一")), .init(name: "OEBPS/text/b.htm", data: MadeEPUB.page("二"))]))
+    #expect(c.title == "傘と 鈴の はなし" && c.chapters == ["OEBPS/text/a.HTML", "OEBPS/text/b.htm"])
+    #expect(c.size("OEBPS/f.otf") == 3 && c.size("none") == nil)
+  }
+
+  @Test("名前だけから決める種類")
+  func types() throws {
+    let names = ["a.mp4": "video/mp4", "a.mp3": "audio/mpeg", "a.jpg": "image/jpeg", "a.svg": "image/svg+xml", "a.css": "text/css", "a.ttf": nil, "a.zzz": "application/octet-stream", "a": "application/octet-stream"] as [String: String?]
+    let b = try MadeEPUB.file(MadeEPUB.parts(names.keys.map { .init(name: $0, data: Data([1])) }))
+    for (n, want) in names where want != nil { #expect(b.find(n)?.mime == want, "\(n)") }
+    #expect(b.find("a.ttf")?.mime.contains("font") == true)
   }
 
   @Test("鍵のかかったものは断る。書体の難読化だけなら開き、その書体は無いものとする")
@@ -205,7 +219,7 @@ struct EPUBFileTests {
     var parts = MadeEPUB.parts()
     parts[4].data = Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"stylesheet\" href=\"../a.css\"/></head><body><p id=\"p\">朝の駅で、古い傘をひろった。</p></body></html>".utf8)
     parts[7].data = Data("p { margin: 7px }".utf8)
-    let b = try MadeEPUB.file(parts), e = try await opened(b.find)
+    let b = try MadeEPUB.file(parts), e = try await EPUBPage.open(b.find, sizes: b.size, limit: .seconds(300))
     try await e.show(b.chapters[0])
     #expect(try await e.run("const p = document.getElementById('p'); return p.textContent + getComputedStyle(p).marginTop") as? String == "朝の駅で、古い傘をひろった。7px")
     await #expect(throws: EPUBPage.Refused.notShown) { try await e.show("OEBPS/none.xhtml") }
