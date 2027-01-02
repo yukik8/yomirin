@@ -121,9 +121,22 @@ struct EPUBTextTests {
     #expect(try await page("<p>問い。</p><details><summary>見る。</summary>答え</details><p>次。</p>", css).read().lines.map(\.text) == ["問い。", "見る。", "次。"])
   }
 
+  @Test("図に入れたふつうの段落(foreignObject)も、頭の字から取る", arguments: ["", "p::first-letter { font-size: 2em }"])
+  func foreign(_ css: String) async throws {
+    let p = try await page("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"100\"><foreignObject width=\"300\" height=\"100\"><p xmlns=\"http://www.w3.org/1999/xhtml\"><b>雨</b>が降る。</p></foreignObject></svg><p>次。</p>", css).read()
+    #expect(paragraphs(p) == ["雨が降る。", "次。"])
+  }
+
+  @Test("文の途中の数式で、段落を切らない。別の行に置いた数式は分ける", arguments: [true, false])
+  func math(_ vertical: Bool) async throws {
+    let math = { (more: String) in "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"\(more)><mi>x</mi><mo>=</mo><mn>2</mn></math>" }
+    let p = try await page("<p>次の\(math(""))を解く。</p><p>\(math(""))が答え。</p><p>次の式。\(math(" display=\"block\""))を解く。</p>", vertical ? Self.down : "").read()
+    #expect(paragraphs(p).map { $0.replacing(" ", with: "") } == ["次のx=2を解く。", "x=2が答え。", "次の式。", "x=2", "を解く。"])
+  }
+
   @Test("画面に出ている代わりの字(object)は落とさない", arguments: ["", "p::first-letter { font-size: 2em }"])
   func fallback(_ css: String) async throws {
-    for o in ["<object data=\"none.bin\" type=\"application/x-none\"><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<object><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<p><object>代<b>わ</b>りの字。</object></p><p><object>雨。</object></p>"] {
+    for o in ["<object data=\"none.bin\" type=\"application/x-none\"><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<object><p><b>代</b>わりの字。</p><p>雨。</p></object>", "<p><object>代<b>わ</b>りの字。</object></p><p><object>雨。</object></p>", "<p><object width=\"200\" style=\"padding:4px\">代<b>わ</b>りの字。</object></p><p><object style=\"width:30px\">雨。</object></p>"] {
       #expect(paragraphs(try await page("\(o)<p>次。</p>", css).read()) == ["代わりの字。", "雨。", "次。"], "\(o)")
     }
   }

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Synchronization
 import Testing
 import WebKit
 @testable import YomirinKit
@@ -81,6 +82,42 @@ struct Hostile {
   w.isReleasedWhenClosed = false
   w.contentView = v
   return w
+}
+
+/// この Mac から出た、名前の問い合わせを聞く(.local の名前を引こうとすると、手元の網へ出る)
+final class NameEar: Sendable {
+  private let fd = socket(AF_INET, SOCK_DGRAM, 0)
+  private let got = Mutex(Data())
+
+  init() {
+    var on: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, 4)
+    var at = sockaddr_in()
+    at.sin_family = UInt8(AF_INET)
+    at.sin_port = UInt16(5353).bigEndian
+    withUnsafePointer(to: &at) { _ = $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, 16) } }
+    var group = ip_mreq(imr_multiaddr: in_addr(s_addr: inet_addr("224.0.0.251")), imr_interface: in_addr(s_addr: INADDR_ANY))
+    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, UInt32(MemoryLayout<ip_mreq>.size))
+    Thread.detachNewThread { [self] in
+      var b = [UInt8](repeating: 0, count: 9000)
+      while case let n = recv(fd, &b, b.count, 0), n > 0 { got.withLock { $0 += b[..<n] } }
+    }
+  }
+  static func name() -> String { "y" + UUID().uuidString.prefix(12).lowercased() }
+  func heard(_ name: String) -> Bool { got.withLock { $0.range(of: Data(name.utf8)) != nil } }
+  func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
+}
+
+/// その番号の口へ、つなごうとしている跡があるか
+func reaching(_ port: Int) -> Bool {
+  let p = Process(), out = Pipe()
+  p.executableURL = URL(filePath: "/usr/sbin/netstat")
+  p.arguments = ["-anW", "-p", "tcp"]
+  p.standardOutput = out
+  try? p.run()
+  let d = out.fileHandleForReading.readDataToEndOfFile()
+  p.waitUntilExit()
+  return String(decoding: d, as: UTF8.self).contains(".\(port) ")
 }
 
 /// 閉じた窓。CI が混むと、開くだけで 20 秒を超えることがあるので、待つ上限だけを長くする
@@ -409,6 +446,99 @@ struct EPUBPageTests {
     let e = try await opened(h.find)
     let walls = e.view.configuration.websiteDataStore.proxyConfigurations
     #expect(walls.count == 1 && !walls[0].allowFailover && walls[0].matchDomains.isEmpty && walls[0].excludedDomains.isEmpty)
+  }
+
+  /// 行き止まりの中継を通らず、直接つながる番号(127.0.0.1 の書き方)
+  static let near = ["127.0.0.1", "localhost", "LOCALHOST.", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]"]
+
+  @Test("この Mac あての番号は、どう書いても中継を通らない。閉じた窓では、どの形でもつながれない")
+  func near() async throws {
+    let s = try LocalServer()
+    let port = try await s.start()
+    defer { s.stop() }
+    // 1つの束に、書き方ごとのページを入れる
+    let books = Self.near.map { host in var h = Hostile(port); h.out = "http://\(host):\(port)"; return h }
+    let find: EPUBPage.Source = { path in
+      guard let k = path.split(separator: "/").first.flatMap({ Int($0) }), books.indices.contains(k) else { return nil }
+      return books[k].find(path.split(separator: "/").dropFirst().joined(separator: "/"))
+    }
+    let e = try await opened(find), w = framed(e.view)
+    for k in books.indices {
+      for p in ["refresh", "base", "media", "all"] {
+        try await e.show("\(k)/text/\(p).xhtml")
+        try await Task.sleep(for: .milliseconds(300))
+      }
+      for js in ["document.getElementById('link').click()", "document.getElementById('form').submit()", "location.href = document.getElementById('link').href"] { _ = try? await e.run(js) }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(s.connections == 0, "\(Self.near[k])")
+    }
+    withExtendedLifetime(w) {}
+    for h in books { // 中継だけの窓では届く(上の 0 が、書き方のせいでない証拠)
+      let before = s.connections, o = OpenPage(h, store: EPUBPage.sealed())
+      o.load("text/all.xhtml")
+      for _ in 0..<1200 where s.connections == before { try await Task.sleep(for: .milliseconds(100)) }
+      #expect(s.connections > before, "\(h.out)")
+    }
+  }
+
+  @Test("となりの機器あての番号(169.254.…・fe80::…)も中継を通らない。閉じた窓では、つなごうともしない", arguments: 0..<5)
+  func linkLocal(_ k: Int) async throws {
+    // 一度つながらなかった番号は、しばらく試されずに断られるので、毎回違う番号にする
+    let a = Int.random(in: 2...250), b = Int.random(in: 2...250), hex = String(format: "%02x%02x", a, b)
+    let host = ["169.254.\(a).\(b)", "\(0xa9fe_0000 + a << 8 + b)", "0xa9fe\(hex)", "[::ffff:169.254.\(a).\(b)]", "[fe80::\(hex):1]"][k]
+    var h = Hostile(1)
+    for closed in [true, false] {
+      let port = Int.random(in: 20_000...60_000)
+      h.out = "http://\(host):\(port)"
+      var seen = false
+      if closed {
+        let e = try await opened(h.find), w = framed(e.view)
+        for p in ["refresh", "media", "all"] {
+          try await e.show("text/\(p).xhtml")
+          for _ in 0..<6 { seen = reaching(port) || seen; try await Task.sleep(for: .milliseconds(60)) }
+        }
+        _ = try? await e.run("document.getElementById('link').click()")
+        for _ in 0..<6 { seen = reaching(port) || seen; try await Task.sleep(for: .milliseconds(60)) }
+        #expect(!seen, "\(host)")
+        withExtendedLifetime(w) {}
+      } else {
+        let o = OpenPage(h, store: EPUBPage.sealed())
+        o.load("text/all.xhtml")
+        for _ in 0..<300 where !seen { seen = reaching(port); try await Task.sleep(for: .milliseconds(60)) }
+        #expect(seen, "\(host)")
+      }
+    }
+  }
+
+  @Test("名前も引かない。dns-prefetch は CSP でも中継でも止まらず、止める決まりだけが止めている")
+  func names() async throws {
+    let ear = NameEar(), plain = NameEar.name()
+    defer { ear.stop() }
+    Thread.detachNewThread { _ = gethostbyname(plain + ".local") }
+    for _ in 0..<50 where !ear.heard(plain) { try await Task.sleep(for: .milliseconds(100)) }
+    guard ear.heard(plain) else { return print("名前の問い合わせを聞けない機械なので、飛ばす") }
+    for form in ["dns-prefetch", "preconnect", "preload"] {
+      for closed in [true, false] {
+        let name = NameEar.name()
+        let d = Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"\(form)\" as=\"image\" href=\"http://\(name).local/a\"/></head><body><p>あ</p><img src=\"http://\(name).local/b\" alt=\"\"/></body></html>".utf8)
+        let find: EPUBPage.Source = { $0 == "a.xhtml" ? .init(data: d, mime: "application/xhtml+xml") : nil }
+        if closed {
+          let e = try await opened(find)
+          try await e.show("a.xhtml")
+          try await Task.sleep(for: .seconds(2))
+          #expect(!ear.heard(name), "\(form)")
+          _ = e
+        } else {
+          let c = WKWebViewConfiguration()
+          c.websiteDataStore = form == "dns-prefetch" ? EPUBPage.sealed() : .nonPersistent()
+          c.setURLSchemeHandler(EPUBPage.Files(id: "x", book: .init(source: find, sizes: { _ in nil }), headers: form == "dns-prefetch" ? EPUBPage.headers("x") : [:]), forURLScheme: EPUBPage.scheme)
+          let v = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: c)
+          v.load(URLRequest(url: URL(string: "\(EPUBPage.scheme)://x/a.xhtml")!))
+          for _ in 0..<300 where !ear.heard(name) { try await Task.sleep(for: .milliseconds(100)) }
+          #expect(ear.heard(name), "\(form)")
+        }
+      }
+    }
   }
 
   @Test("束に無い道・束の外を指す道・別の id は開かない")

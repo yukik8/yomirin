@@ -56,16 +56,18 @@ extension EPUBPage {
     const middle = (xs) => xs.sort((a, b) => a - b)[xs.length >> 1]
     const get = (type, key) => { const f = Object.getOwnPropertyDescriptor(type.prototype, key).get; return (o) => f.call(o) }
     const call = (type, key) => { const f = type.prototype[key]; return (o, ...a) => f.apply(o, a) }
-    const parentOf = get(Node, 'parentElement'), textOf = get(Node, 'textContent'), typeOf = get(Node, 'nodeType'), nameOf = get(Element, 'localName')
+    const parentOf = get(Node, 'parentElement'), textOf = get(Node, 'textContent'), typeOf = get(Node, 'nodeType'), nameOf = get(Element, 'localName'), spaceOf = get(Element, 'namespaceURI'), innerOf = get(Element, 'clientWidth')
     const closest = call(Element, 'closest'), visible = call(Element, 'checkVisibility'), boxOf = call(Element, 'getBoundingClientRect')
     const segments = new Intl.Segmenter('ja', { granularity: 'grapheme' })
     const styles = new Map()
     const styleOf = (el) => { let s = styles.get(el); if (!s) styles.set(el, s = getComputedStyle(el)); return s }
+    // 文の途中の数式とその部品(部品の display は、どれもブロックの形で返る)。別の行に置く数式(display="block")は段落を分ける
+    const inMath = (e) => spaceOf(e) === 'http://www.w3.org/1998/Math/MathML' && !(nameOf(e) === 'math' && /block/.test(styleOf(e).display))
     // 段落 = 字を入れている、いちばん内側のブロック。頭の1字だけを浮かせた飾りは、段落を分けない
     const blockOf = (el) => {
       for (let e = el; parentOf(e); e = parentOf(e)) {
         const s = styleOf(e)
-        if (/^(inline|ruby|contents)/.test(s.display) || (s.float !== 'none' && textOf(e).trim().length <= 3)) continue
+        if (inMath(e) || /^(inline|ruby|contents)/.test(s.display) || (s.float !== 'none' && textOf(e).trim().length <= 3)) continue
         return e
       }
       return el
@@ -74,9 +76,9 @@ extension EPUBPage {
     const boxed = (el) => { while (parentOf(el) && styleOf(el).display === 'contents') el = parentOf(el); return el }
     const shown = (el) => visible(boxed(el), seen) && styleOf(el).visibility === 'visible'
     // 枠の無い字のうち、画面に出ていないもの(代わりの字・欄の中の字・閉じた答え・図の部品・大きさの無い要素の字)。頭の字の飾りになった字は、入れている要素に大きさがある。
-    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(幅が auto)
+    // object の代わりの字は画面に出ることがあり、そのときの object はふつうの行の中の要素(中の幅が 0 で返る)
     const unseen = (el) => {
-      if ((nameOf(el) === 'object' && styleOf(el).width !== 'auto') || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select, svg, math') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
+      if (spaceOf(el) !== 'http://www.w3.org/1999/xhtml' || (nameOf(el) === 'object' && innerOf(el) > 0) || closest(el, 'audio, video, canvas, iframe, progress, meter, textarea, select') || (closest(el, 'details:not([open])') && !closest(el, 'summary'))) return true
       const b = boxOf(boxed(el))
       if (!(b.width > 0 || b.height > 0)) return true
       for (let e = el; e; e = parentOf(e)) if (styleOf(e).contentVisibility === 'hidden' && styleOf(e).display !== 'inline') return true
