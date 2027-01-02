@@ -9,7 +9,7 @@
 //    ID はうんちくの install_id とは別(あちらは「回数制限にだけ使う」と約束している)。
 
 import { ports } from './ports.js';
-import { SERVER, TELEMETRY, readTelemetryConsent, readTextConsent } from './config.js';
+import { SERVER, TELEMETRY, readTelemetryConsent, readTextConsent, TM_FORGET_KEY } from './config.js';
 import { acceptQuiz, acceptTrivia } from './ai.js';
 
 const INSTALL_KEY = 'install_id';
@@ -109,7 +109,6 @@ export async function serverAnswer({ question, selection = '', context = [], jud
 const TM_ID_KEY = 'telemetry_id'; // 送るときの ID(ランダムな UUID)。「送ったものを消す」で作り直す
 const TM_OUTBOX_KEY = 'telemetry_outbox'; // 送り待ちの行(古い順・TELEMETRY.maxOutbox まで)
 const TM_HELLO_KEY = 'telemetry_hello'; // いまの ID で環境の行(hello)を積んだ版
-const TM_FORGET_KEY = 'telemetry_forget'; // サーバの行を消してほしい ID(届くまで持つ。全消去も跨ぐ)
 
 /** 送り待ちの中で同じ行か(セッションは session_id、hello は最後の1つだけ残す)。 */
 const rowKey = (row) => (row?.kind === 'session' ? `session:${row.session_id}` : row?.kind);
@@ -223,8 +222,8 @@ export function flushTelemetry({ hello } = {}) {
 /**
  * サーバに送った行を消す(ダッシュボードの「送ったものを消す」と全消去)。送るのを止め、送っている途中の
  * ものを待ってから、いまの ID を「消してほしい ID」に移し、ID・送り待ち・hello の印を捨てる(次に送るときは
- * 新しい ID になり、前の行と結びつかない)。during には全消去の本体を渡す(storage が空になっても、
- * 消してほしい ID は残す)。サーバで消せたら true。届かなければ false で、ID を持ち続けて次の機会に送り直す。
+ * 新しい ID になり、前の行と結びつかない)。during には全消去の本体を渡す。ID は消し始める前に移しておく:
+ * 途中で失敗しても・落ちても、もう一度押したときや次の起動で消しにいける(#87)。サーバで消せたら true。届かなければ false で、ID を持ち続けて次の機会に送り直す。
  */
 export async function forgetTelemetry(during) {
   paused = true;
@@ -234,10 +233,16 @@ export async function forgetTelemetry(during) {
     const ids = [...(Array.isArray(got[TM_FORGET_KEY]) ? got[TM_FORGET_KEY] : []), got[TM_ID_KEY]].filter(
       (id, i, all) => typeof id === 'string' && all.indexOf(id) === i,
     );
-    if (during) await during();
-    await outboxQueue;
-    await ports.kv.remove([TM_ID_KEY, TM_OUTBOX_KEY, TM_HELLO_KEY]);
-    if (ids.length > 0) await ports.kv.set({ [TM_FORGET_KEY]: ids });
+    const drop = async () => {
+      await outboxQueue;
+      if (ids.length > 0) await ports.kv.set({ [TM_FORGET_KEY]: ids });
+      await ports.kv.remove([TM_ID_KEY, TM_OUTBOX_KEY, TM_HELLO_KEY]);
+    };
+    await drop();
+    if (during) {
+      await during();
+      await drop(); // 消している間に閉じたセッションが積んだ行も捨てる
+    }
   } finally {
     paused = false;
   }
