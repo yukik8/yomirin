@@ -580,7 +580,7 @@ public struct PageTracker: Sendable {
   }
 
   /// 前のページの字が消え、いまのページの字が新しく現れたか。濃い色で選ぶと選んだ所も字に見えるので、両側から見る
-  private func isTurn(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+  func isTurn(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
     PageFrames.replaced(a, b, insets: insets) && PageFrames.replaced(b, a, insets: insets)
   }
 
@@ -662,6 +662,8 @@ public final class PageWatcher {
   /// 窓の大きさが替わった・本を離れたための比べ直しは入れない
   private(set) var recast = false
   private var windowSize: CGSize?
+  /// stillShowing が撮ったコマ(欄を切る前)と、窓の幅
+  private var look: (frame: GrayFrame, width: CGFloat)?
   /// start・stop のたびに増やす(前の計測で待ったままの1枚が、次の計測の見張りを止めない)
   private var generation = 0
 
@@ -694,7 +696,7 @@ public final class PageWatcher {
     isInFront = nil
     tracker = nil
     pane = 0
-    (recast, windowSize) = (false, nil)
+    (recast, windowSize, look) = (false, nil, nil)
     generation += 1
     busy = false
   }
@@ -721,7 +723,17 @@ public final class PageWatcher {
     let pane = pane // 撮っている間に欄の幅が替わったと分かっても、見つけたコマと同じ所を比べる
     guard let shot = try? await gate.shoot(pass, .whole(pxPerPt: Self.pxPerPt)), self.pass == pass,
           let f = PageFrames.gray(shot.image, scale: shot.scale) else { return false }
+    look = (f, shot.window.width)
     return tracker?.same(seen, bodySide(f, shot.window.width, pane)) ?? false
+  }
+
+  /// stillShowing で最後に見たコマを、いまの欄の幅で切ったもの
+  var looked: GrayFrame? { look.map { bodySide($0.frame, $0.width, pane) } }
+
+  /// a から b で、本文の字が替わったか(どちらかが無ければ、替わっていないとみる)
+  func replaced(_ a: GrayFrame?, _ b: GrayFrame?) -> Bool {
+    guard let a, let b, let tracker else { return false }
+    return tracker.isTurn(a, b)
   }
 
   /// 知らせたページの字を読めなかった。まだそのページなら、落ち着いたときにもう一度知らせる。

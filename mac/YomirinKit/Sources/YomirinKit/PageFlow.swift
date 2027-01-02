@@ -51,6 +51,8 @@ public final class PageFlow {
   private var seenPlace: Int?
   /// いまの欄の幅で組まれ、落ち着いたページと一緒に読めた番号(まだなら nil)。番号は組み直しでも替わりうるので、前の幅のときの番号とは比べない
   private var castPlace: Int?
+  /// castPlace と一緒に見えていたコマ。番号だけが遅れて替わった・番号を読み違えたのを、めくりと取り違えないため、本文の字も比べる
+  private var castFrame: GrayFrame?
   /// 本の書き方と違う向きの画面が、始めた本の進んだページだと確かめられた回数(本の書き方のページを見たら 0 に戻す)
   private var sideways = 0
   /// 横に開いた欄(注釈)の幅と、それが替わって本文が組み直された回数
@@ -99,7 +101,7 @@ public final class PageFlow {
     next = nil
     latest += 1
     atLastPage = false
-    (place, seenPlace, castPlace, sideways, inRow) = (nil, nil, nil, 0, 0)
+    (place, seenPlace, castPlace, castFrame, sideways, inRow) = (nil, nil, nil, nil, 0, 0)
     pane = 0
     layout += 1
     generation += 1
@@ -110,7 +112,7 @@ public final class PageFlow {
 
   /// 始めた本の画面だと言えなくなった。
   public func lost() {
-    castPlace = nil
+    (castPlace, castFrame) = (nil, nil)
     if driver.hasLeft { watcher.lost() }
     if let session = driver.sessionID { send(session, ["type": "rs_visible", "on": false]) }
   }
@@ -123,7 +125,7 @@ public final class PageFlow {
     if let p = info.pane, abs(p - pane) > 16 { // 字の位置の読みの揺れより大きく替わった
       AppModel.debug("横の欄: \(Int(pane)) → \(Int(p)) pt(組み直しはめくりに数えない)")
       pane = p
-      castPlace = nil
+      (castPlace, castFrame) = (nil, nil)
       layout += 1
       watcher.setPane(p)
     }
@@ -184,7 +186,7 @@ public final class PageFlow {
       guard driver.gate.isOpen(b.pass) else { return }
       AppModel.debug("ページを使わない(始めた本だと確かめられない)")
       watcher.forget()
-      castPlace = nil
+      (castPlace, castFrame) = (nil, nil)
       latest += 1 // 前のページの読みかけも使わない
       send(b.session, ["type": "rs_page_gone"])
       return
@@ -193,7 +195,7 @@ public final class PageFlow {
     guard b.layout == layout else {
       // 組み直しはもう済んで落ち着いていたなら、この1枚の番号が、組み直したページの番号
       let (now, number) = (layout, place)
-      if await still.value, now == layout, driver.gate.isOpen(b.pass) { castPlace = number }
+      if await still.value, now == layout, driver.gate.isOpen(b.pass) { (castPlace, castFrame) = (number, watcher.looked) }
       return
     }
     // 始めた本だと確かめたのは、この1枚。見つけたコマのほうは、もう閉じた一覧だったかもしれない(Kindle で一覧から注釈の欄を開くと、
@@ -209,10 +211,10 @@ public final class PageFlow {
     // ページの表示が進んでいれば、同じ位置に同じ字が残るページへのめくりでも、めくり
     let moved = watcher.confirm(b.pass, b.frame) || Self.advanced(seenPlace, place)
     // 欄の開け閉めのすぐあとの大きな変化は、描き直しと見分けられず、めくりとして知らせて来ない。組み直したページから番号が
-    // 進んで(戻って)いれば、めくり
-    let late = b.recast && !b.events.contains(.turn) && Self.advanced(castPlace, place)
+    // 進んで(戻って)いて、本文の字も替わっていれば、めくり
+    let late = b.recast && !b.events.contains(.turn) && Self.advanced(castPlace, place) && watcher.replaced(castFrame, b.frame)
     let (now, number) = (layout, place)
-    castPlace = nil
+    (castPlace, castFrame) = (nil, nil)
     seenPlace = place
     (sideways, inRow) = (0, 0)
     for e in b.events {
@@ -228,7 +230,7 @@ public final class PageFlow {
           _ = try? await core("onTurn", [b.pass.windowID, b.session])
         }
         if await still.value {
-          if now == layout { castPlace = number }
+          if now == layout { (castPlace, castFrame) = (number, b.frame) }
           readLater(b, shot, r)
         } else {
           watcher.readAgain(b.pass)
