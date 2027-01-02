@@ -224,6 +224,59 @@ struct EPUBPagerTests {
     }
   }
 
+  @Test("章の途中の1枚が2回続けて時間切れになっても、次へで進むのは次の1枚まで。窓の大きさを替えても、章の頭へは戻らない")
+  func lateInside() async throws {
+    let (p, b) = try made([EPUBBookTests.body(40), "<p>後。</p>"]), s = try await all(p)
+    #expect(s.count >= 5)
+    let q = EPUBPager(b, title: "", data: Data())
+    _ = await q.make(Self.fit)
+    var left = 2
+    b.onMoved = { if left > 0 { left -= 1; throw TimedOut() } }
+    for _ in 0..<2 {
+      #expect(q.turn(1))
+      let blank = try #require(await q.make(Self.fit))
+      #expect(blank.note == "このページは開けませんでした" && !blank.isLast)
+    }
+    #expect(left == 0 && q.turn(1))
+    let c = try #require(await q.make(Self.fit)), now = try await text(q, c)
+    #expect(now == s[2].text)
+    #expect(q.turn(-1)) // 戻れば、もう1度作る
+    let d = try #require(await q.make(Self.fit)), back = try await text(q, d)
+    #expect(d.note == nil && back == s[1].text)
+    // 大きさを替えたときに2回続けて駄目でも、近い所から続く
+    #expect(q.turn(1))
+    _ = await q.make(Self.fit)
+    left = 2
+    _ = await q.make(Self.small)
+    #expect(q.turn(1))
+    let e = try #require(await q.make(Self.small))
+    #expect(left == 0 && e.note != nil && q.turn(1))
+    let g = try #require(await q.make(Self.small)), on = try await text(q, g)
+    #expect(g.note == nil && !on.contains("後。") && !on.contains("雨の駅0番。"))
+  }
+
+  @Test("最後の章が2回続けて時間切れになっても、次へで何度でも作り直せる", arguments: [false, true])
+  func lateEnd(_ laid: Bool) async throws {
+    let (all, b) = try made([Self.body]), pages = try await self.all(all), last = pages.count - 1
+    let p = EPUBPager(b, title: "", data: Data())
+    _ = await p.make(Self.fit)
+    for _ in 0..<last { #expect(p.turn(1)) }
+    var left = 4
+    let fail = { if left > 0 { left -= 1; throw TimedOut() } }
+    if laid { b.onMoved = fail } else {
+      _ = await p.make(Self.fit)
+      b.onLaid = { _ in try fail() }
+    }
+    let to = laid ? Self.fit : Self.small
+    while left > 0 {
+      let had = left, blank = try #require(await p.make(to))
+      #expect(blank.note == (laid ? "このページは開けませんでした" : "この章は開けませんでした") && !blank.isLast && left == had - 1 && p.turn(1))
+      if left == had { break }
+    }
+    let c = try #require(await p.make(to)), now = try await text(p, c)
+    #expect(c.note == nil && (laid ? now == pages[last].text && c.isLast && !p.turn(1) : !now.isEmpty))
+  }
+
   @Test("始めの1枚が時間切れでも、次へでもう1度作れる")
   func lateFirst() async throws {
     let (p, b) = try made([Self.body])

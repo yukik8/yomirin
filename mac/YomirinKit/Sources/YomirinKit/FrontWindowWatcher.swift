@@ -22,6 +22,8 @@ public final class FrontWindowWatcher {
   private var timer: Timer?
   private var observer: NSObjectProtocol?
   private var last: FrontState?
+  /// 最後に前にあった、本の(本のアプリの)窓。よみりんの画面が前に来ても覚えている
+  private var lastBook: FrontState = .none
   private var known: Set<Int> = []
   /// 窓がまだあるか(よみりんの本の窓は、アプリの側で足す)
   var exists: @MainActor (Int) -> Bool = FrontWindowWatcher.windowExists
@@ -34,6 +36,9 @@ public final class FrontWindowWatcher {
   private var missing: [Int: Date] = [:]
 
   public init() {}
+
+  /// 最後に前にあった本の窓。もう閉じていれば .none
+  var recent: FrontState { lastBook.windowID.map(isAlive) == true ? lastBook : .none }
 
   public func start(interval: TimeInterval = 1.0) {
     observer = NSWorkspace.shared.notificationCenter.addObserver(
@@ -155,6 +160,7 @@ public final class FrontWindowWatcher {
     if !awaited, let id = now.windowID {
       known.insert(id)
       seen(id)
+      lastBook = now
     }
     for id in known where id != now.windowID {
       guard let at = closedAt(id) else { continue }
@@ -193,6 +199,15 @@ public enum FrontState: Sendable, Equatable {
     case .none: nil
     case .book(let b): b.windowID
     case .unnamed(let w): w.windowID
+    }
+  }
+
+  /// 同じ窓の同じ本か。書名の分からない窓は、窓だけで見る。
+  func isSameBook(_ o: FrontState) -> Bool {
+    switch (self, o) {
+    case (.book(let a), .book(let b)): a.windowID == b.windowID && a.key == b.key
+    case (.unnamed(let a), .unnamed(let b)): a.windowID == b.windowID
+    default: false
     }
   }
 

@@ -47,6 +47,7 @@ final class EPUBPager: WindowBook {
     var id: Int
     var form: Int
     var fit: Fit
+    var note: String
     /// 本人が次へを押したので、作り直している。また駄目なら、開けない章とみる
     var retry = false
   }
@@ -93,7 +94,12 @@ final class EPUBPager: WindowBook {
     guard let b = base else { return false } // 1枚目がまだ出ていない
     let to = b.screen.index + owed + step
     // 組み直しを待つ間は、何枚目かが替わるので、端かどうかは決めない(動かすときに止まる)
-    if fit?.box == b.box, (b.screen.place.chapter == 0 && to < 0) || (book.isLast(chapter: b.screen.place.chapter) && to >= b.screen.count) { return false }
+    if fit?.box == b.box, (b.screen.place.chapter == 0 && to < 0) || (book.isLast(chapter: b.screen.place.chapter) && to >= b.screen.count) {
+      // 2回続けて作れず、開けないとみた1枚でも、先が無いなら、次へでもう1度作る
+      guard step > 0, owed == 0, b.screen.failed == .late, let fit else { return false }
+      missed = Missed(id: b.id, form: b.form, fit: fit, note: Self.note(b.screen), retry: true)
+      return true
+    }
     missed = nil
     owed += step
     return true
@@ -103,9 +109,10 @@ final class EPUBPager: WindowBook {
 
   func ready(_ fit: Fit) -> Leaf? {
     want(fit)
-    if let m = missed, m.fit == fit, !m.retry { return Leaf(id: m.id, form: m.form, note: Self.note, size: fit.box, isLast: false) }
+    if let m = missed, m.fit == fit, !m.retry { return Leaf(id: m.id, form: m.form, note: m.note, size: fit.box, isLast: false) }
     while let b = base, b.box == fit.box, b.scale == fit.scale {
       guard owed != 0 else {
+        if missed?.retry == true, b.screen.failed == .late { return nil }
         missed = nil // 大きさを戻したので、元の1枚がそのままある
         return leaf(b)
       }
@@ -127,8 +134,9 @@ final class EPUBPager: WindowBook {
         continue
       }
       if b.box != fit.box || b.scale != fit.scale {
-        guard let s = await screen(.at(b.screen.place), fit) else { return nil }
+        guard var s = await screen(.at(b.screen.place), fit) else { return nil }
         if miss(s, fit) { continue }
+        if s.failed == .late { s.index = b.screen.index * s.count / b.screen.count } // どこに組まれたか分からないので、割合で
         if b.box != fit.box || missed != nil { forms += 1 }
         let again = Base(screen: s, id: b.id, form: b.box != fit.box || missed != nil ? forms : b.form, box: fit.box, scale: fit.scale)
         if owed == 0 { missed = nil }
@@ -151,11 +159,11 @@ final class EPUBPager: WindowBook {
     guard s.failed == .late, !(missed?.retry == true && missed?.fit == fit) else { return false }
     forms += 1
     if let m = missed {
-      missed = Missed(id: m.id, form: forms, fit: fit)
+      missed = Missed(id: m.id, form: forms, fit: fit, note: Self.note(s))
     } else if owed == 0, let b = base {
-      missed = Missed(id: b.id, form: forms, fit: fit)
+      missed = Missed(id: b.id, form: forms, fit: fit, note: Self.note(s))
     } else {
-      missed = Missed(id: nextID, form: forms, fit: fit)
+      missed = Missed(id: nextID, form: forms, fit: fit, note: Self.note(s))
       nextID += 1
     }
     return true
@@ -197,7 +205,11 @@ final class EPUBPager: WindowBook {
   }
 
   private func move(to s: EPUBBook.Screen, _ rest: Int, _ fit: Fit) {
-    let old = base, spot = Spot(chapter: s.place.chapter, index: s.index)
+    let old = base
+    var s = s
+    // 作れなかった1枚の字の場所は分からない。窓の大きさが替わったとき章の頭へ戻らないよう、となりの1枚の場所を使う
+    if s.failed == .late, s.count > 1, let o = old?.screen, o.place.chapter == s.place.chapter { s.place = o.place }
+    let spot = Spot(chapter: s.place.chapter, index: s.index)
     // 作れなかった1枚ができたなら、id はそのまま(めくりに2度数えない)で、組み方だけ替わる
     let waited = rest == 0 ? missed : nil
     if waited != nil { (missed, forms) = (nil, forms + 1) }
@@ -221,7 +233,7 @@ final class EPUBPager: WindowBook {
   /// 縦書き(横書き)の字があるか
   private static func reads(_ s: EPUBBook.Screen, down: Bool) -> Bool { s.vertical == down && s.page?.lines.isEmpty == false }
 
-  private static let note = "この章は開けませんでした"
+  private static func note(_ s: EPUBBook.Screen) -> String { s.count > 1 ? "このページは開けませんでした" : "この章は開けませんでした" }
 
-  private func leaf(_ b: Base) -> Leaf { Leaf(id: b.id, form: b.form, image: b.screen.image, note: b.screen.failed == nil ? nil : Self.note, size: b.screen.size, isLast: b.screen.isLast) }
+  private func leaf(_ b: Base) -> Leaf { Leaf(id: b.id, form: b.form, image: b.screen.image, note: b.screen.failed == nil ? nil : Self.note(b.screen), size: b.screen.size, isLast: b.screen.isLast) }
 }

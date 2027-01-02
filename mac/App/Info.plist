@@ -5,7 +5,7 @@
   <key>CFBundleIdentifier</key>
   <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key>
-  <string>Yomirin</string>
+  <string>よみりん</string>
   <key>CFBundleDisplayName</key>
   <string>よみりん</string>
   <key>CFBundleExecutable</key>

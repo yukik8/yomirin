@@ -109,7 +109,7 @@ struct ReadingAppsTests {
     var t = Windows()
     t.poll(k, [1])
     t.poll(stand, [48], after: 0.3) // 全画面へ替わる途中。仮の窓は知らせない
-    #expect(t.w.isAlive(1) && t.w.isAwaited(1))
+    #expect(t.w.isAlive(1) && t.w.isAwaited(1) && t.w.recent == k) // 「読む」の相手も、仮の窓にしない
     t.poll(.none, [], after: 0.3)
     t.poll(k, [1], after: 0.3)
     #expect(t.closed.isEmpty && t.changes == [1] && t.w.isAlive(1) && !t.w.isAwaited(1))
@@ -166,5 +166,51 @@ struct ReadingAppsTests {
     #expect(id([other, book]) == 2) // いちばん手前
     #expect(id([w(1, height: 400, alpha: nil)]) == 1)
     #expect(id([w(9, height: 32, alpha: 0)]) == nil && id([]) == nil)
+  }
+
+  @Test("よみりんの画面やほかのアプリが前に来ても、最後に前にあった本の窓を覚えている。閉じたら忘れる")
+  @MainActor
+  func recent() {
+    let w = FrontWindowWatcher()
+    var open: Set<Int> = [1, 2], front = FrontState.none, closed: [Int] = [], changes = 0
+    w.exists = { open.contains($0) }
+    w.live = { front }
+    w.owner = { _ in nil } // 消えたら、すぐ閉じたとする
+    w.onClosed = { id, _ in closed.append(id) }
+    w.onChange = { _ in changes += 1 }
+    w.poll()
+    #expect(w.recent == .none)
+    let book = FrontState.book(BookWindow(site: "play_books", title: "作りものの本A", windowID: 1, bounds: r)), kindle = FrontState.unnamed(UnnamedWindow(site: "kindle", windowID: 2, bounds: r))
+    for f in [book, .none, kindle, .none, .none] {
+      front = f
+      w.poll()
+    }
+    #expect(w.recent == kindle && changes == 5 && closed.isEmpty) // 前の窓の知らせ方は替わらない
+    open = [1]
+    #expect(w.recent == .none)
+    w.poll()
+    #expect(w.recent == .none && closed == [2])
+    front = book
+    w.poll()
+    front = .none
+    w.poll()
+    #expect(w.recent == book)
+  }
+
+  @Test("上のメニューの「読む」: 待っている間に目当ての本が前に来たら始める。来なければ、ほかの本が前でも始めない")
+  @MainActor
+  func askedOnly() async throws {
+    let book = { (t: String, id: Int) in FrontState.book(BookWindow(site: "play_books", title: t, windowID: id, bounds: r)) }, asked = book("作りものの本A", 1)
+    let kindle = { (id: Int) in FrontState.unnamed(UnnamedWindow(site: "kindle", windowID: id, bounds: r)) }
+    let rig = try await Rig()
+    // 別の窓・同じ窓で替わった本・前に本が無い・書名の分からない別の窓
+    for (want, now) in [(asked, book("作りものの本B", 2)), (asked, book("作りものの本B", 1)), (asked, .none), (asked, kindle(1)), (kindle(3), kindle(4))] {
+      await rig.go(now)
+      #expect(await rig.driver.readWhenFront(want, tries: 2) == .noBook && !rig.driver.measuring && rig.driver.live == nil)
+    }
+    #expect(rig.screen.shots.isEmpty)
+    let late = Task { try? await Task.sleep(for: .milliseconds(120)); rig.front = asked }
+    #expect(await rig.driver.readWhenFront(asked) == .started && rig.driver.live?.book.title == "作りものの本A")
+    await late.value
   }
 }

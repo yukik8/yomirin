@@ -40,6 +40,7 @@ public final class PageWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavig
 
   public func show() {
     NSApp.activate()
+    if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)
   }
 

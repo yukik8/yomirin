@@ -99,13 +99,16 @@ public final class SessionDriver {
   // MARK: 始める
 
   /// メニューの「読む」。Kindle は、ここで初めて窓の帯を撮って書名を読む。
-  public func read() async -> Start {
+  /// asked: 始める相手。渡したら、前にあるのがその本の窓のときだけ始める。
+  public func read(_ asked: FrontState? = nil) async -> Start {
     guard !starting, live == nil else { return .busy }
     starting = true
     defer { starting = false }
     onPrompt?(nil)
     guard await onboarded() else { return .needsOnboarding } // 最初の設定の前は、撮りも測りもしない
-    switch liveFront() {
+    let front = liveFront()
+    if let asked, !asked.isSameBook(front) { return .noBook }
+    switch front {
     case .none:
       return .noBook
     case .book(let b):
@@ -129,6 +132,13 @@ public final class SessionDriver {
       checkedAt = now()
       return await begin("fromMenu", [Self.dict(b)])
     }
+  }
+
+  /// 本の窓を前へ戻したあとの「読む」。前に来るまで待ち(tries 回・0.05 秒おき)、来なければ始めない
+  /// (待つ間に本人が別の本を前に出したら、そちらを測り始めてしまう)。
+  func readWhenFront(_ asked: FrontState, tries: Int = 60) async -> Start {
+    for _ in 0..<tries where !asked.isSameBook(liveFront()) { try? await Task.sleep(for: .milliseconds(50)) }
+    return await read(asked)
   }
 
   /// 「計測しますか?」の「はい」。たずねた本が、まだ前にあるときだけ。
